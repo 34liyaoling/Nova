@@ -64,6 +64,8 @@ export interface Conversation {
   model: string
   title: string
   promptTemplateCode: string | null
+  /** 所属项目文件夹，null=全局/未指定 */
+  projectPath: string | null
   createTime: string
 }
 
@@ -71,6 +73,7 @@ export interface CreateConversationRequest {
   title?: string
   model?: string
   promptTemplateCode?: string
+  projectPath?: string
 }
 
 export interface Message {
@@ -93,6 +96,7 @@ export interface ConversationDetail {
   model: string
   title: string
   promptTemplateCode: string | null
+  projectPath: string | null
   createTime: string
   messages: Message[]
   pageNum: number

@@ -21,10 +21,14 @@ export async function createConversation(
 }
 
 /**
- * GET /api/conversations
+ * GET /api/conversations?projectPath=xxx
+ * projectPath 缺省时返回全部会话；指定则只返回该文件夹下的会话。
  */
-export async function getConversations(): Promise<Conversation[]> {
-  return apiGet<Conversation[]>(`${API_BASE_URL}/conversations`)
+export async function getConversations(projectPath?: string): Promise<Conversation[]> {
+  const params = new URLSearchParams()
+  if (projectPath) params.set('projectPath', projectPath)
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  return apiGet<Conversation[]>(`${API_BASE_URL}/conversations${qs}`)
 }
 
 /**

@@ -6,7 +6,7 @@ import {
   stat,
   realpath
 } from 'fs/promises'
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { dialog, ipcMain, BrowserWindow } from 'electron'
 import { dirname, isAbsolute, relative, resolve, sep } from 'path'
 import { exec, type ExecException } from 'child_process'
 import type { ToolExecutionResult } from '../../shared/types'

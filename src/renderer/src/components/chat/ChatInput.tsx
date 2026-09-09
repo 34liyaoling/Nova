@@ -62,6 +62,10 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
 
   const createConversation = useConversationStore((s) => s.createConversation)
   const selectConversation = useConversationStore((s) => s.selectConversation)
+  const startNewConversation = useConversationStore(
+    (s) => s.startNewConversation
+  )
+  const loadConversations = useConversationStore((s) => s.loadConversations)
 
   const [value, setValue] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -127,6 +131,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
           title: '新对话',
           model: selectedModel,
           promptTemplateCode: currentSystemCode,
+          projectPath: projectPath || undefined,
         })
         await selectConversation(conversation.id)
         await sendMessage(conversation.id, content, options)
@@ -168,14 +173,18 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       const result = await window.nova.selectFolder()
       if (!result.canceled && result.path) {
         // setProjectPath syncs the chosen root to the main-process sandbox.
+        // 切换文件夹后：清空当前会话回到空态，并重载新文件夹下的会话列表
         setProjectPath(result.path)
+        startNewConversation()
+        void loadConversations()
         showToast('success', '已切换项目文件夹')
       }
     } catch (err) {
-      showToast('error', '选择文件夹失败')
+      const detail = err instanceof Error ? err.message : String(err)
+      showToast('error', `选择文件夹失败：${detail}`)
       console.error('[ChatInput] selectFolder error:', err)
     }
-  }, [setProjectPath])
+  }, [setProjectPath, startNewConversation, loadConversations])
 
   // ── Keyboard handler: Enter to send, Shift+Enter for newline ──────────
   const handleKeyDown = useCallback(
@@ -263,6 +272,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                   </span>
                 }
                 items={accessItems}
+                side="top"
               />
 
               <button
@@ -296,6 +306,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                 }
                 items={modelItems}
                 align="right"
+                side="top"
               />
               <button
                 type="button"
@@ -342,26 +353,15 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
               {systemLabel}
             </span>
           </span>
-          {projectPath ? (
-            <button
-              type="button"
-              onClick={handleSelectFolder}
-              className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-              title="点击更换项目文件夹"
-            >
-              <FolderOpen className="h-3 w-3 shrink-0" />
-              <span className="max-w-[280px] truncate">{projectPath}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleSelectFolder}
-              className="flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <FolderOpen className="h-3 w-3" />
-              选择文件夹
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleSelectFolder}
+            className="flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+            title="点击选择/更换项目文件夹"
+          >
+            <FolderOpen className="h-3 w-3 shrink-0" />
+            <span className="truncate">{projectPath || '选择文件夹'}</span>
+          </button>
         </div>
       </div>
     </div>

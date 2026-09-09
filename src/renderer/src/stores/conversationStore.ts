@@ -7,6 +7,7 @@ import {
   getCheckpoints as apiGetCheckpoints,
   backtrack as apiBacktrack,
 } from '@/services/conversation'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import type {
   Conversation,
   ConversationDetail,
@@ -76,7 +77,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   loadConversations: async () => {
     set({ isLoadingList: true })
     try {
-      const conversations = await getConversations()
+      // 按当前项目文件夹过滤：文件夹为空时返回全部（全局/最近）
+      const projectPath =
+        useWorkspaceStore.getState().projectPath ?? undefined
+      const conversations = await getConversations(projectPath)
       // Dedup by id: stale/duplicate rows on the backend (e.g. reused empty
       // conversations) would otherwise render duplicate React keys.
       const deduped = Array.from(

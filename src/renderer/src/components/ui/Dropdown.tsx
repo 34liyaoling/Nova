@@ -12,9 +12,16 @@ export interface DropdownProps {
   trigger: ReactNode
   items: DropdownItem[]
   align?: 'left' | 'right'
+  /** 弹出方向：bottom=向下(默认)，top=向上。底部工具栏的下拉宜用 top 避免溢出容器 */
+  side?: 'bottom' | 'top'
 }
 
-export function Dropdown({ trigger, items, align = 'left' }: DropdownProps) {
+export function Dropdown({
+  trigger,
+  items,
+  align = 'left',
+  side = 'bottom',
+}: DropdownProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -45,8 +52,9 @@ export function Dropdown({ trigger, items, align = 'left' }: DropdownProps) {
       {open && (
         <div
           className={cn(
-            'fade-in absolute z-50 mt-1 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-lg',
-            align === 'right' ? 'right-0' : 'left-0'
+            'fade-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-lg',
+            align === 'right' ? 'right-0' : 'left-0',
+            side === 'top' ? 'bottom-full mb-1' : 'mt-1'
           )}
         >
           {items.map((item, index) => (
