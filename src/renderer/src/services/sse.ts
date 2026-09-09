@@ -1,0 +1,213 @@
+import { API_BASE_URL } from '@/utils/constants'
+import type { SSEEvent, SendMessageRequest } from '@shared/types'
+
+// ---------------------------------------------------------------------------
+// Callback type — all optional, called as events arrive over the stream
+// ---------------------------------------------------------------------------
+
+export interface SSECallbacks {
+  onContent?: (content: string) => void
+  onReasoning?: (content: string) => void
+  onToolCalls?: (event: SSEEvent) => void
+  onApproval?: (event: SSEEvent) => void
+  onMultiAgentPlan?: (plan: string[]) => void
+  onAgentRoleStart?: (event: SSEEvent) => void
+  onAgentMessage?: (content: string) => void
+  onMultiAgentDone?: (summary: string) => void
+  onDone?: (summary: string) => void
+  onError?: (message: string) => void
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError'
+}
+
+/**
+ * Route a parsed SSEEvent to the appropriate callback.
+ */
+function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
+  switch (event.type) {
+    case 'content':
+      callbacks.onContent?.(event.content ?? '')
+      break
+    case 'reasoning':
+      callbacks.onReasoning?.(event.content ?? '')
+      break
+    case 'tool_calls':
+    case 'tool_call':
+      callbacks.onToolCalls?.(event)
+      break
+    case 'agent_request_approval':
+    case 'approval_required':
+      callbacks.onApproval?.(event)
+      break
+    case 'multi_agent_plan':
+      callbacks.onMultiAgentPlan?.(event.plan ?? [])
+      break
+    case 'agent_role_start':
+      callbacks.onAgentRoleStart?.(event)
+      break
+    case 'agent_message':
+      callbacks.onAgentMessage?.(event.content ?? '')
+      break
+    case 'multi_agent_done':
+      callbacks.onMultiAgentDone?.(event.summary ?? '')
+      break
+    case 'done':
+      callbacks.onDone?.(event.summary ?? '')
+      break
+    case 'error':
+      callbacks.onError?.(event.message ?? 'Unknown error')
+      break
+    // 'tool_result' events are informational — no dedicated callback
+    default:
+      break
+  }
+}
+
+/**
+ * Process a single SSE data line: strip the `data:` prefix and parse JSON.
+ */
+function processSSELine(line: string, callbacks: SSECallbacks): void {
+  const trimmed = line.trim()
+  if (!trimmed || !trimmed.startsWith('data:')) return
+
+  const jsonStr = trimmed.slice(5).trim()
+  if (!jsonStr || jsonStr === '[DONE]') return
+
+  try {
+    const event = JSON.parse(jsonStr) as SSEEvent
+    routeEvent(event, callbacks)
+  } catch {
+    // Partial or malformed JSON — skip silently
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Core streaming function (reused by streamMessage, streamMultiAgentTask,
+// and backtrack)
+// ---------------------------------------------------------------------------
+
+/**
+ * POST to `url` with `body` and stream the `text/event-stream` response,
+ * routing each `data:` line to the appropriate callback.
+ *
+ * Uses raw `fetch` (not `apiFetch`) because it reads a stream, not JSON.
+ * Still includes `credentials: 'include'` for the auth cookie.
+ *
+ * Supports `AbortSignal` for cancellation (stop generation).
+ */
+export async function streamSSE(
+  url: string,
+  body: unknown,
+  callbacks: SSECallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  let response: Response
+
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(body),
+      signal
+    })
+  } catch (err) {
+    // Aborted before/during the fetch — not an error, just return
+    if (isAbortError(err)) return
+    callbacks.onError?.(err instanceof Error ? err.message : 'Failed to connect to server')
+    return
+  }
+
+  if (!response.ok) {
+    let message = `Request failed: ${response.status}`
+    try {
+      const errorBody = await response.json()
+      if (errorBody?.message) message = errorBody.message
+    } catch {
+      // Non-JSON error response
+    }
+    callbacks.onError?.(message)
+    return
+  }
+
+  const stream = response.body
+  if (!stream) {
+    callbacks.onError?.('No response body received from server')
+    return
+  }
+
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  // Cancel the reader when the abort signal fires
+  const onAbort = (): void => {
+    reader.cancel().catch((): void => {})
+  }
+  signal?.addEventListener('abort', onAbort)
+
+  try {
+    while (true) {
+      let chunk: { done: boolean; value?: Uint8Array }
+      try {
+        chunk = await reader.read()
+      } catch (err) {
+        // Aborted during read — return silently
+        if (isAbortError(err)) return
+        throw err
+      }
+
+      const { done, value } = chunk
+      if (done || !value) break
+
+      // Decode the chunk and append to the line buffer
+      buffer += decoder.decode(value, { stream: true })
+
+      // Process all complete lines (terminated by \n).
+      // Incomplete lines remain in the buffer for the next chunk.
+      let newlineIndex: number
+      while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newlineIndex)
+        buffer = buffer.slice(newlineIndex + 1)
+        processSSELine(line, callbacks)
+      }
+    }
+
+    // Flush the TextDecoder for any final bytes
+    buffer += decoder.decode()
+
+    // Process any remaining data in the buffer (last line without \n)
+    if (buffer.trim()) {
+      processSSELine(buffer, callbacks)
+    }
+  } catch (err) {
+    if (isAbortError(err)) return
+    callbacks.onError?.(err instanceof Error ? err.message : 'Stream interrupted')
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    reader.releaseLock()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Endpoint-specific wrapper
+// ---------------------------------------------------------------------------
+
+/**
+ * Stream a chat message from POST /api/conversations/{id}/messages/stream.
+ */
+export async function streamMessage(
+  conversationId: number,
+  body: SendMessageRequest,
+  callbacks: SSECallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const url = `${API_BASE_URL}/conversations/${conversationId}/messages/stream`
+  return streamSSE(url, body, callbacks, signal)
+}

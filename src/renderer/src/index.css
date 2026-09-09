@@ -1,0 +1,244 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Trae Light Mode — light gray sidebar, white content, purple accent */
+    --background: 250 250 251;
+    --foreground: 17 24 39;
+    --card: 255 255 255;
+    --card-foreground: 17 24 39;
+    --popover: 255 255 255;
+    --popover-foreground: 17 24 39;
+    --primary: 107 76 255;
+    --primary-foreground: 255 255 255;
+    --secondary: 241 241 244;
+    --secondary-foreground: 17 24 39;
+    --muted: 244 244 246;
+    --muted-foreground: 107 114 128;
+    --accent: 239 237 255;
+    --accent-foreground: 79 70 229;
+    --destructive: 239 68 68;
+    --destructive-foreground: 255 255 255;
+    --border: 231 233 238;
+    --input: 245 246 248;
+    --ring: 107 76 255;
+    --chart-1: 107 76 255;
+    --chart-2: 96 165 250;
+    --chart-3: 52 211 153;
+    --chart-4: 251 191 36;
+    --chart-5: 244 114 182;
+    --sidebar: 248 248 249;
+    --sidebar-foreground: 17 24 39;
+    --sidebar-primary: 107 76 255;
+    --sidebar-primary-foreground: 255 255 255;
+    --sidebar-accent: 236 236 239;
+    --sidebar-accent-foreground: 17 24 39;
+    --sidebar-border: 231 233 238;
+    --sidebar-ring: 107 76 255;
+  }
+
+  .dark {
+    /* Trae Dark Mode */
+    --background: 17 17 19;
+    --foreground: 228 229 233;
+    --card: 24 24 27;
+    --card-foreground: 228 229 233;
+    --popover: 28 28 31;
+    --popover-foreground: 228 229 233;
+    --primary: 124 101 255;
+    --primary-foreground: 255 255 255;
+    --secondary: 45 45 50;
+    --secondary-foreground: 228 229 233;
+    --muted: 39 39 43;
+    --muted-foreground: 161 161 170;
+    --accent: 60 48 133;
+    --accent-foreground: 200 192 255;
+    --destructive: 239 68 68;
+    --destructive-foreground: 255 255 255;
+    --border: 43 43 47;
+    --input: 39 39 43;
+    --ring: 124 101 255;
+    --chart-1: 124 101 255;
+    --chart-2: 96 165 250;
+    --chart-3: 52 211 153;
+    --chart-4: 251 191 36;
+    --chart-5: 244 114 182;
+    --sidebar: 24 24 27;
+    --sidebar-foreground: 228 229 233;
+    --sidebar-primary: 124 101 255;
+    --sidebar-primary-foreground: 255 255 255;
+    --sidebar-accent: 44 44 49;
+    --sidebar-accent-foreground: 228 229 233;
+    --sidebar-border: 43 43 47;
+    --sidebar-ring: 124 101 255;
+  }
+}
+
+@layer base {
+  * {
+    border-color: rgb(var(--border));
+  }
+
+  body {
+    background-color: rgb(var(--background));
+    color: rgb(var(--foreground));
+    font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--muted-foreground) / 0.3);
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgb(var(--muted-foreground) / 0.5);
+  }
+}
+
+@layer components {
+  /* Typing indicator animation */
+  .typing-dot {
+    animation: typingBounce 1.4s infinite ease-in-out;
+  }
+
+  .typing-dot:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+
+  .typing-dot:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+
+  @keyframes typingBounce {
+    0%, 60%, 100% {
+      transform: translateY(0);
+      opacity: 0.4;
+    }
+    30% {
+      transform: translateY(-4px);
+      opacity: 1;
+    }
+  }
+
+  /* Fade in animation */
+  .fade-in {
+    animation: fadeIn 0.3s ease-out;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Slide in animation */
+  .slide-in {
+    animation: slideIn 0.25s ease-out;
+  }
+
+  @keyframes slideIn {
+    from { transform: translateX(-12px); opacity: 0; }
+    to { transform: translateX(0); opacity: 1; }
+  }
+
+  /* Gentle pulse for streaming (kept subtle for the minimal look) */
+  .glow-pulse {
+    animation: glowPulse 2.5s infinite ease-in-out;
+  }
+
+  @keyframes glowPulse {
+    0%, 100% { opacity: 0.85; }
+    50% { opacity: 1; }
+  }
+
+  /* Markdown prose styling */
+  .prose-chat {
+    line-height: 1.7;
+  }
+
+  .prose-chat pre {
+    background: rgb(var(--muted));
+    border: 1px solid rgb(var(--border));
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 12px 0;
+    font-size: 13px;
+  }
+
+  .prose-chat code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.9em;
+  }
+
+  .prose-chat p {
+    margin: 8px 0;
+  }
+
+  .prose-chat ul, .prose-chat ol {
+    margin: 8px 0;
+    padding-left: 24px;
+  }
+
+  .prose-chat li {
+    margin: 4px 0;
+  }
+
+  .prose-chat h1, .prose-chat h2, .prose-chat h3 {
+    font-weight: 600;
+    margin: 16px 0 8px;
+  }
+
+  .prose-chat h1 { font-size: 1.4em; }
+  .prose-chat h2 { font-size: 1.25em; }
+  .prose-chat h3 { font-size: 1.1em; }
+
+  .prose-chat a {
+    color: rgb(var(--accent-foreground));
+    text-decoration: underline;
+  }
+
+  .prose-chat blockquote {
+    border-left: 3px solid rgb(var(--accent));
+    padding-left: 12px;
+    margin: 8px 0;
+    opacity: 0.8;
+  }
+
+  .prose-chat table {
+    border-collapse: collapse;
+    margin: 12px 0;
+    width: 100%;
+  }
+
+  .prose-chat th, .prose-chat td {
+    border: 1px solid rgb(var(--border));
+    padding: 6px 10px;
+  }
+
+  .prose-chat th {
+    background: rgb(var(--muted));
+  }
+
+  /* Highlight.js dark theme override */
+  .hljs {
+    background: transparent !important;
+  }
+}

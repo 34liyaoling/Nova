@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+out/
+release/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+
+# Backend (服务端，不随前端仓库上传)
+llm_Server/
+test_llm/
+
+# IDE / 本地工具
+.vscode/
+.trae/
+.idea/
+
+# TypeScript build info
+*.tsbuildinfo
+
+# 本地交接文档
+handoff-reasoning-toolcalls-persistence.md

@@ -1,0 +1,370 @@
+import { useState, useMemo } from 'react'
+import {
+  FileText,
+  FileCode,
+  Terminal,
+  Folder,
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Sparkles,
+  type LucideIcon
+} from 'lucide-react'
+import { cn } from '@/utils/cn'
+import { Spinner } from '@/components/ui'
+import type { SSEEvent } from '@shared/types'
+
+// ──────────────────────────────────────────────────────────────────────────
+// Types
+// ──────────────────────────────────────────────────────────────────────────
+
+export type ToolCallStatus = 'pending' | 'executing' | 'success' | 'error'
+
+export interface ToolCallCardProps {
+  event: SSEEvent
+  status?: ToolCallStatus
+  result?: string
+  /** When true, animates the status dot (active streaming). */
+  isStreaming?: boolean
+  /** When false, hides the status badge (e.g. historical tool calls whose
+   *  real outcome isn't known). Defaults to true. */
+  showStatus?: boolean
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Tool-name → icon / label mapping
+// ──────────────────────────────────────────────────────────────────────────
+
+const TOOL_ICON_MAP: Record<string, LucideIcon> = {
+  read_file: FileText,
+  write_file: FileCode,
+  edit_file: FileCode,
+  run_command: Terminal,
+  list_directory: Folder,
+  delete_file: FileCode,
+  search_files: FileText,
+  create_file: FileCode
+}
+
+function getToolIcon(toolName?: string): LucideIcon {
+  if (!toolName) return FileText
+  return TOOL_ICON_MAP[toolName] ?? FileText
+}
+
+const TOOL_LABEL_MAP: Record<string, string> = {
+  read_file: '读取文件',
+  write_file: '写入文件',
+  edit_file: '编辑文件',
+  run_command: '执行命令',
+  list_directory: '列出目录',
+  delete_file: '删除文件',
+  search_files: '搜索文件',
+  create_file: '创建文件'
+}
+
+function getToolLabel(toolName?: string): string {
+  if (!toolName) return '工具调用'
+  return TOOL_LABEL_MAP[toolName] ?? toolName
+}
+
+// Verb prefix that conveys the lifecycle stage, Trae-style ("已搜索 6 个网页",
+// "正在执行命令"…), so the summary line reads as an action in progress or done.
+const STATUS_VERB: Record<ToolCallStatus, string> = {
+  pending: '待执行',
+  executing: '正在执行',
+  success: '已执行',
+  error: '执行失败'
+}
+
+const STATUS_DOT: Record<ToolCallStatus, string> = {
+  pending: 'text-muted-foreground',
+  executing: 'text-yellow-500 dark:text-yellow-400',
+  success: 'text-emerald-500',
+  error: 'text-red-500'
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Argument formatter
+// ──────────────────────────────────────────────────────────────────────────
+
+interface FormattedArg {
+  key: string
+  value: string
+}
+
+const ARG_KEY_LABELS: Record<string, string> = {
+  path: '路径',
+  command: '命令',
+  content: '内容',
+  oldText: '原文本',
+  newText: '新文本',
+  cwd: '工作目录'
+}
+
+function formatArguments(raw?: string | Record<string, unknown>): FormattedArg[] {
+  if (!raw) return []
+  let obj: Record<string, unknown>
+  if (typeof raw === 'object') {
+    obj = raw
+  } else {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return [{ key: '参数', value: raw }]
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return [{ key: '参数', value: String(parsed) }]
+    }
+    obj = parsed as Record<string, unknown>
+  }
+
+  return Object.entries(obj).map(([key, val]) => ({
+    key: ARG_KEY_LABELS[key] ?? key,
+    value:
+      typeof val === 'string'
+        ? val
+        : typeof val === 'object' && val !== null
+          ? JSON.stringify(val)
+          : String(val)
+  }))
+}
+
+/**
+ * Build a compact "action + summary" line for the collapsed card header.
+ * Pulls the most meaningful single argument (command/path) as a one-line
+ * summary, mirroring Trae's "已搜索 6 个网页" affordance.
+ */
+function buildSummary(arg: string | undefined, label: string): {
+  text: string
+  emphasis?: string
+} {
+  if (!arg) return { text: label }
+  let val: string | undefined
+  try {
+    const obj = JSON.parse(arg) as Record<string, unknown>
+    const v = obj?.command ?? obj?.path
+    if (typeof v === 'string') val = v
+  } catch {
+    if (arg.length < 60) val = arg
+  }
+  if (!val) return { text: label }
+  return { text: `${label}`, emphasis: val }
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Result: extract a quantifiable one-liner (Trae shows counts / exit status)
+// ──────────────────────────────────────────────────────────────────────────
+
+function buildResultSummary(
+  raw?: string,
+  status?: ToolCallStatus
+): { short?: string; long?: string } {
+  if (!raw || raw.trim().length === 0) return {}
+  const text = raw.trim()
+
+  // run_command returns JSON { stdout, stderr, exitCode }.
+  try {
+    const obj = JSON.parse(text)
+    if (obj && typeof obj === 'object') {
+      const exitKey = 'exitCode' in obj ? String(obj.exitCode) : undefined
+      const stdoutLen =
+        typeof obj.stdout === 'string' ? obj.stdout.trim().length : 0
+      if (exitKey !== undefined) {
+        const ok = Number(exitKey) === 0
+        const short = ok
+          ? stdoutLen > 0
+            ? `已完成 · 输出 ${stdoutLen} 字符`
+            : '已完成'
+          : `已失败 · 退出码 ${exitKey}`
+        return { short, long: text }
+      }
+    }
+  } catch {
+    // not JSON — fall through to plain text
+  }
+  return { long: text }
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Role dot (lightweight status marker, no heavy badge)
+// ──────────────────────────────────────────────────────────────────────────
+
+function RoleChiclet({ status }: { status: ToolCallStatus }) {
+  const Icon = status === 'error' ? AlertTriangle : status === 'success' ? Check : undefined
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {status === 'executing' && (
+        <Spinner size="sm" />
+      )}
+      {Icon ? <Icon className="h-3.5 w-3.5" /> : null}
+      <span className={cn('text-xs font-medium', STATUS_DOT[status])}>
+        {STATUS_VERB[status]}
+      </span>
+    </span>
+  )
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Trae-style tool execution card
+//
+// Collapsed  : a single clickable summary row (icon + "已执行命令" + summary +
+//              a finished count/pulse + chevron). No buried preview blocks.
+// Expanded   : the underlying argument tree + raw result, joined to the
+//              timeline by a leading vertical rule.
+// ──────────────────────────────────────────────────────────────────────────
+
+export function ToolCallCard({
+  event,
+  status = 'pending',
+  result,
+  isStreaming = false,
+  showStatus = true
+}: ToolCallCardProps) {
+  const [expanded, setExpanded] = useState(false)
+
+  const Icon = getToolIcon(event.toolName)
+  const label = getToolLabel(event.toolName)
+  const args = useMemo(() => formatArguments(event.arguments), [event.arguments])
+  const summary = useMemo(
+    () => buildSummary(
+      typeof event.arguments === 'object'
+        ? JSON.stringify(event.arguments)
+        : event.arguments,
+      label
+    ),
+    [event.arguments, label]
+  )
+  const resultSummary = useMemo(
+    () => buildResultSummary(result, status),
+    [result, status]
+  )
+
+  const hasArgs = args.length > 0
+  const hasResult = Boolean(resultSummary.long)
+
+  return (
+    <div className="group -mx-1">
+      {/* ── Collapsed summary row (click → expand) ─────────────────────── */}
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className={cn(
+          'flex w-full items-center gap-2.5 rounded-md px-1 py-1 text-left transition-colors',
+          'hover:bg-muted/40',
+          expanded && 'bg-muted/30'
+        )}
+        aria-expanded={expanded}
+      >
+        {/* Icon medallion */}
+        <span
+          className={cn(
+            'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+            status === 'error'
+              ? 'bg-red-500/10 text-red-500'
+              : 'bg-muted text-muted-foreground'
+          )}
+        >
+          <Icon className="h-3.5 w-3.5" />
+        </span>
+
+        {/* Action phrase + inline summary */}
+        <span className="min-w-0 flex-1 truncate">
+          <span className="text-sm text-foreground">{label}</span>
+          {summary.emphasis ? (
+            <span
+              className={cn(
+                'ml-1.5 font-mono text-xs',
+                status === 'error'
+                  ? 'text-red-500'
+                  : 'text-muted-foreground'
+              )}
+            >
+              {summary.emphasis}
+            </span>
+          ) : null}
+        </span>
+
+        {/* Finished quantifier / status */}
+        {showStatus ? (
+          <span className="flex shrink-0 items-center gap-1">
+            {resultSummary.short ? (
+              <span
+                className={cn(
+                  'flex items-center gap-1 text-xs',
+                  status === 'error'
+                    ? 'text-red-500'
+                    : status === 'success'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-muted-foreground'
+                )}
+              >
+                <Sparkles className="h-3 w-3" />
+                {resultSummary.short}
+              </span>
+            ) : (
+              <RoleChiclet status={status} />
+            )}
+          </span>
+        ) : null}
+
+        {/* Hover chevron */}
+        <ChevronRight
+          className={cn(
+            'h-3.5 w-3.5 shrink-0 text-muted-foreground/60 transition-transform group-hover:text-muted-foreground',
+            expanded && 'rotate-90'
+          )}
+        />
+      </button>
+
+      {/* ── Expanded body: argument tree + result, joined by a vertical rule ── */}
+      {expanded && (
+        <div className="ml-[11px] mt-1 border-l border-border pl-3">
+          {/* Arguments (the "what produced this") */}
+          {hasArgs && (
+            <dl className="space-y-0.5">
+              {args.map((arg) => (
+                <div key={arg.key} className="flex gap-2 py-0.5 text-xs">
+                  <dt className="shrink-0 font-medium text-muted-foreground">
+                    {arg.key}
+                  </dt>
+                  <dd
+                    className={cn(
+                      'min-w-0 break-all text-foreground',
+                      /^(content|oldText|newText)$/.test(arg.key)
+                        ? 'max-h-24 overflow-hidden whitespace-pre-wrap font-mono leading-relaxed'
+                        : 'truncate font-mono'
+                    )}
+                  >
+                    {arg.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+
+          {/* Raw result */}
+          {hasResult && (
+            <div className={cn(hasArgs && 'mt-2 border-t border-border/60 pt-2')}>
+              <p className="mb-1 text-xs font-medium text-muted-foreground">
+                结果
+              </p>
+              <pre
+                className={cn(
+                  'max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 px-3 py-2 font-mono text-xs leading-relaxed',
+                  status === 'error'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-foreground'
+                )}
+              >
+                {resultSummary.long}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default ToolCallCard

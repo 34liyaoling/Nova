@@ -1,0 +1,371 @@
+import {
+  type FC,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import {
+  ArrowUp,
+  Square,
+  FolderOpen,
+  Plus,
+  ShieldCheck,
+  Paperclip,
+  Image as ImageIcon,
+  Mic,
+  ChevronDown,
+} from 'lucide-react'
+import { cn } from '@/utils/cn'
+import { useChatStore } from '@/stores/chatStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useConversationStore } from '@/stores/conversationStore'
+import { Dropdown, showToast } from '@/components/ui'
+
+export interface ChatInputProps {
+  conversationId: number
+}
+
+const MIN_HEIGHT = 44
+const MAX_HEIGHT = 160
+
+/** Options for the "完全访问" permission dropdown. */
+const ACCESS_OPTIONS = [
+  { key: 'readonly', label: '只读' },
+  { key: 'standard', label: '标准' },
+  { key: 'full', label: '完全访问' },
+]
+
+/** Default input placeholder, mirroring the Trae-style product copy. */
+const PLACEHOLDER =
+  '帮你编写代码、调试 Bug、优化性能等开发工作，交付生产级代码产物。'
+
+export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
+  const isStreaming = useChatStore((s) => s.isStreaming)
+  const streamingStatus = useChatStore((s) => s.streamingStatus)
+  const sendMessage = useChatStore((s) => s.sendMessage)
+  const cancelStream = useChatStore((s) => s.cancelStream)
+
+  const currentSystemCode = useWorkspaceStore((s) => s.currentSystemCode)
+  const currentSystem = useWorkspaceStore((s) => s.currentSystem)
+  const selectedModel = useWorkspaceStore((s) => s.selectedModel)
+  const models = useWorkspaceStore((s) => s.models)
+  const setModel = useWorkspaceStore((s) => s.setModel)
+  const projectPath = useWorkspaceStore((s) => s.projectPath)
+  const sandboxLevel = useWorkspaceStore((s) => s.sandboxLevel)
+  const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
+  const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
+  const getToolsForCurrentSystem = useWorkspaceStore(
+    (s) => s.getToolsForCurrentSystem
+  )
+
+  const createConversation = useConversationStore((s) => s.createConversation)
+  const selectConversation = useConversationStore((s) => s.selectConversation)
+
+  const [value, setValue] = useState('')
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const isInputDisabled =
+    isStreaming ||
+    streamingStatus === 'awaiting_approval' ||
+    streamingStatus === 'awaiting_tool'
+  const showStop = isStreaming
+  const canSend = value.trim().length > 0 && !isInputDisabled
+
+  const currentModel = models.find((m) => m.id === selectedModel)
+
+  // ── Listen for quick-start prompts from the empty state ───────────────
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ value?: string }>).detail
+      if (!detail?.value) return
+      setValue(detail.value)
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus()
+      })
+    }
+    window.addEventListener('nova:set-input', handler)
+    return () => window.removeEventListener('nova:set-input', handler)
+  }, [])
+
+  // ── Auto-resize the textarea ──────────────────────────────────────────
+  const resize = useCallback(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const next = Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)
+    el.style.height = `${next}px`
+  }, [])
+
+  useEffect(() => {
+    resize()
+  }, [value, resize])
+
+  // ── Send handler ────────────────────────────────────────────────────────
+  const handleSend = useCallback(async () => {
+    const content = value.trim()
+    if (!content || isInputDisabled) return
+
+    setValue('')
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el) el.style.height = `${MIN_HEIGHT}px`
+    })
+
+    const options = {
+      mode: currentSystemCode,
+      model: selectedModel,
+      tools: getToolsForCurrentSystem(),
+      projectPath: projectPath || undefined,
+    }
+
+    // No conversation yet (e.g. the empty state input): create one first.
+    if (conversationId <= 0) {
+      try {
+        const conversation = await createConversation({
+          title: '新对话',
+          model: selectedModel,
+          promptTemplateCode: currentSystemCode,
+        })
+        await selectConversation(conversation.id)
+        await sendMessage(conversation.id, content, options)
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : '创建对话失败，请重试'
+        showToast('error', message)
+        console.error('[ChatInput] createConversation failed:', err)
+      }
+      return
+    }
+
+    void sendMessage(conversationId, content, options)
+  }, [
+    value,
+    isInputDisabled,
+    sendMessage,
+    conversationId,
+    currentSystemCode,
+    selectedModel,
+    getToolsForCurrentSystem,
+    projectPath,
+    createConversation,
+    selectConversation,
+  ])
+
+  // ── Stop handler ───────────────────────────────────────────────────────
+  const handleStop = useCallback(() => {
+    void cancelStream(conversationId)
+  }, [cancelStream, conversationId])
+
+  // ── Select project folder via native system dialog ────────────────────
+  const handleSelectFolder = useCallback(async () => {
+    if (!window.nova?.isElectron) {
+      showToast('info', '仅桌面端支持选择文件夹')
+      return
+    }
+    try {
+      const result = await window.nova.selectFolder()
+      if (!result.canceled && result.path) {
+        // setProjectPath syncs the chosen root to the main-process sandbox.
+        setProjectPath(result.path)
+        showToast('success', '已切换项目文件夹')
+      }
+    } catch (err) {
+      showToast('error', '选择文件夹失败')
+      console.error('[ChatInput] selectFolder error:', err)
+    }
+  }, [setProjectPath])
+
+  // ── Keyboard handler: Enter to send, Shift+Enter for newline ──────────
+  const handleKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault()
+        void handleSend()
+      }
+    },
+    [handleSend]
+  )
+
+  const modelItems = models.map((m) => ({
+    label: m.name,
+    onClick: () => setModel(m.id),
+  }))
+
+  const accessItems = ACCESS_OPTIONS.map((opt) => ({
+    label: opt.label,
+    onClick: () => setSandboxLevel(opt.key as typeof sandboxLevel),
+    icon:
+      sandboxLevel === opt.key ? (
+        <ShieldCheck className="h-4 w-4 text-primary" />
+      ) : undefined,
+  }))
+
+  const systemLabel = currentSystem?.name ?? currentSystemCode
+
+  return (
+    <div className="shrink-0 border-t border-border bg-background px-4 pb-3 pt-2.5">
+      <div className="mx-auto max-w-3xl">
+        {/* ── Composer container ───────────────────────────────────────── */}
+        <div
+          className={cn(
+            'rounded-2xl border border-border bg-card p-2 shadow-sm transition-colors',
+            'focus-within:border-primary/50 focus-within:shadow-md'
+          )}
+        >
+          <textarea
+            ref={textareaRef}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={isInputDisabled}
+            placeholder={isInputDisabled ? '正在生成回复…' : PLACEHOLDER}
+            rows={1}
+            className={cn(
+              'w-full resize-none bg-transparent px-1.5 py-2 text-sm leading-relaxed text-foreground',
+              'placeholder:text-muted-foreground/70',
+              'focus-visible:outline-none',
+              'disabled:cursor-not-allowed disabled:opacity-60'
+            )}
+            style={{ minHeight: MIN_HEIGHT, maxHeight: MAX_HEIGHT }}
+          />
+
+          {/* ── Toolbar ──────────────────────────────────────────────── */}
+          <div className="mt-0.5 flex items-center justify-between gap-2 px-1">
+            {/* Left group */}
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                aria-label="添加附件"
+                onClick={() => showToast('info', '附件功能开发中')}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+
+              {/* 完全访问 dropdown */}
+              <Dropdown
+                trigger={
+                  <span className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted">
+                    <span className="relative flex items-center">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span
+                        className={cn(
+                          'absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full',
+                          sandboxLevel === 'full' ? 'bg-orange-400' : 'bg-muted-foreground/50'
+                        )}
+                      />
+                    </span>
+                    {ACCESS_OPTIONS.find((o) => o.key === sandboxLevel)?.label ??
+                      '标准'}
+                    <ChevronDown className="h-3 w-3 text-muted-foreground" />
+                  </span>
+                }
+                items={accessItems}
+              />
+
+              <button
+                type="button"
+                aria-label="上传文件"
+                onClick={() => showToast('info', '文件上传开发中')}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="上传图片"
+                onClick={() => showToast('info', '图片上传开发中')}
+                className="hidden h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:flex"
+              >
+                <ImageIcon className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Right group */}
+            <div className="flex items-center gap-0.5">
+              <Dropdown
+                trigger={
+                  <span className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted">
+                    <span className="max-w-[110px] truncate">
+                      {currentModel?.name ?? selectedModel ?? '选择模型'}
+                    </span>
+                    <ChevronDown className="h-3 w-3 text-muted-foreground" />
+                  </span>
+                }
+                items={modelItems}
+                align="right"
+              />
+              <button
+                type="button"
+                aria-label="语音输入"
+                onClick={() => showToast('info', '语音输入开发中')}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Mic className="h-4 w-4" />
+              </button>
+
+              {showStop ? (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  aria-label="停止生成"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-destructive/40 text-destructive transition-colors hover:bg-destructive/10"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={!canSend}
+                  aria-label="发送消息"
+                  className={cn(
+                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all',
+                    canSend
+                      ? 'bg-primary text-primary-foreground shadow-sm hover:opacity-90'
+                      : 'bg-muted text-muted-foreground/50'
+                  )}
+                >
+                  <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* ── Options row: workspace + project folder ─────────────────── */}
+        <div className="mt-2 flex flex-wrap items-center gap-2 px-1">
+          <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span className="rounded-sm bg-muted px-1.5 py-px font-medium text-muted-foreground">
+              {systemLabel}
+            </span>
+          </span>
+          {projectPath ? (
+            <button
+              type="button"
+              onClick={handleSelectFolder}
+              className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+              title="点击更换项目文件夹"
+            >
+              <FolderOpen className="h-3 w-3 shrink-0" />
+              <span className="max-w-[280px] truncate">{projectPath}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSelectFolder}
+              className="flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <FolderOpen className="h-3 w-3" />
+              选择文件夹
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default ChatInput
