@@ -192,20 +192,19 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
           side="top"
           panelClassName="w-[232px]"
           trigger={
-            <div className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-sidebar-accent">
+            <div className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-3 transition-colors hover:bg-sidebar-accent">
               <Avatar fallback={userInitials} size="md" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-xs font-medium text-sidebar-foreground">
-                    {user?.username ?? '未登录'}
+                    {user
+                      ? `${user.username} · ${user.userAccount}`
+                      : '未登录'}
                   </span>
-                  <span className="shrink-0 rounded-sm bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                  <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
                     免费
                   </span>
                 </div>
-                <p className="truncate text-[11px] text-muted-foreground">
-                  本地 AI 工作空间
-                </p>
               </div>
             </div>
           }
