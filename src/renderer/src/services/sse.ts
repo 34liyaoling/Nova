@@ -10,12 +10,28 @@ export interface SSECallbacks {
   onReasoning?: (content: string) => void
   onToolCalls?: (event: SSEEvent) => void
   onApproval?: (event: SSEEvent) => void
+  /** 审批超时后端通知自动拒绝（agent_approval_expired），前端据此关闭滞留的审批弹窗。 */
+  onApprovalExpired?: (event: SSEEvent) => void
   onMultiAgentPlan?: (plan: string[]) => void
   onAgentRoleStart?: (event: SSEEvent) => void
   onAgentMessage?: (content: string) => void
   onMultiAgentDone?: (summary: string) => void
   onDone?: (summary: string) => void
   onError?: (message: string) => void
+
+  // ── 子代理 scoped 事件 ────────────────────────────────────────────
+  /** 子代理开始（agent_start，携带 agentPath/agentId/agentName/agentAvatar）。 */
+  onAgentStart?: (event: SSEEvent) => void
+  /** 子代理内流式正文（scoped content）。 */
+  onAgentContent?: (event: SSEEvent) => void
+  /** 子代理内流式思考（scoped reasoning）。 */
+  onAgentReasoning?: (event: SSEEvent) => void
+  /** 子代理执行的工具结果（agent_tool_result）。 */
+  onAgentToolResult?: (event: SSEEvent) => void
+  /** 子代理结束（agent_end，携带 summary）。 */
+  onAgentEnd?: (event: SSEEvent) => void
+  /** 子代理派发失败（sub_agent_error）。 */
+  onAgentError?: (event: SSEEvent) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -32,18 +48,46 @@ function isAbortError(err: unknown): boolean {
 function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
   switch (event.type) {
     case 'content':
-      callbacks.onContent?.(event.content ?? '')
+      // scoped content（带 agentPath）→ 子代理正文；否则 → 主管正文
+      if (event.agentPath) {
+        callbacks.onAgentContent?.(event)
+      } else {
+        callbacks.onContent?.(event.content ?? '')
+      }
       break
     case 'reasoning':
-      callbacks.onReasoning?.(event.content ?? '')
+      if (event.agentPath) {
+        callbacks.onAgentReasoning?.(event)
+      } else {
+        callbacks.onReasoning?.(event.content ?? '')
+      }
       break
     case 'tool_calls':
     case 'tool_call':
-      callbacks.onToolCalls?.(event)
+      if (event.agentPath) {
+        callbacks.onAgentToolResult?.(event)
+      } else {
+        callbacks.onToolCalls?.(event)
+      }
+      break
+    case 'agent_start':
+      callbacks.onAgentStart?.(event)
+      break
+    case 'agent_end':
+      callbacks.onAgentEnd?.(event)
+      break
+    case 'agent_tool_result':
+      callbacks.onAgentToolResult?.(event)
+      break
+    case 'sub_agent_error':
+      callbacks.onAgentError?.(event)
       break
     case 'agent_request_approval':
     case 'approval_required':
       callbacks.onApproval?.(event)
+      break
+    case 'agent_approval_expired':
+      callbacks.onApprovalExpired?.(event)
       break
     case 'multi_agent_plan':
       callbacks.onMultiAgentPlan?.(event.plan ?? [])

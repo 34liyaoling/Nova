@@ -40,11 +40,37 @@ export interface ToolExecOutcome {
  * 思考 → 工具 → 思考 → 工具 cycles render faithfully. Reasoning is sealed into
  * a thinking step that precedes the tool call it belongs to, instead of being
  * concatenated into a single block that loses its position in the sequence.
+ *
+ * `agent` 标记子代理卡片在叙事序中的位置（角色由 agentMap[path] 提供）。
  */
 export type StreamStep =
   | { kind: 'thinking'; content: string }
   | { kind: 'tool'; event: SSEEvent }
   | { kind: 'text'; content: string }
+  | { kind: 'agent'; path: string }
+
+/**
+ * 单个子代理节点内部的一条执行记录。
+ * 除思考 / 工具结果 / 正文外，还可嵌套一条子代理标记（`agent`），
+ * 指向 agentMap[path] 中的下级节点，用于渲染嵌套执行树。
+ */
+export type AgentViewStep =
+  | { kind: 'thinking'; content: string }
+  | { kind: 'tool'; name: string; success: boolean; summary?: string }
+  | { kind: 'text'; content: string }
+  | { kind: 'agent'; path: string }
+
+/** 一次子代理执行的可变运行时节点，按 agentPath 扁平存储，渲染时重建树。 */
+export interface AgentRuntimeNode {
+  /** 完整层级路径，如 "writer"、"writer > researcher"。 */
+  path: string
+  agentId: string
+  agentName: string
+  agentAvatar?: string
+  status: 'running' | 'done' | 'error'
+  summary?: string
+  steps: AgentViewStep[]
+}
 
 export interface ChatState {
   // ── Current streaming state ──────────────────────────────────────────
@@ -54,6 +80,8 @@ export interface ChatState {
   streamingSteps: StreamStep[]
   /** Executed results of tool calls, keyed by toolCallId (for in-card display). */
   streamingToolResults: Record<string, ToolExecOutcome>
+  /** 子代理运行时节点，按 agentPath 扁平存储（供嵌套执行树渲染）。 */
+  agentMap: Record<string, AgentRuntimeNode>
   streamingStatus: StreamingStatus
   /** Error message when streamingStatus === 'error' */
   error: string | null
@@ -113,6 +141,20 @@ function parseToolArguments(raw?: string | Record<string, unknown>): unknown {
   }
 }
 
+/** agentPath 分隔符（与后端 childScope 拼接一致）。 */
+const AGENT_PATH_SEP = ' > '
+
+/**
+ * 从完整的 agentPath 拆分出直属父级路径与末端 code。
+ * 如 "writer > researcher" → { parent: "writer", code: "researcher" };
+ * 顶层 "writer" → { parent: null, code: "writer" }。
+ */
+function splitAgentPath(path: string): { parent: string | null; code: string } {
+  const idx = path.lastIndexOf(AGENT_PATH_SEP)
+  if (idx === -1) return { parent: null, code: path }
+  return { parent: path.slice(0, idx), code: path.slice(idx + AGENT_PATH_SEP.length) }
+}
+
 /**
  * Convert a ToolExecutionResult (or thrown error) into the data payload that
  * should be sent back to the backend via submitToolResult.
@@ -137,6 +179,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   streamingContent: '',
   streamingSteps: [],
   streamingToolResults: {},
+  agentMap: {},
   streamingStatus: 'idle',
   error: null,
   pendingToolCalls: [],
@@ -154,6 +197,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       streamingContent: '',
       streamingSteps: [],
       streamingToolResults: {},
+      agentMap: {},
       pendingToolCalls: [],
       pendingApproval: null,
       streamingStatus: 'streaming',
@@ -285,6 +329,185 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({
           pendingApproval: event,
           streamingStatus: 'awaiting_approval',
+        })
+      },
+
+      // 审批超时：后端已自动拒绝并推送 agent_approval_expired。
+      // 关闭滞留的审批弹窗，避免点击后无任何响应。
+      onApprovalExpired: () => {
+        set((state) => {
+          if (!state.pendingApproval) return state
+          return {
+            pendingApproval: null,
+            streamingStatus: 'streaming',
+          }
+        })
+      },
+
+      // ── 子代理 scoped 事件（agent_start / agent_content / agent_tool_result
+      //    / agent_end），维护 agentMap 扁平节点，并在主管叙事序中插入 agent 标记 ──
+
+      onAgentStart: (event: SSEEvent) => {
+        const path = event.agentPath
+        if (!path) return
+        const { parent } = splitAgentPath(path)
+        const node: AgentRuntimeNode = {
+          path,
+          agentId: event.agentId ?? path,
+          agentName: event.agentName ?? event.agentId ?? path,
+          agentAvatar: event.agentAvatar,
+          status: 'running',
+          steps: [],
+        }
+        set((state) => {
+          let agentMap = { ...state.agentMap, [path]: node }
+          let streamingSteps = state.streamingSteps
+          if (parent) {
+            // 内嵌子代理：把标记挂到父级节点的步进里，由父卡片递归渲染
+            const parentNode = agentMap[parent]
+            if (parentNode) {
+              agentMap = {
+                ...agentMap,
+                [parent]: {
+                  ...parentNode,
+                  steps: [...parentNode.steps, { kind: 'agent', path }],
+                },
+              }
+            }
+          } else {
+            // 顶层子代理：标记出现在主管（全局）叙事序中
+            streamingSteps = [...state.streamingSteps, { kind: 'agent', path }]
+          }
+          return { agentMap, streamingSteps }
+        })
+      },
+
+      onAgentContent: (event: SSEEvent) => {
+        const path = event.agentPath
+        const content = event.content ?? ''
+        if (!path || !content) return
+        set((state) => {
+          const node = state.agentMap[path]
+          if (!node) return state
+          const steps = node.steps.length
+            ? [...node.steps]
+            : [{ kind: 'text', content: '' }] as AgentViewStep[]
+          const last = steps[steps.length - 1]
+          if (last.kind === 'text') {
+            steps[steps.length - 1] = { kind: 'text', content: last.content + content }
+          } else {
+            steps.push({ kind: 'text', content })
+          }
+          return { agentMap: { ...state.agentMap, [path]: { ...node, steps } } }
+        })
+      },
+
+      onAgentReasoning: (event: SSEEvent) => {
+        const path = event.agentPath
+        const content = event.content ?? ''
+        if (!path || !content) return
+        set((state) => {
+          const node = state.agentMap[path]
+          if (!node) return state
+          const steps = node.steps.length
+            ? [...node.steps]
+            : [{ kind: 'thinking', content: '' }] as AgentViewStep[]
+          const last = steps[steps.length - 1]
+          if (last.kind === 'thinking') {
+            steps[steps.length - 1] = { kind: 'thinking', content: last.content + content }
+          } else {
+            steps.push({ kind: 'thinking', content })
+          }
+          return { agentMap: { ...state.agentMap, [path]: { ...node, steps } } }
+        })
+      },
+
+      onAgentToolResult: (event: SSEEvent) => {
+        const path = event.agentPath
+        if (!path) return
+        set((state) => {
+          const node = state.agentMap[path]
+          if (!node) return state
+          const steps: AgentViewStep[] = [
+            ...node.steps,
+            {
+              kind: 'tool',
+              name: event.toolName ?? 'tool',
+              success: Boolean(event.success),
+              summary: event.summary,
+            },
+          ]
+          return {
+            agentMap: {
+              ...state.agentMap,
+              [path]: { ...node, steps },
+            },
+          }
+        })
+      },
+
+      onAgentEnd: (event: SSEEvent) => {
+        const path = event.agentPath
+        if (!path) return
+        set((state) => {
+          const node = state.agentMap[path]
+          if (!node) return state
+          return {
+            agentMap: {
+              ...state.agentMap,
+              [path]: { ...node, status: 'done', summary: event.summary },
+            },
+          }
+        })
+      },
+
+      onAgentError: (event: SSEEvent) => {
+        // sub_agent_error 不带 agentPath，仅带 agentId（等于顶层 agentPath）。
+        const path = event.agentPath ?? event.agentId
+        if (!path) return
+        const msg = event.message ?? '子代理执行失败'
+        const failStep: AgentViewStep = { kind: 'text', content: `[出错] ${msg}` }
+        set((state) => {
+          const node = state.agentMap[path]
+          if (!node) {
+            // agent_start 之前的派发失败：垫一个错误节点，并标注在主管叙事序中
+            const { parent } = splitAgentPath(path)
+            const errNode: AgentRuntimeNode = {
+              path,
+              agentId: event.agentId ?? path,
+              agentName: event.agentName ?? event.agentId ?? path,
+              agentAvatar: event.agentAvatar,
+              status: 'error',
+              summary: msg,
+              steps: [failStep],
+            }
+            let agentMap: Record<string, AgentRuntimeNode> = {
+              ...state.agentMap,
+              [path]: errNode,
+            }
+            let streamingSteps = state.streamingSteps
+            if (parent) {
+              const parentNode = agentMap[parent]
+              if (parentNode) {
+                agentMap = {
+                  ...agentMap,
+                  [parent]: {
+                    ...parentNode,
+                    steps: [...parentNode.steps, { kind: 'agent', path }],
+                  },
+                }
+              }
+            } else {
+              streamingSteps = [...state.streamingSteps, { kind: 'agent', path }]
+            }
+            return { agentMap, streamingSteps }
+          }
+          return {
+            agentMap: {
+              ...state.agentMap,
+              [path]: { ...node, status: 'error', summary: msg, steps: [...node.steps, failStep] },
+            },
+          }
         })
       },
 
@@ -423,6 +646,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       streamingContent: '',
       streamingSteps: [],
       streamingToolResults: {},
+      agentMap: {},
       pendingToolCalls: [],
       pendingApproval: null,
       streamingStatus: 'idle',

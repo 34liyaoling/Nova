@@ -56,6 +56,11 @@ function buildStreamingSteps(
       continue
     }
 
+    if (s.kind === 'agent') {
+      out.push({ kind: 'agent', path: s.path })
+      continue
+    }
+
     const tc = s.event
     const outcome = tc.toolCallId ? toolResults[tc.toolCallId] : undefined
     out.push({
@@ -82,6 +87,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const isStreaming = useChatStore((s) => s.isStreaming)
   const streamingSteps = useChatStore((s) => s.streamingSteps)
   const streamingToolResults = useChatStore((s) => s.streamingToolResults)
+  const agentMap = useChatStore((s) => s.agentMap)
   const streamingStatus = useChatStore((s) => s.streamingStatus)
   const error = useChatStore((s) => s.error)
 
@@ -123,7 +129,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
           )}
         </div>
         <div className="min-w-0 flex-1 pt-0.5">
-          <StepTimeline steps={steps} isStreaming={!done && isStreaming} />
+          <StepTimeline steps={steps} isStreaming={!done && isStreaming} agentMap={agentMap} />
 
           {!done && streamingStatus !== 'error' ? (
             <div className="mt-1 pl-0">

@@ -78,7 +78,11 @@ export async function submitApproval(
   id: number,
   body: ApprovalRequest
 ): Promise<void> {
-  return apiPost<void>(`${API_BASE_URL}/conversations/${id}/approval`, body)
+  return apiPost<void>(
+    `${API_BASE_URL}/conversations/${id}/approval`,
+    body,
+    { timeoutMs: 15000 }
+  )
 }
 
 /**

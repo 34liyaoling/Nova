@@ -1,6 +1,7 @@
 import { type FC } from 'react'
 import {
   Brain,
+  Bot,
   MessageSquare,
   FileText,
   FileCode,
@@ -9,10 +10,12 @@ import {
 } from 'lucide-react'
 import { parseToolCalls, type ParsedToolCall } from '@/utils/toolCalls'
 import type { Message } from '@shared/types'
+import type { AgentRuntimeNode } from '@/stores/chatStore'
 import MarkdownRenderer from './MarkdownRenderer'
 import { ReasoningPanel } from './ReasoningPanel'
 import { ToolCallCard, type ToolCallStatus } from '../tools/ToolCallCard'
 import { TimelineStep } from './TimelineStep'
+import { AgentCard } from './AgentCard'
 
 // ──────────────────────────────────────────────────────────────────────────
 // Step model — the ordered units of a single assistant message:
@@ -30,6 +33,7 @@ export type TimelineStepData =
       isStreaming?: boolean
     }
   | { kind: 'text'; content: string }
+  | { kind: 'agent'; path: string }
 
 /** Detect backend-persisted failed tool results: "Error: ..." */
 function isErrorResult(content: string): boolean {
@@ -146,9 +150,15 @@ export interface StepTimelineProps {
   steps: TimelineStepData[]
   /** When every step is part of a live agent turn. */
   isStreaming?: boolean
+  /** 子代理节点扁平索引（用于渲染 `agent` 步骤及内嵌嵌套）。 */
+  agentMap?: Record<string, AgentRuntimeNode>
 }
 
-export const StepTimeline: FC<StepTimelineProps> = ({ steps, isStreaming }) => {
+export const StepTimeline: FC<StepTimelineProps> = ({
+  steps,
+  isStreaming,
+  agentMap,
+}) => {
   if (steps.length === 0) return null
 
   return (
@@ -190,6 +200,25 @@ export const StepTimeline: FC<StepTimelineProps> = ({ steps, isStreaming }) => {
               isStreaming={step.isStreaming}
             >
               <ToolStepBody step={step} />
+            </TimelineStep>
+          )
+        }
+
+        if (step.kind === 'agent') {
+          const node = agentMap?.[step.path]
+          // 节点尚未建立或已缺失时留空，避免渲染空白卡片
+          if (!node) return null
+          const running = node.status === 'running'
+          return (
+            <TimelineStep
+              key={`agent-${step.path}-${idx}`}
+              index={idx}
+              total={steps.length}
+              icon={<Bot className="h-3.5 w-3.5" />}
+              tone="primary"
+              isStreaming={running}
+            >
+              <AgentCard node={node} agentMap={agentMap ?? {}} />
             </TimelineStep>
           )
         }

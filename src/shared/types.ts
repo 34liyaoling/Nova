@@ -122,6 +122,12 @@ export type SSEEventType =
   | 'approval_required'
   | 'tool_call'
   | 'tool_result'
+  // 子代理执行事件（后端 scoped 协议）
+  | 'agent_start'
+  | 'agent_end'
+  | 'agent_tool_result'
+  | 'sub_agent_error'
+  | 'agent_approval_expired'
 
 export interface SSEEvent {
   type: SSEEventType
@@ -137,6 +143,13 @@ export interface SSEEvent {
   personaName?: string
   personaAvatar?: string
   taskId?: number
+  // 子代理作用域字段（agent_start/agent_end/agent_tool_result 及带 agentPath 的
+  // content/reasoning/tool_calls 都会携带，前端据此重建嵌套层级）
+  agentPath?: string
+  agentId?: string
+  agentName?: string
+  agentAvatar?: string
+  success?: boolean
 }
 
 // ==================== Message Stream Types ====================

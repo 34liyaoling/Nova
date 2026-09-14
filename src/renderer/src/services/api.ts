@@ -82,6 +82,9 @@ export interface ApiFetchOptions extends RequestInit {
   skipRefresh?: boolean
   /** Return the raw response text instead of parsed JSON. */
   textResponse?: boolean
+  /** Hard timeout in ms. Aborts the request after this many ms so a
+   *  hung backend call can never leave the UI stuck (e.g. approval submit). */
+  timeoutMs?: number
 }
 
 /**
@@ -98,15 +101,19 @@ export async function apiFetch<T>(
   path: string,
   options: ApiFetchOptions = {}
 ): Promise<T> {
-  const { skipRefresh, textResponse, headers: customHeaders, ...rest } = options
+  const { skipRefresh, textResponse, timeoutMs, headers: customHeaders, ...rest } = options
 
   const headers = new Headers(customHeaders)
   if (!headers.has('Content-Type') && rest.body) {
     headers.set('Content-Type', 'application/json')
   }
 
-  const executeFetch = (): Promise<Response> =>
-    fetch(path, { ...rest, headers, credentials: 'include' })
+  const executeFetch = (): Promise<Response> => {
+    const signal = timeoutMs
+      ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(rest.signal ? [rest.signal] : [])])
+      : rest.signal
+    return fetch(path, { ...rest, signal, headers, credentials: 'include' })
+  }
 
   let response = await executeFetch()
 
