@@ -10,6 +10,8 @@ import {
   ListFilter,
   Sun,
   Moon,
+  Palette,
+  Monitor,
   UserRound,
   LogOut,
 } from 'lucide-react'
@@ -88,16 +90,29 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
     },
     { separator: true, label: '', onClick: noop },
     {
-      label: '浅色',
-      icon: <Sun className="h-4 w-4" />,
-      active: theme === 'light',
-      onClick: () => setTheme('light'),
-    },
-    {
-      label: '深色',
-      icon: <Moon className="h-4 w-4" />,
-      active: theme === 'dark',
-      onClick: () => setTheme('dark'),
+      label: '主题',
+      icon: <Palette className="h-4 w-4" />,
+      onClick: noop,
+      submenu: [
+        {
+          label: '亮色',
+          icon: <Sun className="h-4 w-4" />,
+          active: theme === 'light',
+          onClick: () => setTheme('light'),
+        },
+        {
+          label: '深色',
+          icon: <Moon className="h-4 w-4" />,
+          active: theme === 'dark',
+          onClick: () => setTheme('dark'),
+        },
+        {
+          label: '跟随系统',
+          icon: <Monitor className="h-4 w-4" />,
+          active: theme === 'system',
+          onClick: () => setTheme('system'),
+        },
+      ],
     },
     { separator: true, label: '', onClick: noop },
     { label: '设置', icon: <Settings className="h-4 w-4" />, onClick: onOpenSettings },
@@ -175,6 +190,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
         <Dropdown
           align="left"
           side="top"
+          panelClassName="w-[232px]"
           trigger={
             <div className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-sidebar-accent">
               <Avatar fallback={userInitials} size="md" />

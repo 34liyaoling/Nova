@@ -5,10 +5,17 @@ import { DEFAULTS, STORAGE_KEYS } from './utils/constants'
 import './index.css'
 
 // Apply the persisted theme (default: light) before the first paint.
-const stored = localStorage.getItem(STORAGE_KEYS.THEME) as 'light' | 'dark' | null
-const theme = stored === 'dark' || stored === 'light' ? stored : DEFAULTS.THEME
+// Supports: 'light' | 'dark' | 'system' (follow OS).
+const stored = localStorage.getItem(STORAGE_KEYS.THEME) as
+  | 'light'
+  | 'dark'
+  | 'system'
+  | null
+const theme = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : DEFAULTS.THEME
 const root = document.documentElement
-if (theme === 'dark') {
+const prefersDark =
+  window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
+if (theme === 'dark' || (theme === 'system' && prefersDark)) {
   root.classList.add('dark')
 } else {
   root.classList.remove('dark')

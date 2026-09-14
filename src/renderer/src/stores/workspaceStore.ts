@@ -10,7 +10,7 @@ import type {
 import { STORAGE_KEYS, DEFAULTS, CODING_TOOLS } from '@/utils/constants'
 
 export type SandboxLevel = 'readonly' | 'standard' | 'full'
-export type Theme = 'light' | 'dark'
+export type Theme = 'light' | 'dark' | 'system'
 
 export interface WorkspaceState {
   systems: AgentSystem[]
@@ -57,7 +57,35 @@ function getInitialSandboxLevel(): SandboxLevel {
 
 function getInitialTheme(): Theme {
   if (typeof window === 'undefined') return DEFAULTS.THEME
-  return localStorage.getItem(STORAGE_KEYS.THEME) === 'dark' ? 'dark' : 'light'
+  const stored = localStorage.getItem(STORAGE_KEYS.THEME)
+  return stored === 'dark' ? 'dark' : stored === 'system' ? 'system' : 'light'
+}
+
+// system 主题的媒体监听器（跟随系统亮暗变化）
+let mediaListener: ((e: MediaQueryListEvent) => void) | null = null
+
+interface WithMqlMatch {
+  matches?: boolean
+}
+
+function applyTheme(theme: Theme): void {
+  const root = document.documentElement
+  const mql = window.matchMedia?.('(prefers-color-scheme: dark)')
+  if (theme === 'system') {
+    root.classList.toggle('dark', (mql as WithMqlMatch)?.matches ?? false)
+    if (mediaListener) {
+      mql?.removeEventListener?.('change', mediaListener)
+      mediaListener = null
+    }
+    mediaListener = () => root.classList.toggle('dark', (mql as WithMqlMatch).matches ?? false)
+    mql?.addEventListener?.('change', mediaListener)
+  } else {
+    if (mediaListener) {
+      mql?.removeEventListener?.('change', mediaListener)
+      mediaListener = null
+    }
+    root.classList.toggle('dark', theme === 'dark')
+  }
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -156,12 +184,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setTheme: (theme) => {
     localStorage.setItem(STORAGE_KEYS.THEME, theme)
-    const root = document.documentElement
-    if (theme === 'dark') {
-      root.classList.add('dark')
-    } else {
-      root.classList.remove('dark')
-    }
+    applyTheme(theme)
     set({ theme })
   },
 
