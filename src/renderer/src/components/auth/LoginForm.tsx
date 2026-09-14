@@ -6,6 +6,8 @@ import { useAuthStore } from '@/stores/authStore'
 interface LoginFormProps {
   /** Switch to the register tab */
   onSwitchToRegister: () => void
+  /** Switch to the forgot-password view */
+  onSwitchToForgot?: () => void
 }
 
 /**
@@ -16,7 +18,7 @@ interface LoginFormProps {
  * `isAuthenticated` to `true`, which causes `AuthGate` to render the
  * main application automatically — no navigation is needed here.
  */
-export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
+export function LoginForm({ onSwitchToRegister, onSwitchToForgot }: LoginFormProps) {
   const login = useAuthStore((s) => s.login)
   const isLoading = useAuthStore((s) => s.isLoading)
   const error = useAuthStore((s) => s.error)
@@ -114,6 +116,18 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
           注册
         </button>
       </p>
+
+      {onSwitchToForgot && (
+        <p className="text-center text-sm text-muted-foreground">
+          <button
+            type="button"
+            onClick={onSwitchToForgot}
+            className="font-medium underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
+            忘记密码？
+          </button>
+        </p>
+      )}
     </form>
   )
 }

@@ -98,3 +98,30 @@ export async function sendCode(body: SendCodeRequest): Promise<string> {
     { textResponse: true, skipRefresh: true }
   )
 }
+
+/**
+ * POST /api/auth/forgot-password — 向邮箱发送找回密码验证码。
+ */
+export async function forgotPassword(target: string): Promise<string> {
+  return apiPost<string>(
+    `${API_BASE_URL}/auth/forgot-password`,
+    { target },
+    { skipRefresh: true }
+  )
+}
+
+/**
+ * POST /api/auth/reset-password — 校验验证码并重置密码。
+ */
+export async function resetPassword(body: {
+  target: string
+  verifyCode: string
+  newPassword: string
+  userAccount?: string
+}): Promise<string> {
+  return apiPost<string>(
+    `${API_BASE_URL}/auth/reset-password`,
+    body,
+    { skipRefresh: true }
+  )
+}

@@ -3,6 +3,7 @@ import { Sparkles } from 'lucide-react'
 import { Tabs, type TabItem } from '@/components/ui'
 import { LoginForm } from '@/components/auth/LoginForm'
 import { RegisterForm } from '@/components/auth/RegisterForm'
+import { ForgotPasswordForm } from '@/components/auth/ForgotPasswordForm'
 
 const AUTH_TABS: TabItem[] = [
   { label: '登录', value: 'login' },
@@ -45,7 +46,12 @@ export function AuthPage() {
 
           <div key={activeTab} className="fade-in">
             {activeTab === 'login' ? (
-              <LoginForm onSwitchToRegister={() => setActiveTab('register')} />
+              <LoginForm
+                onSwitchToRegister={() => setActiveTab('register')}
+                onSwitchToForgot={() => setActiveTab('forgot')}
+              />
+            ) : activeTab === 'forgot' ? (
+              <ForgotPasswordForm onBackToLogin={() => setActiveTab('login')} />
             ) : (
               <RegisterForm onSwitchToLogin={() => setActiveTab('login')} />
             )}
