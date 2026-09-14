@@ -6,6 +6,10 @@ export interface DropdownItem {
   onClick: () => void
   icon?: ReactNode
   danger?: boolean
+  /** Render a horizontal separator instead of a button row. */
+  separator?: boolean
+  /** Highlight the row as the current selection (e.g. active theme). */
+  active?: boolean
 }
 
 export interface DropdownProps {
@@ -57,22 +61,30 @@ export function Dropdown({
             side === 'top' ? 'bottom-full mb-1' : 'mt-1'
           )}
         >
-          {items.map((item, index) => (
-            <button
-              key={index}
-              onClick={() => handleItemClick(item)}
-              className={cn(
-                'flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors',
-                'hover:bg-accent hover:text-accent-foreground',
-                item.danger
-                  ? 'text-destructive hover:bg-destructive/10'
-                  : 'text-foreground'
-              )}
-            >
-              {item.icon && <span className="shrink-0">{item.icon}</span>}
-              {item.label}
-            </button>
-          ))}
+          {items.map((item, index) =>
+            item.separator ? (
+              <div key={index} className="my-1 h-px bg-border" />
+            ) : (
+              <button
+                key={index}
+                onClick={() => handleItemClick(item)}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors',
+                  'hover:bg-accent hover:text-accent-foreground',
+                  item.active && 'bg-accent/60',
+                  item.danger
+                    ? 'text-destructive hover:bg-destructive/10'
+                    : 'text-foreground'
+                )}
+              >
+                {item.icon && <span className="shrink-0">{item.icon}</span>}
+                <span className="min-w-0 flex-1 text-left">{item.label}</span>
+                {item.active && (
+                  <span className="shrink-0 text-accent-foreground">✓</span>
+                )}
+              </button>
+            )
+          )}
         </div>
       )}
     </div>

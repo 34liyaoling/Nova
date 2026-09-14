@@ -8,10 +8,15 @@ import {
   Zap,
   Bot,
   ListFilter,
+  Sun,
+  Moon,
+  UserRound,
+  LogOut,
 } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
-import { Button, Input, Avatar, showToast } from '@/components/ui'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { Input, Avatar, Dropdown, showToast, type DropdownItem } from '@/components/ui'
 import { ConversationList } from './ConversationList'
 import { cn } from '@/utils/cn'
 
@@ -47,7 +52,9 @@ const NAV_ITEMS: NavItem[] = [
  */
 export function Sidebar({ onOpenSettings }: SidebarProps) {
   const { startNewConversation } = useConversationStore()
-  const { user } = useAuthStore()
+  const { user, logout } = useAuthStore()
+  const theme = useWorkspaceStore((s) => s.theme)
+  const setTheme = useWorkspaceStore((s) => s.setTheme)
   const [searchQuery, setSearchQuery] = useState('')
 
   const handleNewConversation = () => {
@@ -66,6 +73,42 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
   const userInitials = user?.username
     ? user.username.slice(0, 2).toUpperCase()
     : 'U'
+
+  const noop = () => {}
+  const accountLabel = user ? `${user.username} · ${user.userAccount}` : '未登录'
+  const menuItems: DropdownItem[] = [
+    {
+      label: accountLabel,
+      icon: <UserRound className="h-4 w-4" />,
+      onClick: () =>
+        showToast(
+          'info',
+          `${user?.username}（账号：${user?.userAccount}） 邮箱：${user?.email ?? '-'}`
+        ),
+    },
+    { separator: true, label: '', onClick: noop },
+    {
+      label: '浅色',
+      icon: <Sun className="h-4 w-4" />,
+      active: theme === 'light',
+      onClick: () => setTheme('light'),
+    },
+    {
+      label: '深色',
+      icon: <Moon className="h-4 w-4" />,
+      active: theme === 'dark',
+      onClick: () => setTheme('dark'),
+    },
+    { separator: true, label: '', onClick: noop },
+    { label: '设置', icon: <Settings className="h-4 w-4" />, onClick: onOpenSettings },
+    { separator: true, label: '', onClick: noop },
+    {
+      label: '退出登录',
+      icon: <LogOut className="h-4 w-4" />,
+      danger: true,
+      onClick: () => void logout(),
+    },
+  ]
 
   return (
     <aside className="flex w-[250px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
@@ -127,31 +170,31 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
       {/* ── Conversation list ─────────────────────────────────────────── */}
       <ConversationList searchQuery={searchQuery || undefined} />
 
-      {/* ── Footer: user info + settings ──────────────────────────────── */}
-      <div className="flex items-center gap-2 border-t border-sidebar-border px-3 py-2.5">
-        <Avatar fallback={userInitials} size="md" />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-medium text-sidebar-foreground">
-              {user?.username ?? '未登录'}
-            </span>
-            <span className="shrink-0 rounded-sm bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
-              免费
-            </span>
-          </div>
-          <p className="truncate text-[11px] text-muted-foreground">
-            本地 AI 工作空间
-          </p>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 shrink-0 text-muted-foreground"
-          onClick={onOpenSettings}
-          aria-label="设置"
-        >
-          <Settings className="h-4 w-4" />
-        </Button>
+      {/* ── Footer: user menu ─────────────────────────────────────────── */}
+      <div className="border-t border-sidebar-border px-2 py-2.5">
+        <Dropdown
+          align="left"
+          side="top"
+          trigger={
+            <div className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-sidebar-accent">
+              <Avatar fallback={userInitials} size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-xs font-medium text-sidebar-foreground">
+                    {user?.username ?? '未登录'}
+                  </span>
+                  <span className="shrink-0 rounded-sm bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                    免费
+                  </span>
+                </div>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  本地 AI 工作空间
+                </p>
+              </div>
+            </div>
+          }
+          items={menuItems}
+        />
       </div>
     </aside>
   )

@@ -10,6 +10,7 @@ import type {
 import { STORAGE_KEYS, DEFAULTS, CODING_TOOLS } from '@/utils/constants'
 
 export type SandboxLevel = 'readonly' | 'standard' | 'full'
+export type Theme = 'light' | 'dark'
 
 export interface WorkspaceState {
   systems: AgentSystem[]
@@ -21,6 +22,7 @@ export interface WorkspaceState {
   isLoadingModels: boolean
   projectPath: string | null
   sandboxLevel: SandboxLevel
+  theme: Theme
 
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
@@ -28,6 +30,7 @@ export interface WorkspaceState {
   setModel: (model: string) => void
   setProjectPath: (path: string, opts?: { syncToMain?: boolean }) => void
   setSandboxLevel: (level: SandboxLevel) => void
+  setTheme: (theme: Theme) => void
   getToolsForCurrentSystem: () => ToolDefinition[]
 }
 
@@ -52,6 +55,11 @@ function getInitialSandboxLevel(): SandboxLevel {
   return stored === 'readonly' || stored === 'full' ? stored : 'standard'
 }
 
+function getInitialTheme(): Theme {
+  if (typeof window === 'undefined') return DEFAULTS.THEME
+  return localStorage.getItem(STORAGE_KEYS.THEME) === 'dark' ? 'dark' : 'light'
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   systems: [],
   currentSystemCode: getInitialSystemCode(),
@@ -62,6 +70,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isLoadingModels: false,
   projectPath: getInitialProjectPath(),
   sandboxLevel: getInitialSandboxLevel(),
+  theme: getInitialTheme(),
 
   loadSystems: async () => {
     set({ isLoadingSystems: true })
@@ -143,6 +152,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (window.nova?.isElectron) {
       window.nova.setSandboxPermission(level).catch(() => {})
     }
+  },
+
+  setTheme: (theme) => {
+    localStorage.setItem(STORAGE_KEYS.THEME, theme)
+    const root = document.documentElement
+    if (theme === 'dark') {
+      root.classList.add('dark')
+    } else {
+      root.classList.remove('dark')
+    }
+    set({ theme })
   },
 
   getToolsForCurrentSystem: (): ToolDefinition[] => {
