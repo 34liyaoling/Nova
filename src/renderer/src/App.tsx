@@ -30,7 +30,9 @@ function MainApp(): JSX.Element {
     const projectPath = useWorkspaceStore.getState().projectPath
     const sandboxLevel = useWorkspaceStore.getState().sandboxLevel
     if (window.nova?.isElectron) {
-      setProjectPath(projectPath, { syncToMain: true })
+      if (projectPath) {
+        setProjectPath(projectPath, { syncToMain: true })
+      }
       setSandboxLevel(sandboxLevel)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
