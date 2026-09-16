@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { streamMessage, type SSECallbacks } from '@/services/sse'
 import { useConversationStore } from '@/stores/conversationStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { cancelConversation, submitToolResult as apiSubmitToolResult, submitApproval as apiSubmitApproval } from '@/services/conversation'
 import { executeTool } from '@/services/tools'
 import type {
@@ -223,6 +224,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       model: options?.model,
       tools: options?.tools,
       projectPath: options?.projectPath,
+      sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
       activeFiles: options?.activeFiles,
     }
 

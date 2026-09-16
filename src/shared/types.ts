@@ -181,6 +181,8 @@ export interface SendMessageRequest {
   projectPath?: string
   mode?: string
   model?: string
+  /** AI 沙箱权限级别：readonly / standard / full（完全访问）。full 时敏感工具自动放行。 */
+  sandboxLevel?: string
   toolResults?: Array<{
     name: string
     content: string
