@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { checkAuth, login, register, logout } from '@/services/auth'
 import type { UserInfo, LoginRequest, RegisterRequest } from '@shared/types'
-import { STORAGE_KEYS } from '@/utils/constants'
+import { getRefreshToken, clearTokens } from '@/services/tokenStore'
 
 export interface AuthState {
   user: UserInfo | null
@@ -55,9 +55,6 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       const req: LoginRequest = { account, password }
       const user = await login(req)
-      if (user.refreshToken) {
-        localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, user.refreshToken)
-      }
       set({ user, isAuthenticated: true, isLoading: false })
       return true
     } catch (error) {
@@ -71,9 +68,6 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ isLoading: true, error: null })
     try {
       const user = await register(req)
-      if (user.refreshToken) {
-        localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, user.refreshToken)
-      }
       set({ user, isAuthenticated: true, isLoading: false })
       return true
     } catch (error) {
@@ -85,12 +79,12 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: async (): Promise<void> => {
     try {
-      const refreshToken = localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN) || undefined
+      const refreshToken = (await getRefreshToken()) || undefined
       await logout(refreshToken)
     } catch {
       // The refresh token may already be invalid; ignore API errors.
     } finally {
-      localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
+      await clearTokens()
       set({ user: null, isAuthenticated: false, isLoading: false, error: null })
     }
   },

@@ -1,5 +1,6 @@
-import { API_BASE_URL, STORAGE_KEYS } from '@/utils/constants'
+import { API_BASE_URL } from '@/utils/constants'
 import type { UserInfo, RefreshRequest, ApiError } from '@shared/types'
+import { getAccessToken, getRefreshToken, setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
 
 // ---------------------------------------------------------------------------
 // Token refresh state — a shared promise so that concurrent 401s only
@@ -9,14 +10,15 @@ import type { UserInfo, RefreshRequest, ApiError } from '@shared/types'
 let refreshPromise: Promise<string | null> | null = null
 
 /**
- * Attempt to refresh the JWT cookie by calling POST /api/auth/refresh.
- * Returns the new refresh token on success, or `null` on failure.
- * Concurrent callers share the same in-flight promise.
+ * Attempt to refresh the JWT by calling POST /api/auth/refresh and swap in the
+ * new access token (Bearer header on the next retry). Returns the new refresh
+ * token on success, or `null` on failure. Concurrent callers share the same
+ * in-flight promise.
  */
-async function doRefresh(): Promise<string | null> {
+export async function doRefresh(): Promise<string | null> {
   if (refreshPromise) return refreshPromise
 
-  const token = localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN)
+  const token = await getRefreshToken()
   if (!token) return null
 
   refreshPromise = (async (): Promise<string | null> => {
@@ -24,14 +26,14 @@ async function doRefresh(): Promise<string | null> {
       const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ refreshToken: token } satisfies RefreshRequest)
       })
       if (!response.ok) return null
 
       const data: UserInfo = await response.json()
       if (data.refreshToken) {
-        localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, data.refreshToken)
+        await setRefreshToken(data.refreshToken)
+        if (data.accessToken) await setAccessToken(data.accessToken)
         return data.refreshToken
       }
       return null
@@ -49,9 +51,11 @@ async function doRefresh(): Promise<string | null> {
  * Clean up auth state and notify the app to redirect to login.
  */
 function dispatchAuthLogout(): void {
-  localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
+  void clearTokens()
   window.dispatchEvent(new CustomEvent('auth:logout'))
 }
+
+export { dispatchAuthLogout }
 
 // ---------------------------------------------------------------------------
 // Error class
@@ -91,7 +95,7 @@ export interface ApiFetchOptions extends RequestInit {
  * Wraps `fetch` with credentials, JSON content-type, and automatic
  * 401 token-refresh-and-retry logic.
  *
- * - Always sets `credentials: 'include'` so the HttpOnly JWT cookie is sent.
+ * - Always sends `Authorization: Bearer <accessToken>` from the token store.
  * - Sets `Content-Type: application/json` when a body is present.
  * - On 401 (and when `skipRefresh` is false): refreshes the token once,
  *   retries the original request, and if still 401 dispatches `auth:logout`.
@@ -103,16 +107,20 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { skipRefresh, textResponse, timeoutMs, headers: customHeaders, ...rest } = options
 
-  const headers = new Headers(customHeaders)
-  if (!headers.has('Content-Type') && rest.body) {
-    headers.set('Content-Type', 'application/json')
+  const baseHeaders = new Headers(customHeaders)
+  if (!baseHeaders.has('Content-Type') && rest.body) {
+    baseHeaders.set('Content-Type', 'application/json')
   }
 
-  const executeFetch = (): Promise<Response> => {
+  const executeFetch = async (): Promise<Response> => {
+    // 每次请求都重取 access token 并附加 Authorization: Bearer，保证 refresh 后重试能带上新 token
+    const headers = new Headers(baseHeaders)
+    const accessToken = await getAccessToken()
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
     const signal = timeoutMs
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(rest.signal ? [rest.signal] : [])])
       : rest.signal
-    return fetch(path, { ...rest, signal, headers, credentials: 'include' })
+    return fetch(path, { ...rest, signal, headers })
   }
 
   let response = await executeFetch()
@@ -142,14 +150,24 @@ export async function apiFetch<T>(
 
   // ---- Non-OK responses ------------------------------------------------
   if (!response.ok) {
-    let message = `Request failed: ${response.statusText}`
+    let message = `Request failed: ${response.statusText || response.status}`
     let apiError: ApiError | undefined
-    try {
-      const errorBody = (await response.json()) as ApiError
-      if (errorBody?.message) message = errorBody.message
-      apiError = errorBody
-    } catch {
-      // Response body is not JSON — keep the default message
+    const rawBody = await response.text().catch(() => '')
+    if (rawBody) {
+      try {
+        apiError = JSON.parse(rawBody) as ApiError
+      } catch {
+        // 非 JSON：可能是后端返回的纯文本错误（如「验证码已过期」），直接作为 message
+        apiError = { message: rawBody.trim() } as ApiError
+      }
+    }
+    const err = apiError
+    const errMessage = err && (err.message as unknown)
+    if (typeof errMessage === 'string' && errMessage) {
+      message = errMessage
+    } else if (errMessage && typeof errMessage === 'object') {
+      // message 是对象（常见于字段校验错误，形如 {password: "...", verifyCode: "..."}）
+      message = Object.values(errMessage as Record<string, unknown>).join('；')
     }
     throw new ApiRequestError(response.status, message, apiError)
   }

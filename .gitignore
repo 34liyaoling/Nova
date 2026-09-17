@@ -9,6 +9,12 @@ release/
 # Logs
 *.log
 
+# 本地环境配置（含后端地址，不随仓库上传）
+.env
+.env.local
+.env.development.local
+.env.production.local
+
 # OS
 .DS_Store
 

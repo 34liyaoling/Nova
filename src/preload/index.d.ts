@@ -15,6 +15,15 @@ interface NovaAPI {
   setSandboxPermission(
     level: 'readonly' | 'standard' | 'full'
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }>
+  tokenStore: TokenStore
+}
+
+interface TokenStore {
+  getAccess(): Promise<string | null>
+  setAccess(token: string | null): Promise<void>
+  getRefresh(): Promise<string | null>
+  setRefresh(token: string | null): Promise<void>
+  clear(): Promise<void>
 }
 
 // Legacy API kept for backwards compatibility

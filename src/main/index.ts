@@ -4,6 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerFileHandlers } from './ipc/fileHandlers'
+import { registerTokenStoreHandlers } from './tokenStore'
 
 /**
  * Write events to a crash log so we can diagnose the "dev process dies
@@ -22,6 +23,19 @@ process.on('uncaughtException', (err) => {
 })
 process.on('unhandledRejection', (reason) => {
   crashLog(`[unhandledRejection] ${String(reason)}`)
+})
+
+// 单实例锁：避免同一 exe 打开多个实例
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+}
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0]
+  if (win) {
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  }
 })
 
 function createMenu(): Menu {
@@ -100,6 +114,11 @@ function createMenu(): Menu {
   return Menu.buildFromTemplate(template)
 }
 
+/**
+ * 生产环境不再起本地反代：改走 Bearer token（Authorization 头）直连云端，
+ * token 由主进程 safeStorage 加密存储，渲染页用 file:// 加载即可。
+ */
+
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
     width: 1280,
@@ -145,11 +164,14 @@ function createWindow(): void {
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
+    // 生产：file:// 直接加载渲染产物，API 走 Bearer token 直连云端
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return
+
   // Set app user model id for Windows notifications/taskbar
   electronApp.setAppUserModelId('com.electron.nova')
 
@@ -160,6 +182,7 @@ app.whenReady().then(() => {
   // Register all file-system and command IPC handlers BEFORE the window
   // is created, so they are available as soon as the renderer loads.
   registerFileHandlers()
+  registerTokenStoreHandlers()
 
   // Keep the legacy ping handler for backwards compatibility
   ipcMain.on('ping', () => console.log('pong'))

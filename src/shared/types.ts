@@ -9,6 +9,7 @@ export interface UserInfo {
   gender: string | null
   age: number | null
   refreshToken?: string | null
+  accessToken?: string | null
 }
 
 export interface LoginRequest {

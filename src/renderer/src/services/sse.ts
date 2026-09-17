@@ -1,4 +1,6 @@
 import { API_BASE_URL } from '@/utils/constants'
+import { doRefresh, dispatchAuthLogout } from '@/services/api'
+import { getAccessToken } from '@/services/tokenStore'
 import type { SSEEvent, SendMessageRequest } from '@shared/types'
 
 // ---------------------------------------------------------------------------
@@ -141,7 +143,7 @@ function processSSELine(line: string, callbacks: SSECallbacks): void {
  * routing each `data:` line to the appropriate callback.
  *
  * Uses raw `fetch` (not `apiFetch`) because it reads a stream, not JSON.
- * Still includes `credentials: 'include'` for the auth cookie.
+ * Sends `Authorization: Bearer <accessToken>` from the token store.
  *
  * Supports `AbortSignal` for cancellation (stop generation).
  */
@@ -152,23 +154,39 @@ export async function streamSSE(
   signal?: AbortSignal
 ): Promise<void> {
   let response: Response
+  let refreshed = false
 
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(body),
-      signal
-    })
-  } catch (err) {
-    // Aborted before/during the fetch — not an error, just return
-    if (isAbortError(err)) return
-    callbacks.onError?.(err instanceof Error ? err.message : 'Failed to connect to server')
-    return
-  }
+  // 裸 fetch + Bearer token。401/403（长时间闲置导致 access token 过期）时续期一次再重试，
+  // 对齐 apiFetch 的自动续期行为，避免流式聊天直接 401。
+  while (true) {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      const accessToken = await getAccessToken()
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`
+      response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal
+      })
+    } catch (err) {
+      // Aborted before/during the fetch — not an error, just return
+      if (isAbortError(err)) return
+      callbacks.onError?.(err instanceof Error ? err.message : 'Failed to connect to server')
+      return
+    }
 
-  if (!response.ok) {
+    if (response.ok) break
+
+    if ((response.status === 401 || response.status === 403) && !refreshed) {
+      const newToken = await doRefresh()
+      if (newToken !== null) {
+        refreshed = true
+        continue // 重试一次
+      }
+      dispatchAuthLogout()
+    }
+
     let message = `Request failed: ${response.status}`
     try {
       const errorBody = await response.json()

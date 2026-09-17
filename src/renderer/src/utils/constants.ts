@@ -1,10 +1,15 @@
 // API Configuration
-// In dev mode, Vite proxies /api → http://localhost:8080
-// In production (Electron file://), use the full URL directly
-export const API_BASE_URL = import.meta.env.DEV ? '/api' : 'http://localhost:8080/api'
+// 认证走 Bearer token（Authorization 头），无需 cookie/同源，生产直连云端。
+// Development 由 Vite 代理 /api → VITE_BACKEND_URL 指向的后端。
+// Production 直接用 VITE_BACKEND_URL（构建期注入），留空则回退默认 http 云端地址。
+// 升级 HTTPS：在 .env.production 里设 VITE_BACKEND_URL=https://<域名或IP>:<端口> 并重新打包即可。
+const DEFAULT_BACKEND = 'http://116.62.197.115:8080'
+const BACKEND_HOST = (import.meta.env.VITE_BACKEND_URL as string | undefined) || DEFAULT_BACKEND
+export const API_BASE_URL = import.meta.env.DEV ? '/api' : `${BACKEND_HOST.replace(/\/$/, '')}/api`
 
 // LocalStorage keys
 export const STORAGE_KEYS = {
+  ACCESS_TOKEN: 'nova_access_token',
   REFRESH_TOKEN: 'nova_refresh_token',
   THEME: 'nova_theme',
   SELECTED_MODEL: 'nova_selected_model',

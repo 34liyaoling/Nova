@@ -40,7 +40,16 @@ const nova = {
   setSandboxPermission: (
     level: 'readonly' | 'standard' | 'full'
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }> =>
-    ipcRenderer.invoke('sandbox:set-permission', level)
+    ipcRenderer.invoke('sandbox:set-permission', level),
+
+  // Bearer token 安全存储（主进程 safeStorage 加密），renderer 通过 IPC 存取
+  tokenStore: {
+    getAccess: (): Promise<string | null> => ipcRenderer.invoke('token:get-access'),
+    setAccess: (token: string | null): Promise<void> => ipcRenderer.invoke('token:set-access', token),
+    getRefresh: (): Promise<string | null> => ipcRenderer.invoke('token:get-refresh'),
+    setRefresh: (token: string | null): Promise<void> => ipcRenderer.invoke('token:set-refresh', token),
+    clear: (): Promise<void> => ipcRenderer.invoke('token:clear')
+  }
 }
 
 // Legacy API kept for backwards compatibility
