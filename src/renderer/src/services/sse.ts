@@ -30,6 +30,11 @@ export interface SSECallbacks {
   onAgentReasoning?: (event: SSEEvent) => void
   /** 子代理执行的工具结果（agent_tool_result）。 */
   onAgentToolResult?: (event: SSEEvent) => void
+  /**
+   * 子代理前端工具真实执行：带 agentPath 的 tool_calls 事件，除渲染卡片外
+   * 还需执行本机工具并提交结果（复用主管的提交路径，后端按 toolCallId 定位子代理）。
+   */
+  onAgentToolExecute?: (event: SSEEvent) => void
   /** 子代理结束（agent_end，携带 summary）。 */
   onAgentEnd?: (event: SSEEvent) => void
   /** 子代理派发失败（sub_agent_error）。 */
@@ -67,7 +72,9 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
     case 'tool_calls':
     case 'tool_call':
       if (event.agentPath) {
+        // 子代理前端工具：渲染卡片 + 真实执行并提交（阶段2）。
         callbacks.onAgentToolResult?.(event)
+        callbacks.onAgentToolExecute?.(event)
       } else {
         callbacks.onToolCalls?.(event)
       }

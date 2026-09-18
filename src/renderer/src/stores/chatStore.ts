@@ -448,6 +448,43 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })
       },
 
+      // 子代理前端工具真实执行（阶段2）：带 agentPath 的 tool_calls 除渲染卡片外，
+      // 执行本机工具并提交结果。复用主管的 submitToolResult（后端按 toolCallId 定位子代理，
+      // 提交 body 无需 agentPath）。不改变全局 streamingStatus。
+      onAgentToolExecute: async (event: SSEEvent) => {
+        if (!event.toolCallId || !event.toolName) return
+
+        let success = false
+        let result: ToolExecutionResult | undefined
+        let caughtError: unknown = null
+
+        try {
+          const args = parseToolArguments(event.arguments)
+          const execResult = await executeTool(
+            event.toolName,
+            args as Record<string, unknown>
+          )
+          result = execResult
+          success = execResult.success
+        } catch (err) {
+          caughtError = err
+          success = false
+        }
+
+        const data = buildToolResultData(success, result, caughtError)
+
+        try {
+          await get().submitToolResult(
+            conversationId,
+            event.toolCallId,
+            success,
+            data
+          )
+        } catch {
+          // 子代理工具结果提交失败：不打断流，仅静默（卡片由 onAgentToolResult 已有记录）
+        }
+      },
+
       onAgentEnd: (event: SSEEvent) => {
         const path = event.agentPath
         if (!path) return
