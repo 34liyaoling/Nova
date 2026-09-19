@@ -182,12 +182,9 @@ async function enforceSandbox(
   window: BrowserWindow | null
 ): Promise<void> {
   if (!projectRoot) {
-    // No project selected: allow read-only ops anywhere but block writes and
-    // commands, so a stray tool call can't modify or execute without a folder.
-    if (kind !== 'read') {
-      throw new Error('尚未选择项目文件夹，禁止该操作。请先打开一个文件夹。')
-    }
-    return
+    // 未选择项目文件夹：所有操作（含只读）都拒绝，提示先打开文件夹。
+    // 之前只读会在未选文件夹时放开，导致 AI 无提示只读访问项目根目录以外的任意目录。
+    throw new Error('尚未选择项目文件夹，禁止该操作。请先打开一个文件夹。')
   }
 
   // readonly level: reading inside the root is fine; anything else is blocked.

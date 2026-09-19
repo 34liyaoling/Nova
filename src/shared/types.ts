@@ -227,6 +227,7 @@ export interface BacktrackRequest {
   checkpointId: number
   tools?: ToolDefinition[]
   mode?: string
+  sandboxLevel?: string
 }
 
 // ==================== Model Types ====================

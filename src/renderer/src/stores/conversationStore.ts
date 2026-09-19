@@ -17,6 +17,7 @@ import type {
   Message,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export interface ConversationState {
   // ── Conversation list ─────────────────────────────────────────────────
@@ -231,6 +232,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       checkpointId,
       tools: options?.tools,
       mode: options?.mode,
+      sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
     }
 
     await apiBacktrack(conversationId, req, {})
