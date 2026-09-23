@@ -132,7 +132,15 @@ function createWindow(): void {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      // 渲染进程隔离兜底：关闭 Node 集成、强制 context 隔离，renderer 只能通过
+      // preload 中 contextBridge 暴露的白名单 API 与主进程通信。
+      // sandbox 保持 false：preload 构建经 externalizeDepsPlugin 外置了
+      // `@electron-toolkit/preload`，而沙箱化 preload 的 require 只允许 electron
+      // 与有限内置模块，无法加载该 node_modules 包；开启 sandbox 会使 preload
+      // 加载失败。因此以 nodeIntegration:false + contextIsolation:true 作隔离兜底。
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false
     }
   })
 
@@ -141,7 +149,17 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    // 协议白名单：仅允许 http/https/mailto 交由系统打开，其余协议一律拒绝，
+    // 防止 window.open 触发 file://、自定义 scheme 等被外部程序接管的风险。
+    let protocol = ''
+    try {
+      protocol = new URL(details.url).protocol
+    } catch {
+      protocol = ''
+    }
+    if (protocol === 'https:' || protocol === 'http:' || protocol === 'mailto:') {
+      shell.openExternal(details.url)
+    }
     return { action: 'deny' }
   })
 

@@ -11,11 +11,39 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'path'
 import { exec, type ExecException } from 'child_process'
 import type { ToolExecutionResult } from '../../shared/types'
 
-/** Default timeout for shell command execution (30 seconds). */
+/**
+ * Default timeout for shell command execution (30 seconds). */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
 
 /** Maximum output buffer size for shell commands (10 MB). */
 const MAX_COMMAND_BUFFER = 10 * 1024 * 1024
+
+/**
+ * 主进程硬校验：拒绝明显破坏性的系统命令，防止被渲染页或提示注入诱导执行。
+ * 只拦截整条命令里的高危系统操作，不误伤 `rm`、`git` 等常规开发命令。
+ * 命中任一规则即抛错，命令不会被执行。作为 enforceSandbox（限 cwd）之外的兜底。
+ */
+function assertCommandSafe(command: string): void {
+  // 单个高危系统破坏命令（整词/后接空白或结束符，允许带 sudo 前缀）。
+  // - 关机/重启/断电：shutdown reboot halt poweroff
+  // - 分区/格式化：mkfs* fdisk parted
+  const destructiveCmd =
+    /(^|[\s;&|])(sudo\s+)?(?:shutdown|reboot|halt|poweroff|mkfs(?:\.\w+)?|fdisk|parted)(?:[\s;&|]|$)/i
+  if (destructiveCmd.test(command)) {
+    throw new Error('命令被拒绝：不允许执行高危系统命令（关机/分区/格式化等）')
+  }
+  // 根目录破坏性操作或原始磁盘写入。
+  const rootFs =
+    /(?:\brm\s+(?:-[^[\s;]*[rf][^[\s;]*\s+)+(?:\/\s*$|\/\*)|chmod\s+-R\s+777\s+\/|dd\s+if=[^\s]+\s+of=\/dev\/|:\(\)\{)/i
+  if (rootFs.test(command)) {
+    throw new Error('命令被拒绝：不允许根目录/原始磁盘等破坏性操作')
+  }
+  // 下载并直接管道执行远程脚本。
+  const remoteScript = /\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i
+  if (remoteScript.test(command)) {
+    throw new Error('命令被拒绝：不允许直接执行网络下载的脚本')
+  }
+}
 
 /**
  * Wrap a handler in a try/catch so it never throws to the IPC caller.
@@ -434,6 +462,9 @@ async function handleRunCommand(
   return safeExecute(async () => {
     const err = validateNonEmptyString(command, 'command')
     if (err) throw new Error(err)
+
+    // 主进程侧硬校验：拦截高危/破坏性命令（独立于前端，作为攻击面兜底）。
+    assertCommandSafe(command)
 
     // Default the working directory to the project root when none is given,
     // so commands don't land somewhere random.
