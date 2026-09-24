@@ -292,11 +292,28 @@ async function handleSelectFolder(
   return { canceled: false, path: projectRoot }
 }
 
-function handleSetProject(
+async function handleSetProject(
   _event: Electron.IpcMainInvokeEvent,
   path: string | null
-): { ok: boolean; projectPath: string | null } {
-  projectRoot = path && path.trim() ? path.trim() : null
+): Promise<{ ok: boolean; projectPath: string | null; error?: string }> {
+  // 清空路径：直接解绑沙箱根。
+  if (!path || !path.trim()) {
+    projectRoot = null
+    return { ok: true, projectPath: projectRoot }
+  }
+  const trimmed = path.trim()
+  // 拒绝不存在的目录：若沙箱根是一个无效目录，AI 每一次工具调用都会在
+  // projectRoot 上 realpath 校验失败（ENOENT），导致全部工具批量失败。
+  let st
+  try {
+    st = await stat(trimmed)
+  } catch {
+    return { ok: false, projectPath: null, error: '目录不存在，无法设为项目文件夹' }
+  }
+  if (!st.isDirectory()) {
+    return { ok: false, projectPath: null, error: '所选路径不是目录，无法设为项目文件夹' }
+  }
+  projectRoot = trimmed
   return { ok: true, projectPath: projectRoot }
 }
 

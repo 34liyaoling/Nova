@@ -1,7 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import {
   Plus,
-  Search,
   Settings,
   Boxes,
   Library,
@@ -18,7 +17,7 @@ import {
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { Input, Avatar, Dropdown, showToast, type DropdownItem } from '@/components/ui'
+import { Avatar, Dropdown, showToast, type DropdownItem } from '@/components/ui'
 import { ConversationList } from './ConversationList'
 import { cn } from '@/utils/cn'
 
@@ -57,8 +56,6 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
   const { user, logout } = useAuthStore()
   const theme = useWorkspaceStore((s) => s.theme)
   const setTheme = useWorkspaceStore((s) => s.setTheme)
-  const [searchQuery, setSearchQuery] = useState('')
-
   const handleNewConversation = () => {
     // 只清空当前会话，回到空状态；真正创建延迟到发送第一条消息时（ChatInput）
     startNewConversation()
@@ -170,20 +167,8 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
         </div>
       </div>
 
-      {/* ── Search ────────────────────────────────────────────────────── */}
-      <div className="px-2 pb-1 pt-1.5">
-        <Input
-          variant="quiet"
-          placeholder="搜索对话..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          leftIcon={<Search className="h-3.5 w-3.5" />}
-          className="text-xs"
-        />
-      </div>
-
       {/* ── Conversation list ─────────────────────────────────────────── */}
-      <ConversationList searchQuery={searchQuery || undefined} />
+      <ConversationList />
 
       {/* ── Footer: user menu ─────────────────────────────────────────── */}
       <div className="border-t border-sidebar-border px-2 py-2.5">

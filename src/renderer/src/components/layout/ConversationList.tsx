@@ -14,6 +14,14 @@ export interface ConversationListProps {
 /** 无归属目录的会话分组 key。 */
 const GLOBAL_KEY = '__global__'
 
+/** 从目录路径提取可读短名（末段）；GLOBAL 用固定文案。 */
+function shortLabel(key: string): string {
+  if (key === GLOBAL_KEY) return '未分组'
+  const trimmed = key.replace(/[\\/]+$/, '')
+  const parts = trimmed.split(/[\\/]/)
+  return parts[parts.length - 1] || trimmed
+}
+
 /**
  * 侧栏会话列表：按项目目录分组展示（Trae 式）。
  * 每个目录是一个可折叠分组，默认全部展开；当前项目目录高亮并置顶。
@@ -63,7 +71,8 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
     })
     return keys.map((key) => ({
       key,
-      label: key === GLOBAL_KEY ? '全局 / 未指定' : key,
+      label: shortLabel(key),
+      fullLabel: key === GLOBAL_KEY ? '未分组' : key,
       isCurrent: key !== GLOBAL_KEY && key === currentProjectPath,
       items: map.get(key)!,
     }))
@@ -132,10 +141,18 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 )}
                 <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
-                <span className="truncate text-xs font-medium text-foreground/80">
+                <span
+                  title={group.fullLabel}
+                  className={cn(
+                    'truncate text-xs font-medium',
+                    group.isCurrent
+                      ? 'text-primary'
+                      : 'text-muted-foreground/90'
+                  )}
+                >
                   {group.label}
                 </span>
-                <span className="ml-auto text-[10px] text-muted-foreground/60">
+                <span className="ml-auto text-[10px] tabular-nums text-muted-foreground/50">
                   {group.items.length}
                 </span>
                 {group.isCurrent && (
@@ -146,7 +163,7 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
               </button>
 
               {!isCollapsed && (
-                <div className="mt-1 flex flex-col gap-0.5 pl-1.5">
+                <div className="mt-1 flex flex-col gap-0.5 pl-4">
                   {group.items.map((conversation) => (
                     <ConversationItem
                       key={conversation.id}

@@ -130,7 +130,6 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         const conversation = await createConversation({
           title: '新对话',
           model: selectedModel,
-          promptTemplateCode: currentSystemCode,
           projectPath: projectPath || undefined,
         })
         await selectConversation(conversation.id)
