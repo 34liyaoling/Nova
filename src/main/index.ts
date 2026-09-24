@@ -1,10 +1,21 @@
-import { app, shell, BrowserWindow, Menu, ipcMain } from 'electron'
+import { app, shell, BrowserWindow, Menu, ipcMain, protocol, net } from 'electron'
 import { appendFile } from 'fs/promises'
-import { join } from 'path'
+import { join, normalize } from 'path'
 import { tmpdir } from 'os'
+import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerFileHandlers } from './ipc/fileHandlers'
 import { registerTokenStoreHandlers } from './tokenStore'
+
+// 注册 nova:// 自定义协议（必须在 app ready 之前调用）：
+// standard 使渲染进程获得确定性的 Origin（nova://renderer），替代 file:// 的
+// null Origin，让后端 CORS 白名单可以精确指认桌面端，而不是模糊的 null。
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'nova',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+  }
+])
 
 /**
  * Write events to a crash log so we can diagnose the "dev process dies
@@ -182,8 +193,9 @@ function createWindow(): void {
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    // 生产：file:// 直接加载渲染产物，API 走 Bearer token 直连云端
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    // 生产：nova:// 协议加载渲染产物（Origin = nova://renderer），
+    // API 走 Bearer token 直连云端
+    mainWindow.loadURL('nova://renderer/index.html')
   }
 }
 
@@ -201,6 +213,21 @@ app.whenReady().then(async () => {
   // is created, so they are available as soon as the renderer loads.
   registerFileHandlers()
   registerTokenStoreHandlers()
+
+  // 生产：nova:// 协议映射到构建产物目录，替代 file:// 加载渲染页面。
+  // 这样渲染进程 Origin 是可指认的 nova://renderer，而非 null。
+  const RENDERER_ROOT = join(__dirname, '../renderer')
+  protocol.handle('nova', (request) => {
+    const { pathname } = new URL(request.url)
+    let path = decodeURIComponent(pathname)
+    if (path === '/' || path === '') path = '/index.html'
+    // 防路径穿越：normalize 后必须仍位于构建产物目录内
+    const filePath = normalize(join(RENDERER_ROOT, normalize(path)))
+    if (!filePath.startsWith(RENDERER_ROOT)) {
+      return new Response('Forbidden', { status: 403 })
+    }
+    return net.fetch(pathToFileURL(filePath).toString())
+  })
 
   // Keep the legacy ping handler for backwards compatibility
   ipcMain.on('ping', () => console.log('pong'))

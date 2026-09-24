@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
       server: {
         proxy: {
           '/api': {
-            // 后端地址：默认本地开发，可用 .env 的 VITE_BACKEND_URL 指定远程（如 http://116.62.197.115:8080）
+            // 后端地址：默认本地开发，可用 .env 的 VITE_BACKEND_URL 指定远程（如 https://www.thenova.fun）
             target: backendUrl,
             changeOrigin: true
           }
