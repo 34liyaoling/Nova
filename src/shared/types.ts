@@ -212,7 +212,11 @@ export interface ApprovalRequest {
 
 // ==================== Checkpoint Types ====================
 
-export type CheckpointType = 'user_message' | 'assistant_message' | 'tool_complete'
+export type CheckpointType =
+  | 'user_message'
+  | 'assistant_message'
+  | 'tool_complete'
+  | 'BACKTRACK_FORK'
 
 export interface Checkpoint {
   id: number
@@ -228,6 +232,40 @@ export interface BacktrackRequest {
   tools?: ToolDefinition[]
   mode?: string
   sandboxLevel?: string
+}
+
+export interface BacktrackResponse {
+  checkpointId: number
+  /** 回溯点用户消息文字，用于回填输入框 */
+  message: string
+  messageId: number | null
+}
+
+// ==================== File Change Tracking Types ====================
+
+/** 单个文件的变更（oldContent=修改前全文，newContent=修改后全文；新增文件 oldContent 为空） */
+export interface FileChangeInfo {
+  /** 相对项目根的路径，如 src/App.tsx */
+  path: string
+  /** 绝对路径 */
+  absPath: string
+  /** 修改前全文（新文件为 null） */
+  oldContent: string | null
+  /** 修改后全文 */
+  newContent: string
+  /** 新增行数 */
+  additions: number
+  /** 删除行数 */
+  deletions: number
+}
+
+/** 一次任务（agent run）结束后返回的文件变更汇总 */
+export interface FileChangeSummary {
+  conversationId: number
+  files: FileChangeInfo[]
+  totalFiles: number
+  totalAdditions: number
+  totalDeletions: number
 }
 
 // ==================== Model Types ====================

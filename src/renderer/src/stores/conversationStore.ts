@@ -15,6 +15,7 @@ import type {
   BacktrackRequest,
   ToolDefinition,
   Message,
+  FileChangeSummary,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -36,6 +37,9 @@ export interface ConversationState {
   checkpoints: Checkpoint[]
   isLoadingCheckpoints: boolean
 
+  // ── File change tracking（第 3 步） ─────────────────────────────────
+  fileChanges: FileChangeSummary | null
+
   // ── Actions ──────────────────────────────────────────────────────────
   loadConversations: () => Promise<void>
   createConversation: (req: CreateConversationRequest) => Promise<Conversation>
@@ -44,6 +48,9 @@ export interface ConversationState {
   selectConversation: (id: number) => Promise<void>
   loadOlderMessages: () => Promise<void>
   deleteConversation: (id: number) => Promise<void>
+
+  // ── File change actions ──────────────────────────────────────────────
+  loadFileChanges: (conversationId: number) => Promise<void>
 
   // ── Checkpoint actions ───────────────────────────────────────────────
   loadCheckpoints: (conversationId: number) => Promise<void>
@@ -70,6 +77,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   hasOlder: false,
   checkpoints: [],
   isLoadingCheckpoints: false,
+  fileChanges: null,
 
   // ──────────────────────────────────────────────────────────────────────
   // loadConversations
@@ -132,11 +140,21 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const detail = await getConversationDetail(id, {
         pageSize: DEFAULTS.PAGE_SIZE,
       })
+      // 切换会话后：让文件夹显示跟随该会话自己的项目目录（而非全局上一次的选择）。
+      const detailProjectPath = detail.projectPath ?? null
+      const ws = useWorkspaceStore.getState()
+      if (ws.projectPath !== detailProjectPath) {
+        ws.setProjectPath(detailProjectPath ?? '', { syncToMain: true })
+      }
       set({
         currentConversation: detail,
         isLoadingDetail: false,
         hasOlder: detail.hasOlder,
+        // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话隔离）
+        fileChanges: null,
       })
+      // 顺带拉取该会话已有的文件变更（如有）
+      void get().loadFileChanges(id)
     } catch {
       // The conversation is missing on the backend (e.g. deleted but still
       // listed, or reused at a now-stale id). Drop it from the sidebar so we
@@ -209,6 +227,20 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   // ──────────────────────────────────────────────────────────────────────
+  // loadFileChanges
+  // 拉取当前会话的文件变更汇总（主进程按会话隔离追踪，任务结束 / 切会话时调用）。
+  // ──────────────────────────────────────────────────────────────────────
+  loadFileChanges: async (conversationId) => {
+    if (!window.nova?.isElectron) return
+    try {
+      const summary = await window.nova.getFileChanges(conversationId)
+      set({ fileChanges: summary })
+    } catch {
+      // 追踪不可用时静默
+    }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
   // loadCheckpoints
   // ──────────────────────────────────────────────────────────────────────
   loadCheckpoints: async (conversationId) => {
@@ -235,11 +267,18 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
     }
 
-    await apiBacktrack(conversationId, req, {})
+    const resp = await apiBacktrack(conversationId, req)
 
     // Reload the conversation detail and checkpoints to reflect the new state
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)
+
+    // 回填输入框：复用 ChatInput 已监听的 nova:set-input 事件（Trae 式：不自动重发，等用户编辑/发送）
+    if (resp?.message) {
+      window.dispatchEvent(
+        new CustomEvent('nova:set-input', { detail: { value: resp.message } })
+      )
+    }
   },
 
   // ──────────────────────────────────────────────────────────────────────
@@ -288,5 +327,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 if (typeof window !== 'undefined') {
   window.addEventListener('chat:message-complete', () => {
     void useConversationStore.getState().refreshCurrentMessages()
+    // 任务结束：拉取该会话的文件变更（用于渲染"n 个文件已更改"汇总卡）
+    const conv = useConversationStore.getState().currentConversation
+    if (conv) void useConversationStore.getState().loadFileChanges(conv.id)
   })
 }

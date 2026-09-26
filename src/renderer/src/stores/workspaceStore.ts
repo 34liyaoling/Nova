@@ -45,8 +45,9 @@ function getInitialModel(): string {
 }
 
 function getInitialProjectPath(): string | null {
-  if (typeof window === 'undefined') return null
-  return localStorage.getItem(STORAGE_KEYS.PROJECT_PATH) || null
+  // 不再从 localStorage 恢复上次的项目文件夹：启动默认空（"选择文件夹（可选）"），
+  // 避免无意中把沙箱绑定到记忆的旧目录。用户本次选择后会写入 localStorage 以便进程内保持。
+  return null
 }
 
 function getInitialSandboxLevel(): SandboxLevel {

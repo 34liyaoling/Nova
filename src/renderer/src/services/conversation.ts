@@ -6,10 +6,10 @@ import type {
   ToolResultRequest,
   ApprovalRequest,
   Checkpoint,
-  BacktrackRequest
+  BacktrackRequest,
+  BacktrackResponse
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
-import { streamSSE, type SSECallbacks } from './sse'
 
 /**
  * POST /api/conversations
@@ -94,16 +94,16 @@ export async function getCheckpoints(id: number): Promise<Checkpoint[]> {
 
 /**
  * POST /api/conversations/{id}/backtrack
- * Returns an SSE stream (same format as messages/stream).
+ * 纯回退：删除该用户消息及其后，返回该消息文字供输入框回填（不自动继续对话）。
  */
 export async function backtrack(
   id: number,
-  body: BacktrackRequest,
-  callbacks: SSECallbacks,
-  signal?: AbortSignal
-): Promise<void> {
-  const url = `${API_BASE_URL}/conversations/${id}/backtrack`
-  return streamSSE(url, body, callbacks, signal)
+  body: BacktrackRequest
+): Promise<BacktrackResponse> {
+  return apiPost<BacktrackResponse>(
+    `${API_BASE_URL}/conversations/${id}/backtrack`,
+    body
+  )
 }
 
 // Re-export streamMessage for convenience so callers can import both

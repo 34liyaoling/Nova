@@ -21,6 +21,9 @@ import type { Checkpoint, CheckpointType } from '@shared/types'
 
 export interface CheckpointListProps {
   conversationId: number
+  /** 受控打开状态：提供时由外部控制（顶栏图标按钮），不再渲染自带触发按钮 */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -30,13 +33,15 @@ export interface CheckpointListProps {
 const CHECKPOINT_ICON_MAP: Record<CheckpointType, LucideIcon> = {
   user_message: User,
   assistant_message: MessageSquare,
-  tool_complete: Wrench
+  tool_complete: Wrench,
+  BACKTRACK_FORK: History
 }
 
 const CHECKPOINT_LABEL_MAP: Record<CheckpointType, string> = {
   user_message: '用户消息',
   assistant_message: '助手回复',
-  tool_complete: '工具执行'
+  tool_complete: '工具执行',
+  BACKTRACK_FORK: '回溯分支'
 }
 
 function getCheckpointIcon(type: CheckpointType) {
@@ -134,8 +139,22 @@ function CheckpointRow({
 // Main component
 // ──────────────────────────────────────────────────────────────────────────
 
-export function CheckpointList({ conversationId }: CheckpointListProps) {
-  const [isOpen, setIsOpen] = useState(false)
+export function CheckpointList({
+  conversationId,
+  open,
+  onOpenChange
+}: CheckpointListProps) {
+  // 受控（外部提供 open）+ 非受控（默认内部 state）两种模式兼容
+  const [internalOpen, setInternalOpen] = useState(false)
+  const isOpen = open ?? internalOpen
+  const setIsOpen = (v: boolean | ((p: boolean) => boolean)) => {
+    if (onOpenChange) {
+      onOpenChange(typeof v === 'function' ? v(isOpen) : v)
+    } else {
+      setInternalOpen(v as boolean)
+    }
+  }
+
   const [confirmCp, setConfirmCp] = useState<Checkpoint | null>(null)
   const [backtracking, setBacktracking] = useState(false)
 
@@ -175,16 +194,6 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
 
   return (
     <>
-      {/* ── Trigger button ── */}
-      <Button
-        variant="ghost"
-        size="sm"
-        leftIcon={<History className="h-4 w-4" />}
-        onClick={() => setIsOpen(true)}
-      >
-        历史检查点
-      </Button>
-
       {/* ── Checkpoint list modal ── */}
       <Modal
         isOpen={isOpen}
@@ -203,15 +212,17 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
           </div>
         ) : (
           <div className="max-h-[60vh] space-y-2 overflow-y-auto">
-            {/* Render newest last (reverse so most recent at bottom) */}
-            {checkpoints.map((cp) => (
-              <CheckpointRow
-                key={cp.id}
-                checkpoint={cp}
-                isLatest={cp.id === latestId}
-                onSelect={handleSelect}
-              />
-            ))}
+            {/* 回溯点只允许选「用户消息」：列出每个用户消息档作为可回溯位置；渲染时最新在底部 */}
+            {checkpoints
+              .filter((cp) => cp.checkpointType === 'user_message')
+              .map((cp) => (
+                <CheckpointRow
+                  key={cp.id}
+                  checkpoint={cp}
+                  isLatest={cp.id === latestId}
+                  onSelect={handleSelect}
+                />
+              ))}
           </div>
         )}
 

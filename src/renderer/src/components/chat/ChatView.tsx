@@ -8,12 +8,14 @@ import {
   FolderSearch,
   Gamepad2,
   Terminal,
+  History,
 } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useChatStore } from '@/stores/chatStore'
 import { Button, Modal, Spinner } from '@/components/ui'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
+import { CheckpointList } from '@/components/workspace/CheckpointList'
 
 /** Quick-start prompts shown in the empty state. Clicking fills the input. */
 const QUICK_STARTS = [
@@ -56,6 +58,9 @@ export const ChatView: FC = () => {
   // from the store's pendingApproval but also allow the user to dismiss it
   // without deciding (re-showing is handled by the store).
   const [approvalOpen, setApprovalOpen] = useState(false)
+
+  // Local state controlling the checkpoint (回溯) panel visibility.
+  const [checkpointOpen, setCheckpointOpen] = useState(false)
 
   useEffect(() => {
     setApprovalOpen(pendingApproval !== null)
@@ -136,6 +141,19 @@ export const ChatView: FC = () => {
         </span>
         <button
           type="button"
+          aria-label="历史检查点"
+          title="历史检查点 / 回溯"
+          onClick={() => setCheckpointOpen((v) => !v)}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent/60 hover:text-foreground ${
+            checkpointOpen
+              ? 'text-primary'
+              : 'text-muted-foreground'
+          }`}
+        >
+          <History className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
           aria-label="刷新消息"
           onClick={() => void refreshCurrentMessages()}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
@@ -143,6 +161,14 @@ export const ChatView: FC = () => {
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {conversationId > 0 && (
+        <CheckpointList
+          conversationId={conversationId}
+          open={checkpointOpen}
+          onOpenChange={setCheckpointOpen}
+        />
+      )}
 
       <div className="min-h-0 flex-1">
         <MessageList conversationId={conversationId} />
