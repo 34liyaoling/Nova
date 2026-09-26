@@ -5,19 +5,16 @@ import {
   getConversationDetail,
   deleteConversation,
   getCheckpoints as apiGetCheckpoints,
-  backtrack as apiBacktrack,
 } from '@/services/conversation'
 import type {
   Conversation,
   ConversationDetail,
   CreateConversationRequest,
   Checkpoint,
-  BacktrackRequest,
   ToolDefinition,
   Message,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
-import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export interface ConversationState {
   // ── Conversation list ─────────────────────────────────────────────────
@@ -224,22 +221,22 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // ──────────────────────────────────────────────────────────────────────
   // backtrack
   //
-  // Rolls the conversation back to a given checkpoint, then reloads
-  // the current messages so the UI reflects the new state.
+  // 非破坏性回溯：后端把会话 HEAD 移到目标检查点对应消息，并开启一条新分支
+  // 继续对话（原对话完整保留），随后立即开始生成新的助手回复。
+  //
+  // 流式渲染与状态重置统一由 chatStore.backtrackStream 负责（复用 sendMessage
+  // 的 SSE 回调），这里只负责「发起」——不 await 整个流，生成期间 UI 实时渲染，
+  // 流结束后由 chat:message-complete 统一触发消息与检查点刷新。
+  //
+  // 注意：chatStore 已静态 import 本模块，这里若静态 import chatStore 会形成
+  // ESM 循环依赖；故在函数体内动态 import，规避运行时 undefined。
   // ──────────────────────────────────────────────────────────────────────
   backtrack: async (conversationId, checkpointId, options) => {
-    const req: BacktrackRequest = {
-      checkpointId,
-      tools: options?.tools,
-      mode: options?.mode,
-      sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
-    }
-
-    await apiBacktrack(conversationId, req, {})
-
-    // Reload the conversation detail and checkpoints to reflect the new state
-    await get().refreshCurrentMessages()
-    await get().loadCheckpoints(conversationId)
+    const { useChatStore } = await import('@/stores/chatStore')
+    // 仅发起流（不等待流结束），立即返回，避免阻塞回溯确认弹窗
+    void useChatStore
+      .getState()
+      .backtrackStream(conversationId, checkpointId, options)
   },
 
   // ──────────────────────────────────────────────────────────────────────
@@ -283,10 +280,16 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 //
 // chatStore dispatches `chat:message-complete` when onDone fires.  We use
 // it to trigger a background refresh so the conversation list shows the
-// newly-saved user + assistant messages from the backend.
+// newly-saved user + assistant messages from the backend, and to refresh the
+// checkpoint list (backtrack 续写会落新档，需要同步更新分支视图).
 // ──────────────────────────────────────────────────────────────────────────
 if (typeof window !== 'undefined') {
   window.addEventListener('chat:message-complete', () => {
-    void useConversationStore.getState().refreshCurrentMessages()
+    const store = useConversationStore.getState()
+    void store.refreshCurrentMessages()
+    const current = store.currentConversation
+    if (current) {
+      void store.loadCheckpoints(current.id)
+    }
   })
 }

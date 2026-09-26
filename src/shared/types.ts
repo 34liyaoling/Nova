@@ -212,7 +212,12 @@ export interface ApprovalRequest {
 
 // ==================== Checkpoint Types ====================
 
-export type CheckpointType = 'user_message' | 'assistant_message' | 'tool_complete'
+export type CheckpointType =
+  | 'user_message'
+  | 'assistant_message'
+  | 'tool_complete'
+  /** 回溯 fork 出的分支哨兵档 */
+  | 'BACKTRACK_FORK'
 
 export interface Checkpoint {
   id: number
@@ -221,6 +226,38 @@ export interface Checkpoint {
   stepIndex: number | null
   label: string
   createdAt: string
+  /**
+   * 该检查点所属分支：null = 主线；非空 = 该分支的 BACKTRACK_FORK 档 id。
+   * 用于前端按分支分组渲染。
+   */
+  branchId: number | null
+  /**
+   * 是否可从该检查点回溯（后端 ConversationCheckpointResponse.recoverable：
+   * 有全量快照，或有 deltaJson 且带 base 锚点才算可回溯）。
+   * 缺省（undefined）按可回溯处理，兼容旧数据。
+   */
+  recoverable?: boolean
+}
+
+/** 会话分支（主线 + 各回溯分支），对应 GET /conversations/{id}/branches。 */
+export interface Branch {
+  /** null = 主线；非空 = 该分支的 BACKTRACK_FORK 档 id。 */
+  branchId: number | null
+  /** 分支名称（主线为「主线」，分支取 fork 档 label）。 */
+  label: string
+  /** 该分支 HEAD 消息 id；为空表示无可用消息节点，不可切换。 */
+  headMessageId: number | null
+  /** 该分支最近一个检查点 id。 */
+  lastCheckpointId: number | null
+  /** 是否为当前活动分支。 */
+  isActive: boolean
+  /** 是否可切换（headMessageId 非空）。 */
+  switchable: boolean
+}
+
+/** POST /conversations/{id}/switch-branch 请求体。 */
+export interface SwitchBranchRequest {
+  branchId: number | null
 }
 
 export interface BacktrackRequest {

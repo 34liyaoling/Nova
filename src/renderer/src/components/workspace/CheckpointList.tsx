@@ -1,19 +1,23 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import {
   History,
   User,
   MessageSquare,
   Wrench,
+  GitBranch,
   RotateCcw,
   AlertTriangle,
   Clock,
+  Check,
+  ArrowLeftRight,
   type LucideIcon
 } from 'lucide-react'
 import { Modal, Button, Spinner, Badge } from '@/components/ui'
 import { showToast } from '@/components/ui'
 import { useConversationStore } from '@/stores/conversationStore'
+import { getBranches, switchBranch } from '@/services/conversation'
 import { cn } from '@/utils/cn'
-import type { Checkpoint, CheckpointType } from '@shared/types'
+import type { Checkpoint, CheckpointType, Branch } from '@shared/types'
 
 // ──────────────────────────────────────────────────────────────────────────
 // Types
@@ -23,6 +27,22 @@ export interface CheckpointListProps {
   conversationId: number
 }
 
+/** 按分支聚合后的渲染分组（主线 branchId=null 在前，其余各回溯分支在后）。 */
+interface BranchGroup {
+  key: string
+  branchId: number | null
+  title: string
+  checkpoints: Checkpoint[]
+  isActive: boolean
+  switchable: boolean
+}
+
+const MAIN_BRANCH_KEY = 'main'
+
+function branchKeyOf(branchId: number | null): string {
+  return branchId == null ? MAIN_BRANCH_KEY : `b-${branchId}`
+}
+
 // ──────────────────────────────────────────────────────────────────────────
 // Checkpoint type → icon mapping
 // ──────────────────────────────────────────────────────────────────────────
@@ -30,13 +50,15 @@ export interface CheckpointListProps {
 const CHECKPOINT_ICON_MAP: Record<CheckpointType, LucideIcon> = {
   user_message: User,
   assistant_message: MessageSquare,
-  tool_complete: Wrench
+  tool_complete: Wrench,
+  BACKTRACK_FORK: GitBranch
 }
 
 const CHECKPOINT_LABEL_MAP: Record<CheckpointType, string> = {
   user_message: '用户消息',
   assistant_message: '助手回复',
-  tool_complete: '工具执行'
+  tool_complete: '工具执行',
+  BACKTRACK_FORK: '回溯分支'
 }
 
 function getCheckpointIcon(type: CheckpointType) {
@@ -73,25 +95,26 @@ function formatRelativeTime(iso: string): string {
 
 function CheckpointRow({
   checkpoint,
-  isLatest,
   onSelect
 }: {
   checkpoint: Checkpoint
-  isLatest: boolean
   onSelect: (cp: Checkpoint) => void
 }) {
   const Icon = getCheckpointIcon(checkpoint.checkpointType)
   const typeLabel = CHECKPOINT_LABEL_MAP[checkpoint.checkpointType] ?? '检查点'
+  // 缺少 recoverable 字段的旧数据按可回溯处理（兼容）
+  const recoverable = checkpoint.recoverable !== false
 
   return (
     <button
-      onClick={() => onSelect(checkpoint)}
+      onClick={() => recoverable && onSelect(checkpoint)}
+      disabled={!recoverable}
+      title={recoverable ? undefined : '该检查点缺少快照锚点，不可回溯'}
       className={cn(
         'flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors',
-        'hover:border-accent hover:bg-accent/5',
-        isLatest
-          ? 'border-accent/40 bg-accent/5'
-          : 'border-border bg-card'
+        recoverable
+          ? 'border-border bg-card hover:border-accent hover:bg-accent/5'
+          : 'cursor-not-allowed border-border bg-card opacity-50'
       )}
     >
       {/* Icon */}
@@ -118,15 +141,66 @@ function CheckpointRow({
             <Clock className="h-3 w-3" />
             {formatRelativeTime(checkpoint.createdAt)}
           </span>
+          {!recoverable && <span>不可回溯</span>}
         </div>
       </div>
-
-      {isLatest && (
-        <Badge variant="success" className="shrink-0">
-          当前
-        </Badge>
-      )}
     </button>
+  )
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Branch group header (title + 当前 badge + 切回该分支 按钮)
+// ──────────────────────────────────────────────────────────────────────────
+
+function BranchGroupHeader({
+  group,
+  switching,
+  onSwitch
+}: {
+  group: BranchGroup
+  switching: boolean
+  onSwitch: (group: BranchGroup) => void
+}) {
+  const canSwitch = !group.isActive && group.switchable
+  const title = group.isActive
+    ? '这是当前活动分支'
+    : group.switchable
+      ? undefined
+      : '该分支暂无可切换的消息节点'
+
+  return (
+    <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <span className="truncate text-sm font-semibold text-foreground">
+          {group.title}
+        </span>
+        {group.isActive && (
+          <Badge variant="success" className="shrink-0">
+            当前
+          </Badge>
+        )}
+      </div>
+
+      <Button
+        variant="ghost"
+        size="sm"
+        className="shrink-0"
+        disabled={!canSwitch}
+        isLoading={switching}
+        title={title}
+        leftIcon={
+          group.isActive ? (
+            <Check className="h-3.5 w-3.5" />
+          ) : (
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+          )
+        }
+        onClick={() => canSwitch && onSwitch(group)}
+      >
+        {group.isActive ? '当前分支' : '切回该分支'}
+      </Button>
+    </div>
   )
 }
 
@@ -138,18 +212,88 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [confirmCp, setConfirmCp] = useState<Checkpoint | null>(null)
   const [backtracking, setBacktracking] = useState(false)
+  const [branches, setBranches] = useState<Branch[]>([])
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null)
 
   const checkpoints = useConversationStore((s) => s.checkpoints)
   const isLoading = useConversationStore((s) => s.isLoadingCheckpoints)
   const loadCheckpoints = useConversationStore((s) => s.loadCheckpoints)
   const backtrack = useConversationStore((s) => s.backtrack)
+  const refreshCurrentMessages = useConversationStore((s) => s.refreshCurrentMessages)
 
-  // Load checkpoints when the modal opens
+  // Load checkpoints + branches when the modal opens
   useEffect(() => {
-    if (isOpen && conversationId) {
-      void loadCheckpoints(conversationId)
+    if (!isOpen || !conversationId) return
+
+    void loadCheckpoints(conversationId)
+
+    let cancelled = false
+    void getBranches(conversationId)
+      .then((list) => {
+        if (!cancelled) setBranches(list)
+      })
+      .catch(() => {
+        // 分支列表拉取失败：不阻断检查点展示，仅无活动分支高亮/切换入口
+        if (!cancelled) setBranches([])
+      })
+
+    return () => {
+      cancelled = true
     }
   }, [isOpen, conversationId, loadCheckpoints])
+
+  const branchMap = useMemo(() => {
+    const map = new Map<string, Branch>()
+    for (const b of branches) map.set(branchKeyOf(b.branchId), b)
+    return map
+  }, [branches])
+
+  const groups = useMemo<BranchGroup[]>(() => {
+    const byBranch = new Map<string, Checkpoint[]>()
+    for (const cp of checkpoints) {
+      const key = branchKeyOf(cp.branchId)
+      const list = byBranch.get(key)
+      if (list) list.push(cp)
+      else byBranch.set(key, [cp])
+    }
+
+    const result: BranchGroup[] = []
+
+    // 主线在前
+    const mainCps = byBranch.get(MAIN_BRANCH_KEY)
+    if (mainCps && mainCps.length > 0) {
+      const mainBranch = branchMap.get(MAIN_BRANCH_KEY)
+      result.push({
+        key: MAIN_BRANCH_KEY,
+        branchId: null,
+        title: '主线',
+        checkpoints: mainCps,
+        isActive: mainBranch?.isActive ?? false,
+        switchable: mainBranch?.switchable ?? false
+      })
+    }
+
+    // 各回溯分支：按 branchId 升序（越新越靠后）
+    const branchIds = [...byBranch.keys()]
+      .filter((k) => k !== MAIN_BRANCH_KEY)
+      .map((k) => Number(k.slice(2)))
+      .sort((a, b) => a - b)
+
+    for (const id of branchIds) {
+      const fork = checkpoints.find((cp) => cp.id === id)
+      const branch = branchMap.get(branchKeyOf(id))
+      result.push({
+        key: branchKeyOf(id),
+        branchId: id,
+        title: fork?.label || `回溯分支 #${id}`,
+        checkpoints: byBranch.get(branchKeyOf(id)) ?? [],
+        isActive: branch?.isActive ?? false,
+        switchable: branch?.switchable ?? false
+      })
+    }
+
+    return result
+  }, [checkpoints, branchMap])
 
   const handleSelect = useCallback((cp: Checkpoint) => {
     setConfirmCp(cp)
@@ -171,7 +315,30 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
     }
   }, [confirmCp, conversationId, backtrack])
 
-  const latestId = checkpoints.length > 0 ? checkpoints[checkpoints.length - 1]?.id : null
+  const handleSwitchBranch = useCallback(
+    async (group: BranchGroup) => {
+      if (group.isActive || !group.switchable) return
+
+      setSwitchingKey(group.key)
+      try {
+        // 纯切换：后端不生成、不增删消息；前端刷新活动路径消息与检查点
+        await switchBranch(conversationId, group.branchId)
+        await refreshCurrentMessages()
+        await loadCheckpoints(conversationId)
+        try {
+          setBranches(await getBranches(conversationId))
+        } catch {
+          // 分支列表刷新失败不影响切换结果
+        }
+        showToast('success', '已切换分支')
+      } catch {
+        showToast('error', '切换分支失败，请重试')
+      } finally {
+        setSwitchingKey(null)
+      }
+    },
+    [conversationId, refreshCurrentMessages, loadCheckpoints]
+  )
 
   return (
     <>
@@ -202,23 +369,32 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
             <p className="text-sm text-muted-foreground">暂无检查点</p>
           </div>
         ) : (
-          <div className="max-h-[60vh] space-y-2 overflow-y-auto">
-            {/* Render newest last (reverse so most recent at bottom) */}
-            {checkpoints.map((cp) => (
-              <CheckpointRow
-                key={cp.id}
-                checkpoint={cp}
-                isLatest={cp.id === latestId}
-                onSelect={handleSelect}
-              />
+          <div className="max-h-[60vh] space-y-5 overflow-y-auto">
+            {groups.map((group) => (
+              <div key={group.key}>
+                <BranchGroupHeader
+                  group={group}
+                  switching={switchingKey === group.key}
+                  onSwitch={handleSwitchBranch}
+                />
+                <div className="space-y-2">
+                  {group.checkpoints.map((cp) => (
+                    <CheckpointRow
+                      key={cp.id}
+                      checkpoint={cp}
+                      onSelect={handleSelect}
+                    />
+                  ))}
+                </div>
+              </div>
             ))}
           </div>
         )}
 
         {checkpoints.length > 0 && (
-          <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <p className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground">
             <AlertTriangle className="h-3.5 w-3.5" />
-            点击检查点可回溯到该位置，之后的对话将被删除
+            点击检查点可从此处开启新分支继续，原对话会保留
           </p>
         )}
       </Modal>
@@ -241,7 +417,7 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
                 确定要回溯到此检查点吗？
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                之后的对话将被删除，此操作不可撤销。
+                将从此处开启新分支继续对话，原对话内容会保留。
               </p>
             </div>
           </div>

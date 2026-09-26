@@ -6,7 +6,9 @@ import type {
   ToolResultRequest,
   ApprovalRequest,
   Checkpoint,
-  BacktrackRequest
+  BacktrackRequest,
+  Branch,
+  SwitchBranchRequest
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
 import { streamSSE, type SSECallbacks } from './sse'
@@ -90,6 +92,26 @@ export async function submitApproval(
  */
 export async function getCheckpoints(id: number): Promise<Checkpoint[]> {
   return apiGet<Checkpoint[]>(`${API_BASE_URL}/conversations/${id}/checkpoints`)
+}
+
+/**
+ * GET /api/conversations/{id}/branches
+ * 返回该会话的全部分支（主线 + 各回溯分支）。
+ */
+export async function getBranches(id: number): Promise<Branch[]> {
+  return apiGet<Branch[]>(`${API_BASE_URL}/conversations/${id}/branches`)
+}
+
+/**
+ * POST /api/conversations/{id}/switch-branch
+ * 纯 HEAD 切换：不触发 LLM 生成、不增删消息、不改记忆。返回 204，无响应体。
+ */
+export async function switchBranch(
+  id: number,
+  branchId: number | null
+): Promise<void> {
+  const body: SwitchBranchRequest = { branchId }
+  return apiPost<void>(`${API_BASE_URL}/conversations/${id}/switch-branch`, body)
 }
 
 /**
