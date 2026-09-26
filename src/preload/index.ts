@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
-import type { ToolExecutionResult } from '../shared/types'
+import type { ToolExecutionResult, FileChangeSummary } from '../shared/types'
 
 /**
  * Nova API exposed to the renderer via contextBridge.
@@ -41,6 +41,14 @@ const nova = {
     level: 'readonly' | 'standard' | 'full'
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }> =>
     ipcRenderer.invoke('sandbox:set-permission', level),
+
+  setSessionWorkspace: (
+    conversationId: number
+  ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }> =>
+    ipcRenderer.invoke('sandbox:set-session-workspace', conversationId),
+
+  getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
+    ipcRenderer.invoke('tracking:get-file-changes', conversationId),
 
   // Bearer token 安全存储（主进程 safeStorage 加密），renderer 通过 IPC 存取
   tokenStore: {

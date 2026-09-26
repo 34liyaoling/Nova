@@ -49,27 +49,32 @@ export async function executeTool(
   args: Record<string, unknown>
 ): Promise<ToolExecutionResult> {
   if (window.nova?.isElectron) {
+    // LLM 可能用 path / dirPath / filePath 等不同 key 表达路径，统一兼容取第一个非空。
+    const pathArg = (): string | undefined => {
+      const v = args?.path ?? args?.dirPath ?? args?.filePath
+      return typeof v === 'string' && v.trim() ? v : undefined
+    }
     switch (toolName) {
       case 'read_file':
-        return await window.nova.readFile(args.path as string)
+        return await window.nova.readFile(pathArg() ?? '')
       case 'write_file':
         return await window.nova.writeFile(
-          args.path as string,
-          args.content as string
+          pathArg() ?? '',
+          (args?.content as string) ?? ''
         )
       case 'edit_file':
         return await window.nova.editFile(
-          args.path as string,
-          args.oldText as string,
-          args.newText as string
+          pathArg() ?? '',
+          (args?.oldText as string) ?? '',
+          (args?.newText as string) ?? ''
         )
       case 'run_command':
         return await window.nova.runCommand(
-          args.command as string,
-          args.cwd as string | undefined
+          (args?.command as string) ?? '',
+          args?.cwd as string | undefined
         )
       case 'list_directory':
-        return await window.nova.listDirectory(args.path as string)
+        return await window.nova.listDirectory(pathArg() ?? '')
       default:
         return { success: false, error: `Unknown tool: ${toolName}` }
     }

@@ -1,5 +1,5 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
-import { ToolExecutionResult } from '../shared/types'
+import { ToolExecutionResult, FileChangeSummary } from '../shared/types'
 
 interface NovaAPI {
   isElectron: boolean
@@ -15,6 +15,10 @@ interface NovaAPI {
   setSandboxPermission(
     level: 'readonly' | 'standard' | 'full'
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }>
+  setSessionWorkspace(
+    conversationId: number
+  ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
+  getFileChanges(conversationId: number): Promise<FileChangeSummary>
   tokenStore: TokenStore
 }
 

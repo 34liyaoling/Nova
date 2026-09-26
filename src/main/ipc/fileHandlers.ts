@@ -6,10 +6,10 @@ import {
   stat,
   realpath
 } from 'fs/promises'
-import { dialog, ipcMain, BrowserWindow } from 'electron'
-import { dirname, isAbsolute, relative, resolve, sep } from 'path'
+import { dialog, ipcMain, BrowserWindow, app } from 'electron'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { exec, type ExecException } from 'child_process'
-import type { ToolExecutionResult } from '../../shared/types'
+import type { ToolExecutionResult, FileChangeSummary } from '../../shared/types'
 
 /**
  * Default timeout for shell command execution (30 seconds). */
@@ -88,7 +88,9 @@ export const IPC_CHANNELS = {
   LIST_DIRECTORY: 'tool:list-directory',
   SELECT_FOLDER: 'dialog:select-folder',
   SET_PROJECT: 'sandbox:set-project',
-  SET_PERMISSION: 'sandbox:set-permission'
+  SET_PERMISSION: 'sandbox:set-permission',
+  SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
+  GET_FILE_CHANGES: 'tracking:get-file-changes'
 } as const
 
 // ---------------------------------------------------------------------------
@@ -110,10 +112,83 @@ type OpKind = 'read' | 'write' | 'command'
 let projectRoot: string | null = null
 let currentPermission: SandboxPermission = 'standard'
 
+// ── 文件改动追踪（第 3 步：任务结束显示"n 个文件已更改"+diff） ─────────────
+// conversationId → (绝对路径 → {修改前, 修改后})。只追踪显式写入（write/edit）
+// 与 git 目录下的命令（run_command 执行后 git status/diff 捕获）。
+const conversationFileChanges = new Map<
+  number,
+  Map<string, { oldContent: string | null; newContent: string }>
+>()
+/** 当前活跃会话 id：由 handleSetSessionWorkspace（每次发消息前调用）维护。 */
+let currentConversationId: number | null = null
+
+/** 记录一次文件变更到当前会话（失败静默，不阻塞工具执行）。 */
+function trackFileChange(
+  absPath: string,
+  oldContent: string | null,
+  newContent: string
+): void {
+  if (currentConversationId == null) return
+  try {
+    const conv = conversationFileChanges.get(currentConversationId)
+    const map = conv ?? new Map<string, { oldContent: string | null; newContent: string }>()
+    map.set(absPath, { oldContent, newContent })
+    conversationFileChanges.set(currentConversationId, map)
+  } catch (e) {
+    console.warn('[trackFileChange] failed', e)
+  }
+}
+
+/** 简单逐行 LCS diff：统计新增/删除行数（用于汇总卡 "+x -y"）。 */
+function countDiffLines(
+  oldContent: string | null,
+  newContent: string
+): { additions: number; deletions: number } {
+  const oldLines = (oldContent ?? '').split('\n')
+  const newLines = newContent.split('\n')
+  const n = oldLines.length
+  const m = newLines.length
+  // dp[i][j]：oldLines[0..i) 与 newLines[0..j) 的 LCS 长度（空间优化为两行滚动）
+  let prev = new Array<number>(m + 1).fill(0)
+  let curr = new Array<number>(m + 1).fill(0)
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      curr[j] =
+        oldLines[i - 1] === newLines[j - 1]
+          ? prev[j - 1] + 1
+          : Math.max(prev[j], curr[j - 1])
+    }
+    ;[prev, curr] = [curr, prev]
+    curr.fill(0)
+  }
+  const lcs = prev[m]
+  return { additions: m - lcs, deletions: n - lcs }
+}
+
+/** 默认工作目录根（Nova 安装后即存在）：<userData>/work-mode-projects。 */
+function defaultWorkspaceRoot(): string {
+  return join(app.getPath('userData'), 'work-mode-projects')
+}
+
 /** Normalize a project root for comparison (resolve + lowercase on win32). */
 function normalizeForCompare(p: string): string {
   const resolved = resolve(p)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/**
+ * Resolve a tool-supplied path against the project root so that relative
+ * paths are rooted at the project (matching how enforceSandbox validates).
+ * This fixes the "validates against projectRoot but reads from process cwd"
+ * mismatch: both the scope check and the actual FS read now use the same path.
+ * Returns the original absolute path unchanged; relative paths get resolved
+ * under projectRoot (falling back to the raw path when no root is set).
+ */
+function resolveInProject(target: string): string {
+  if (!target) return target
+  if (isAbsolute(target)) return target
+  if (projectRoot) return resolve(projectRoot, target)
+  return target
 }
 
 /**
@@ -282,8 +357,7 @@ async function handleSelectFolder(
   const win = BrowserWindow.fromWebContents(event.sender)
   const result = await dialog.showOpenDialog(win ?? undefined, {
     title: '选择项目文件夹',
-    properties: ['openDirectory'],
-    defaultPath: projectRoot ?? undefined
+    properties: ['openDirectory']
   })
   if (result.canceled || result.filePaths.length === 0) {
     return { canceled: true }
@@ -328,6 +402,38 @@ function handleSetPermission(
 }
 
 // ---------------------------------------------------------------------------
+// Handler: sandbox:set-session-workspace
+// 未选择项目文件夹时，为每个会话分配一个隔离的默认工作目录：
+//   <userData>/work-mode-projects/<conversationId>
+// 调用前创建该目录并设为当前沙箱根（projectRoot），用户已手选目录时不变。
+// ---------------------------------------------------------------------------
+
+async function handleSetSessionWorkspace(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number
+): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }> {
+  try {
+    if (!Number.isInteger(conversationId)) {
+      return { ok: false, path: null, created: false, error: '无效的会话参数' }
+    }
+    // 记录当前活跃会话：后续 write/edit/run_command 的改动都归到这个会话。
+    currentConversationId = conversationId
+    // 用户已手选项目目录：以用户选择为准，不创建默认工作目录。
+    if (projectRoot) {
+      return { ok: true, path: projectRoot, created: false }
+    }
+    // 会话 id 为全局自增主键，天然唯一，直接作为目录名隔离各会话。
+    const dir = join(defaultWorkspaceRoot(), String(conversationId))
+    await mkdir(dir, { recursive: true })
+    projectRoot = dir
+    return { ok: true, path: dir, created: true }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    return { ok: false, path: null, created: false, error: `创建会话工作目录失败：${msg}` }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Handler: tool:read-file
 // ---------------------------------------------------------------------------
 
@@ -339,9 +445,11 @@ async function handleReadFile(
     const err = validateNonEmptyString(filePath, 'filePath')
     if (err) throw new Error(err)
 
-    await enforceSandbox(filePath, 'read', BrowserWindow.fromWebContents(event.sender))
+    // 先把相对路径 resolve 到项目根，保证沙箱校验与实际读取用同一路径。
+    const absPath = resolveInProject(filePath)
+    await enforceSandbox(absPath, 'read', BrowserWindow.fromWebContents(event.sender))
 
-    const content = await readFile(filePath, 'utf-8')
+    const content = await readFile(absPath, 'utf-8')
     return content
   })
 }
@@ -362,13 +470,23 @@ async function handleWriteFile(
       throw new Error('content must be a string')
     }
 
-    await enforceSandbox(filePath, 'write', BrowserWindow.fromWebContents(event.sender))
+    const absPath = resolveInProject(filePath)
+    await enforceSandbox(absPath, 'write', BrowserWindow.fromWebContents(event.sender))
+
+    // 记录旧内容（用于 diff）
+    let oldContent: string | null = null
+    try {
+      oldContent = await readFile(absPath, 'utf-8')
+    } catch {
+      oldContent = null // 文件不存在 = 新增文件
+    }
 
     // Create parent directories recursively if they don't exist
-    const parentDir = dirname(filePath)
+    const parentDir = dirname(absPath)
     await mkdir(parentDir, { recursive: true })
 
-    await writeFile(filePath, content, 'utf-8')
+    await writeFile(absPath, content, 'utf-8')
+    trackFileChange(absPath, oldContent, content)
     return content
   })
 }
@@ -396,17 +514,19 @@ async function handleEditFile(
       throw new Error('oldText must be a non-empty string')
     }
 
-    await enforceSandbox(filePath, 'write', BrowserWindow.fromWebContents(event.sender))
+    const absPath = resolveInProject(filePath)
+    await enforceSandbox(absPath, 'write', BrowserWindow.fromWebContents(event.sender))
 
-    const content = await readFile(filePath, 'utf-8')
+    const oldContent = await readFile(absPath, 'utf-8')
 
-    if (!content.includes(oldText)) {
+    if (!oldContent.includes(oldText)) {
       throw new Error('oldText not found in file')
     }
 
-    const modified = content.replace(oldText, newText)
+    const modified = oldContent.replace(oldText, newText)
 
-    await writeFile(filePath, modified, 'utf-8')
+    await writeFile(absPath, modified, 'utf-8')
+    trackFileChange(absPath, oldContent, modified)
     return modified
   })
 }
@@ -494,9 +614,86 @@ async function handleRunCommand(
 
     const result = await execWithTimeout(command, effectiveCwd, timeout)
 
+    // 仅 git 仓库目录：命令执行后用 git status/diff 捕获工作区变更（异步，不阻塞返回）。
+    // 非 git 目录的命令改动不追踪（避免误报，等第 4 步回溯回退文件时再细化）。
+    void captureGitChanges(effectiveCwd)
+
     // Return a JSON string so the renderer can parse stdout/stderr/exitCode
     return JSON.stringify(result)
   })
+}
+
+/** 执行一条 git 命令（失败 reject，调用方自行兜底）。 */
+function execGit(
+  command: string,
+  cwd: string
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    exec(
+      command,
+      { cwd, timeout: 10_000, maxBuffer: 10 * 1024 * 1024 },
+      (error: ExecException | null, stdout: string, stderr: string) => {
+        if (error) reject(error)
+        else resolve({ stdout, stderr })
+      }
+    )
+  })
+}
+
+/**
+ * 捕获 git 工作区变更并记入当前会话：仅当 cwd 位于 git 仓库内。
+ * 遍历 `git status --porcelain`，用 `git show HEAD:<path>` 取旧内容、磁盘读新内容，
+ * 合并进会话文件变更记录（新增文件 oldContent=null）。
+ */
+async function captureGitChanges(cwd: string | undefined): Promise<void> {
+  if (currentConversationId == null || !cwd) return
+  try {
+    const inside = await execGit('git rev-parse --is-inside-work-tree', cwd)
+    if (inside.stdout.trim() !== 'true') return
+    const root = await execGit('git rev-parse --show-toplevel', cwd)
+    const repoRoot = root.stdout.trim()
+    if (!repoRoot) return
+
+    const status = await execGit('git status --porcelain', cwd)
+    for (const line of status.stdout.split('\n')) {
+      if (!line.trim()) continue
+      // 格式: XY path | XY "path with spaces" | XY path -> newpath（rename/copy）
+      const m = line.match(/^..?\s(.*)$/)
+      if (!m) continue
+      let relPath = m[1].trim()
+      if (relPath.startsWith('"')) {
+        try {
+          relPath = JSON.parse(relPath)
+        } catch {
+          continue
+        }
+      }
+      const arrow = relPath.match(/^(.*)\s->\s(.*)$/)
+      const target = arrow ? arrow[2] : relPath
+      const absPath = resolve(repoRoot, target)
+
+      // 旧内容：git show HEAD:<path>（未跟踪/新增文件会失败 → null）
+      let oldContent: string | null = null
+      try {
+        const show = await execGit(`git show HEAD:${target}`, cwd)
+        oldContent = show.stdout
+      } catch {
+        oldContent = null
+      }
+      // 新内容：读磁盘（已删除文件读不到 → 跳过删除，后续第 4 步再处理）
+      let newContent: string | null = null
+      try {
+        newContent = await readFile(absPath, 'utf-8')
+      } catch {
+        newContent = null
+      }
+      if (newContent !== null) {
+        trackFileChange(absPath, oldContent, newContent)
+      }
+    }
+  } catch (e) {
+    console.warn('[captureGitChanges] failed', e)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -518,14 +715,15 @@ async function handleListDirectory(
     const err = validateNonEmptyString(dirPath, 'dirPath')
     if (err) throw new Error(err)
 
-    await enforceSandbox(dirPath, 'read', BrowserWindow.fromWebContents(event.sender))
+    const absPath = resolveInProject(dirPath)
+    await enforceSandbox(absPath, 'read', BrowserWindow.fromWebContents(event.sender))
 
-    const entries = await readdir(dirPath, { withFileTypes: true })
+    const entries = await readdir(absPath, { withFileTypes: true })
 
     const results: DirectoryEntry[] = await Promise.all(
       entries.map(async (entry): Promise<DirectoryEntry> => {
         try {
-          const fullPath = `${dirPath}/${entry.name}`
+          const fullPath = `${absPath}/${entry.name}`
           const stats = await stat(fullPath)
           return {
             name: entry.name,
@@ -551,6 +749,57 @@ async function handleListDirectory(
 }
 
 // ---------------------------------------------------------------------------
+// Handler: tracking:get-file-changes
+// 返回指定会话累计的文件变更（路径 + 增删统计 + old/new 全文），供任务结束渲染
+// "n 个文件已更改" 汇总卡与右侧 diff 面板。
+// ---------------------------------------------------------------------------
+
+async function handleGetFileChanges(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number
+): Promise<FileChangeSummary> {
+  const empty: FileChangeSummary = {
+    conversationId,
+    files: [],
+    totalFiles: 0,
+    totalAdditions: 0,
+    totalDeletions: 0,
+  }
+  if (!Number.isInteger(conversationId)) return empty
+
+  const map = conversationFileChanges.get(conversationId)
+  if (!map || map.size === 0) return empty
+
+  const files = Array.from(map.entries()).map(([absPath, rec]) => {
+    // 相对路径：优先相对 projectRoot（可能已切换），否则取文件名。
+    let rel = absPath
+    try {
+      const base = projectRoot ?? dirname(absPath)
+      rel = relative(base, absPath) || absPath
+    } catch {
+      rel = absPath
+    }
+    const { additions, deletions } = countDiffLines(rec.oldContent, rec.newContent)
+    return {
+      path: rel,
+      absPath,
+      oldContent: rec.oldContent,
+      newContent: rec.newContent,
+      additions,
+      deletions,
+    }
+  })
+
+  return {
+    conversationId,
+    files,
+    totalFiles: files.length,
+    totalAdditions: files.reduce((s, f) => s + f.additions, 0),
+    totalDeletions: files.reduce((s, f) => s + f.deletions, 0),
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 
@@ -564,7 +813,9 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.EDIT_FILE, handleEditFile)
   ipcMain.handle(IPC_CHANNELS.RUN_COMMAND, handleRunCommand)
   ipcMain.handle(IPC_CHANNELS.LIST_DIRECTORY, handleListDirectory)
+  ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES, handleGetFileChanges)
   ipcMain.handle(IPC_CHANNELS.SELECT_FOLDER, handleSelectFolder)
   ipcMain.handle(IPC_CHANNELS.SET_PROJECT, handleSetProject)
   ipcMain.handle(IPC_CHANNELS.SET_PERMISSION, handleSetPermission)
+  ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
 }

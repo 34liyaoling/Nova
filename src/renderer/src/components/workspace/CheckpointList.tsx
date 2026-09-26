@@ -25,6 +25,9 @@ import type { Checkpoint, CheckpointType, Branch } from '@shared/types'
 
 export interface CheckpointListProps {
   conversationId: number
+  /** 受控打开状态：提供时由外部控制（顶栏图标按钮），不再渲染自带触发按钮 */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
 /** 按分支聚合后的渲染分组（主线 branchId=null 在前，其余各回溯分支在后）。 */
@@ -208,8 +211,22 @@ function BranchGroupHeader({
 // Main component
 // ──────────────────────────────────────────────────────────────────────────
 
-export function CheckpointList({ conversationId }: CheckpointListProps) {
-  const [isOpen, setIsOpen] = useState(false)
+export function CheckpointList({
+  conversationId,
+  open,
+  onOpenChange
+}: CheckpointListProps) {
+  // 受控（外部提供 open）+ 非受控（默认内部 state）两种模式兼容
+  const [internalOpen, setInternalOpen] = useState(false)
+  const isOpen = open ?? internalOpen
+  const setIsOpen = (v: boolean | ((p: boolean) => boolean)) => {
+    if (onOpenChange) {
+      onOpenChange(typeof v === 'function' ? v(isOpen) : v)
+    } else {
+      setInternalOpen(v as boolean)
+    }
+  }
+
   const [confirmCp, setConfirmCp] = useState<Checkpoint | null>(null)
   const [backtracking, setBacktracking] = useState(false)
   const [branches, setBranches] = useState<Branch[]>([])
@@ -342,16 +359,6 @@ export function CheckpointList({ conversationId }: CheckpointListProps) {
 
   return (
     <>
-      {/* ── Trigger button ── */}
-      <Button
-        variant="ghost"
-        size="sm"
-        leftIcon={<History className="h-4 w-4" />}
-        onClick={() => setIsOpen(true)}
-      >
-        历史检查点
-      </Button>
-
       {/* ── Checkpoint list modal ── */}
       <Modal
         isOpen={isOpen}

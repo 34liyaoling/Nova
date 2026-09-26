@@ -16,6 +16,7 @@ import {
   Image as ImageIcon,
   Mic,
   ChevronDown,
+  X,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { useChatStore } from '@/stores/chatStore'
@@ -124,6 +125,25 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       projectPath: projectPath || undefined,
     }
 
+    // 未选择项目文件夹时：为（新建或已存在的）会话分配隔离的默认工作目录，
+    // 并把该目录作为本会话的 effective projectPath 下发（AI 产物与工具运行的落点）。
+    // 覆盖 conversationId>0 但 DB 会话无 projectPath 的情况（否则工具会因"未选择文件夹"被拒）。
+    const allocateWorkspace = async (cid: number) => {
+      let effectiveProjectPath = projectPath || undefined
+      if (!projectPath && window.nova?.isElectron) {
+        try {
+          const ws = await window.nova.setSessionWorkspace(cid)
+          if (ws.ok && ws.path) {
+            effectiveProjectPath = ws.path
+            setProjectPath(ws.path, { syncToMain: true })
+          }
+        } catch {
+          // 创建失败不阻塞发消息：仍以原 projectPath 继续。
+        }
+      }
+      return effectiveProjectPath
+    }
+
     // No conversation yet (e.g. the empty state input): create one first.
     if (conversationId <= 0) {
       try {
@@ -133,7 +153,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
           projectPath: projectPath || undefined,
         })
         await selectConversation(conversation.id)
-        await sendMessage(conversation.id, content, options)
+        const effectiveProjectPath = await allocateWorkspace(conversation.id)
+        await sendMessage(conversation.id, content, { ...options, projectPath: effectiveProjectPath })
       } catch (err) {
         const message =
           err instanceof Error ? err.message : '创建对话失败，请重试'
@@ -143,7 +164,10 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       return
     }
 
-    void sendMessage(conversationId, content, options)
+    // 已存在会话：若本地未选目录，补发一次回调给主进程（按会话 id 分配默认工作目录）。
+    // allocateWorkspace 幂等：若主进程已有 projectRoot（用户手选），setSessionWorkspace 会直接返回现有 root，不改动。
+    const effectiveProjectPath = await allocateWorkspace(conversationId)
+    void sendMessage(conversationId, content, { ...options, projectPath: effectiveProjectPath })
   }, [
     value,
     isInputDisabled,
@@ -184,6 +208,11 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       console.error('[ChatInput] selectFolder error:', err)
     }
   }, [setProjectPath, startNewConversation, loadConversations])
+
+  // 清除已选项目文件夹（仅新建任务/空态显示）。清空后主进程沙箱根同步清空。
+  const handleClearFolder = useCallback(() => {
+    setProjectPath('', { syncToMain: true })
+  }, [setProjectPath])
 
   // ── Keyboard handler: Enter to send, Shift+Enter for newline ──────────
   const handleKeyDown = useCallback(
@@ -356,11 +385,26 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             type="button"
             onClick={handleSelectFolder}
             className="flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-            title="点击选择/更换项目文件夹"
+            title={`当前项目文件夹：${projectPath || '未选择'}`}
           >
             <FolderOpen className="h-3 w-3 shrink-0" />
-            <span className="truncate">{projectPath || '选择文件夹'}</span>
+            <span className="truncate">
+              {projectPath
+                ? projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
+                : '选择文件夹（可选）'}
+            </span>
           </button>
+          {conversationId <= 0 && projectPath && (
+            <button
+              type="button"
+              onClick={handleClearFolder}
+              className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:border-red-400/50 hover:text-red-500"
+              title="清除选择的文件夹"
+              aria-label="清除选择的文件夹"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
       </div>
     </div>

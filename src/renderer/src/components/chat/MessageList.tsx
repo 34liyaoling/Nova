@@ -14,6 +14,8 @@ import { useChatStore } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
+import { FileChangeCard } from './FileChangeCard'
+import { FileDiffPanel } from './FileDiffPanel'
 
 export interface MessageListProps {
   /** Id of the active conversation. */
@@ -71,6 +73,10 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const isStreaming = useChatStore((s) => s.isStreaming)
   const streamingSteps = useChatStore((s) => s.streamingSteps)
   const streamingStatus = useChatStore((s) => s.streamingStatus)
+
+  // 文件变更汇总（第 3 步）：任务结束后由 store 拉取，渲染在消息流末尾。
+  const fileChanges = useConversationStore((s) => s.fileChanges)
+  const [diffOpen, setDiffOpen] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -184,7 +190,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     <div
       ref={scrollRef}
       onScroll={handleScroll}
-      className="h-full overflow-y-auto"
+      className="relative h-full overflow-y-auto"
     >
       {/* Top sentinel + load-older indicator */}
       <div ref={topSentinelRef} className="h-1 w-full" />
@@ -218,7 +224,22 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         {showStreaming ? (
           <StreamingMessage conversationId={conversationId} />
         ) : null}
+
+        {/* 任务结束的文件变更汇总卡（紧跟最后一条消息下方，点击打开右侧 diff 面板） */}
+        {!showStreaming && fileChanges && fileChanges.totalFiles > 0 ? (
+          <FileChangeCard
+            summary={fileChanges}
+            onOpen={() => setDiffOpen(true)}
+          />
+        ) : null}
       </div>
+
+      {/* 右侧双栏 diff 面板（覆盖层，absolute 于消息列表容器） */}
+      <FileDiffPanel
+        open={diffOpen}
+        summary={fileChanges}
+        onClose={() => setDiffOpen(false)}
+      />
 
       {/* Bottom anchor for auto-scroll */}
       <div ref={bottomRef} className="h-1 w-full" />
