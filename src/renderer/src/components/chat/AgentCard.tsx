@@ -1,5 +1,5 @@
 import { type FC } from 'react'
-import { Bot, Check, Loader2, XCircle, Wrench } from 'lucide-react'
+import { Bot, Brain, Check, Loader2, XCircle, Wrench } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { AgentRuntimeNode, AgentViewStep } from '@/stores/chatStore'
 import MarkdownRenderer from './MarkdownRenderer'
@@ -27,19 +27,26 @@ const STATUS_META = {
 function AgentStepRow({
   step,
   agentMap,
+  isStreaming,
 }: {
   step: AgentViewStep
   agentMap: Record<string, AgentRuntimeNode>
+  /** 该步骤此刻是否仍在进行（子代理运行中且它是最后一步）。 */
+  isStreaming?: boolean
 }) {
   if (step.kind === 'thinking') {
     return (
       <div className="flex gap-2">
         <span className="mt-1.5 shrink-0 rounded-full bg-primary/10 p-1 text-primary">
-          <Loader2 className="h-3 w-3 animate-spin" />
+          {isStreaming ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Brain className="h-3 w-3" />
+          )}
         </span>
         <div className="min-w-0 flex-1">
           <span className="mb-1 block text-xs font-medium text-muted-foreground">思考</span>
-          <ReasoningPanel content={step.content} isStreaming />
+          <ReasoningPanel content={step.content} isStreaming={isStreaming} />
         </div>
       </div>
     )
@@ -147,7 +154,12 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
           <div className="mx-3 border-t border-border/60" />
           <div className="flex flex-col gap-2 px-4 py-2.5">
             {node.steps.map((step, idx) => (
-              <AgentStepRow key={idx} step={step} agentMap={agentMap} />
+              <AgentStepRow
+                key={idx}
+                step={step}
+                agentMap={agentMap}
+                isStreaming={node.status === 'running' && idx === node.steps.length - 1}
+              />
             ))}
           </div>
         </>

@@ -45,9 +45,12 @@ function buildStreamingSteps(
 ): TimelineStepData[] {
   const out: TimelineStepData[] = []
 
-  for (const s of steps) {
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]
     if (s.kind === 'thinking') {
-      out.push({ kind: 'thinking', content: s.content, isStreaming: true })
+      // 只有仍落在末尾的思考块才算「思考中」；其后一旦出现正文 / 工具 / 子代理步骤，
+      // 说明模型已进入下一阶段，标签应回落为「思考过程」。
+      out.push({ kind: 'thinking', content: s.content, isStreaming: i === steps.length - 1 })
       continue
     }
 
