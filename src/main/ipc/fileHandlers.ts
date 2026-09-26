@@ -293,8 +293,9 @@ async function enforceSandbox(
   // readonly level: reading inside the root is fine; anything else is blocked.
   if (currentPermission === 'readonly') {
     if (kind === 'read') {
-      if (targetPath && (await checkPathInScope(projectRoot, targetPath, 'read'))) {
-        throw new Error(await checkPathInScope(projectRoot, targetPath, 'read'))
+      if (targetPath) {
+        const errMsg = await checkPathInScope(projectRoot, targetPath, 'read')
+        if (errMsg) throw new Error(errMsg)
       }
       return
     }
@@ -332,7 +333,7 @@ async function confirmEscape(
 ): Promise<boolean> {
   const label = kind === 'write' ? '写入文件' : kind === 'command' ? '执行命令' : '读取文件'
   const win = window ?? BrowserWindow.getFocusedWindow()
-  const opts = {
+  const opts: Electron.MessageBoxOptions = {
     type: 'warning',
     title: '越界操作确认',
     message: `「完全访问」模式下 AI 请求${label}`,
@@ -355,10 +356,13 @@ async function handleSelectFolder(
   event: Electron.IpcMainInvokeEvent
 ): Promise<{ canceled: boolean; path?: string }> {
   const win = BrowserWindow.fromWebContents(event.sender)
-  const result = await dialog.showOpenDialog(win ?? undefined, {
+  const opts: Electron.OpenDialogOptions = {
     title: '选择项目文件夹',
     properties: ['openDirectory']
-  })
+  }
+  const result = win
+    ? await dialog.showOpenDialog(win, opts)
+    : await dialog.showOpenDialog(opts)
   if (result.canceled || result.filePaths.length === 0) {
     return { canceled: true }
   }
