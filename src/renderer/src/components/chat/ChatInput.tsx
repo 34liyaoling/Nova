@@ -12,8 +12,6 @@ import {
   FolderOpen,
   Plus,
   ShieldCheck,
-  Paperclip,
-  Image as ImageIcon,
   Mic,
   ChevronDown,
   X,
@@ -49,7 +47,6 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const cancelStream = useChatStore((s) => s.cancelStream)
 
   const currentSystemCode = useWorkspaceStore((s) => s.currentSystemCode)
-  const currentSystem = useWorkspaceStore((s) => s.currentSystem)
   const selectedModel = useWorkspaceStore((s) => s.selectedModel)
   const models = useWorkspaceStore((s) => s.models)
   const setModel = useWorkspaceStore((s) => s.setModel)
@@ -57,6 +54,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const sandboxLevel = useWorkspaceStore((s) => s.sandboxLevel)
   const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
+  const ensureSessionWorkspace = useWorkspaceStore((s) => s.ensureSessionWorkspace)
   const getToolsForCurrentSystem = useWorkspaceStore(
     (s) => s.getToolsForCurrentSystem
   )
@@ -77,6 +75,15 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     streamingStatus === 'awaiting_tool'
   const showStop = isStreaming
   const canSend = value.trim().length > 0 && !isInputDisabled
+
+  // 占用输入框的原因不同，提示必须不同：把「等你授权」写成「正在生成」会让用户
+  // 以为系统在忙、从而干等一个其实在等他自己的状态。
+  const busyPlaceholder =
+    streamingStatus === 'awaiting_approval'
+      ? '等待你的授权…'
+      : streamingStatus === 'awaiting_tool'
+        ? '正在执行工具…'
+        : '正在生成回复…'
 
   const currentModel = models.find((m) => m.id === selectedModel)
 
@@ -125,25 +132,6 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       projectPath: projectPath || undefined,
     }
 
-    // 未选择项目文件夹时：为（新建或已存在的）会话分配隔离的默认工作目录，
-    // 并把该目录作为本会话的 effective projectPath 下发（AI 产物与工具运行的落点）。
-    // 覆盖 conversationId>0 但 DB 会话无 projectPath 的情况（否则工具会因"未选择文件夹"被拒）。
-    const allocateWorkspace = async (cid: number) => {
-      let effectiveProjectPath = projectPath || undefined
-      if (!projectPath && window.nova?.isElectron) {
-        try {
-          const ws = await window.nova.setSessionWorkspace(cid)
-          if (ws.ok && ws.path) {
-            effectiveProjectPath = ws.path
-            setProjectPath(ws.path, { syncToMain: true })
-          }
-        } catch {
-          // 创建失败不阻塞发消息：仍以原 projectPath 继续。
-        }
-      }
-      return effectiveProjectPath
-    }
-
     // No conversation yet (e.g. the empty state input): create one first.
     if (conversationId <= 0) {
       try {
@@ -153,7 +141,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
           projectPath: projectPath || undefined,
         })
         await selectConversation(conversation.id)
-        const effectiveProjectPath = await allocateWorkspace(conversation.id)
+        const effectiveProjectPath = await ensureSessionWorkspace(conversation.id)
         await sendMessage(conversation.id, content, { ...options, projectPath: effectiveProjectPath })
       } catch (err) {
         const message =
@@ -164,9 +152,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       return
     }
 
-    // 已存在会话：若本地未选目录，补发一次回调给主进程（按会话 id 分配默认工作目录）。
-    // allocateWorkspace 幂等：若主进程已有 projectRoot（用户手选），setSessionWorkspace 会直接返回现有 root，不改动。
-    const effectiveProjectPath = await allocateWorkspace(conversationId)
+    // 已存在会话：按会话 id 申请/复用工作目录（幂等），作为本轮的 projectPath 下发。
+    const effectiveProjectPath = await ensureSessionWorkspace(conversationId)
     void sendMessage(conversationId, content, { ...options, projectPath: effectiveProjectPath })
   }, [
     value,
@@ -179,6 +166,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     projectPath,
     createConversation,
     selectConversation,
+    ensureSessionWorkspace,
   ])
 
   // ── Stop handler ───────────────────────────────────────────────────────
@@ -195,9 +183,14 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     try {
       const result = await window.nova.selectFolder()
       if (!result.canceled && result.path) {
-        // setProjectPath syncs the chosen root to the main-process sandbox.
+        // setProjectPath 会同步到主进程沙箱并做校验：过宽/非法目录会被拒绝，
+        // 此时不能提示成功，要把错误回显出来。
         // 切换文件夹后：清空当前会话回到空态，并重载新文件夹下的会话列表
-        setProjectPath(result.path)
+        const applied = await setProjectPath(result.path)
+        if (!applied.ok) {
+          showToast('error', applied.error ?? '切换项目文件夹失败')
+          return
+        }
         startNewConversation()
         void loadConversations()
         showToast('success', '已切换项目文件夹')
@@ -211,7 +204,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
 
   // 清除已选项目文件夹（仅新建任务/空态显示）。清空后主进程沙箱根同步清空。
   const handleClearFolder = useCallback(() => {
-    setProjectPath('', { syncToMain: true })
+    void setProjectPath('', { syncToMain: true })
   }, [setProjectPath])
 
   // ── Keyboard handler: Enter to send, Shift+Enter for newline ──────────
@@ -239,8 +232,6 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       ) : undefined,
   }))
 
-  const systemLabel = currentSystem?.name ?? currentSystemCode
-
   return (
     <div className="shrink-0 border-t border-border bg-background px-4 pb-3 pt-2.5">
       <div className="mx-auto max-w-3xl">
@@ -257,7 +248,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isInputDisabled}
-            placeholder={isInputDisabled ? '正在生成回复…' : PLACEHOLDER}
+            placeholder={isInputDisabled ? busyPlaceholder : PLACEHOLDER}
             rows={1}
             className={cn(
               'w-full resize-none bg-transparent px-1.5 py-2 text-sm leading-relaxed text-foreground',
@@ -302,23 +293,6 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                 items={accessItems}
                 side="top"
               />
-
-              <button
-                type="button"
-                aria-label="上传文件"
-                onClick={() => showToast('info', '文件上传开发中')}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="上传图片"
-                onClick={() => showToast('info', '图片上传开发中')}
-                className="hidden h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:flex"
-              >
-                <ImageIcon className="h-4 w-4" />
-              </button>
             </div>
 
             {/* Right group */}
@@ -376,11 +350,6 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
 
         {/* ── Options row: workspace + project folder ─────────────────── */}
         <div className="mt-2 flex flex-wrap items-center gap-2 px-1">
-          <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
-            <span className="rounded-sm bg-muted px-1.5 py-px font-medium text-muted-foreground">
-              {systemLabel}
-            </span>
-          </span>
           <button
             type="button"
             onClick={handleSelectFolder}

@@ -16,7 +16,7 @@ import type {
   FileChangeSummary,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
-import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { saveRunDuration } from '@/utils/runDuration'
 
 export interface ConversationState {
   // ── Conversation list ─────────────────────────────────────────────────
@@ -138,12 +138,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const detail = await getConversationDetail(id, {
         pageSize: DEFAULTS.PAGE_SIZE,
       })
-      // 切换会话后：让文件夹显示跟随该会话自己的项目目录（而非全局上一次的选择）。
-      const detailProjectPath = detail.projectPath ?? null
-      const ws = useWorkspaceStore.getState()
-      if (ws.projectPath !== detailProjectPath) {
-        ws.setProjectPath(detailProjectPath ?? '', { syncToMain: true })
-      }
+      // 注意：不再把会话自己的 projectPath 回写进 workspaceStore。
+      // 该字段现在只表示「用户手选的沙箱根」；把会话的有效根（可能是自动分配的
+      // 会话目录）写回去会被主进程当作手选根，导致所有会话又串回同一目录。
       set({
         currentConversation: detail,
         isLoadingDetail: false,
@@ -319,7 +316,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 if (typeof window !== 'undefined') {
   window.addEventListener('chat:message-complete', () => {
     const store = useConversationStore.getState()
-    void store.refreshCurrentMessages()
+    void store.refreshCurrentMessages().then(persistRunDuration)
     const current = store.currentConversation
     if (current) {
       void store.loadCheckpoints(current.id)
@@ -327,4 +324,24 @@ if (typeof window !== 'undefined') {
       void store.loadFileChanges(current.id)
     }
   })
+}
+
+/**
+ * 把本轮任务耗时写入本地存储（key = 该轮最后一条 assistant 消息 id），供历史渲染
+ * 回显「用时 X 秒」。须在 refreshCurrentMessages 之后调用：只有刷新后才能拿到
+ * 已落库消息的真实 id。动态 import chatStore 以规避 store 之间的循环依赖。
+ */
+async function persistRunDuration(): Promise<void> {
+  const { useChatStore } = await import('@/stores/chatStore')
+  const durationMs = useChatStore.getState().pendingRunDurationMs
+  if (!durationMs) return
+  const messages = useConversationStore.getState().currentConversation?.messages ?? []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role === 'assistant' && message.content) {
+      saveRunDuration(message.id, durationMs)
+      break
+    }
+  }
+  useChatStore.setState({ pendingRunDurationMs: null })
 }

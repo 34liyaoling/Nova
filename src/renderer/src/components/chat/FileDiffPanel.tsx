@@ -1,5 +1,6 @@
 import { useMemo, useState, useEffect, type FC } from 'react'
-import { X, FileDiff, FileCode, Plus, Minus } from 'lucide-react'
+import { X, FileCode, Plus, Minus } from 'lucide-react'
+import { IconArtifact } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import { computeLineDiff, type DiffRow } from '@/utils/diff'
 import type { FileChangeSummary, FileChangeInfo } from '@shared/types'
@@ -214,7 +215,7 @@ export const FileDiffPanel: FC<FileDiffPanelProps> = ({
     <div className="absolute right-0 top-0 bottom-0 z-30 flex w-[min(680px,86%)] flex-col border-l border-border bg-background shadow-2xl">
       {/* Header */}
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
-        <FileDiff className="h-4 w-4 text-primary" />
+        <IconArtifact className="h-4 w-4 text-primary" />
         <span className="text-sm font-medium text-foreground">
           {summary.totalFiles} 个文件已更改
         </span>

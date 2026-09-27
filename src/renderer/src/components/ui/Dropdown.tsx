@@ -1,4 +1,12 @@
-import { useState, useRef, useEffect, type ReactNode } from 'react'
+import {
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+  type ReactNode,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react'
+import { Check, ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
 
 export interface DropdownItem {
@@ -34,35 +42,150 @@ export function Dropdown({
   const [open, setOpen] = useState(false)
   const [openSub, setOpenSub] = useState<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  // 顶层可选行（跳过 separator）的 DOM 引用，用于方向键移动焦点。
+  // 子菜单项不纳入：见文件末尾关于子菜单键盘取舍的说明。
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+  // ArrowDown 打开后要聚焦的项，等面板挂载完成再执行
+  const pendingFocusRef = useRef<number | null>(null)
+
+  const getItems = useCallback(
+    () => itemRefs.current.filter((el): el is HTMLButtonElement => el !== null),
+    []
+  )
+
+  const focusItemAt = useCallback(
+    (index: number) => {
+      const list = getItems()
+      list[index]?.focus()
+    },
+    [getItems]
+  )
+
+  const moveFocus = useCallback(
+    (dir: 1 | -1) => {
+      const list = getItems()
+      if (list.length === 0) return
+      const current = list.findIndex((el) => el === document.activeElement)
+      let next = current === -1 ? (dir === 1 ? 0 : list.length - 1) : current + dir
+      if (next < 0) next = list.length - 1
+      if (next >= list.length) next = 0
+      list[next]?.focus()
+    },
+    [getItems]
+  )
+
+  // 打开后处理「ArrowDown 进面板」的焦点落位
+  useEffect(() => {
+    if (!open) return
+    const target = pendingFocusRef.current
+    if (target === null) return
+    pendingFocusRef.current = null
+    focusItemAt(target)
+  }, [open, focusItemAt])
 
   useEffect(() => {
     if (!open) return
+
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        // 点外部关闭：不主动归还焦点，避免跟用户正要点击的目标抢焦点
         setOpen(false)
+        setOpenSub(null)
       }
     }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setOpen(false)
+        setOpenSub(null)
+        // Esc 是显式关闭手势：把焦点归还触发元素
+        triggerRef.current?.focus()
+        return
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        moveFocus(e.key === 'ArrowDown' ? 1 : -1)
+        return
+      }
+
+      if (e.key === 'Enter' || e.key === ' ') {
+        const active = document.activeElement
+        const inPanel =
+          active instanceof HTMLElement &&
+          active.getAttribute('role') === 'menuitem' &&
+          panelRef.current?.contains(active)
+        if (!inPanel) return
+        // 面板项本就是 <button>，但 keydown 层统一接管可避免 Space 在部分浏览器上
+        // 触发页面滚动、以及双击（原生 click + 本处理）导致 onClick 跑两次
+        e.preventDefault()
+        ;(active as HTMLElement).click()
+      }
+    }
+
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [open])
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open, moveFocus])
 
   const handleItemClick = (item: DropdownItem) => {
     item.onClick()
     setOpen(false)
+    setOpenSub(null)
+  }
+
+  const handleTriggerKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      setOpen((prev) => !prev)
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      pendingFocusRef.current = 0
+      setOpen(true)
+      return
+    }
+    if (e.key === 'Escape') {
+      setOpen(false)
+      setOpenSub(null)
+    }
   }
 
   const panelBase =
-    'fade-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-lg'
+    'motion-pop-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-lg'
 
-  const renderRow = (item: DropdownItem, onClose: () => void) =>
+  const panelOrigin =
+    side === 'top'
+      ? align === 'right'
+        ? 'origin-bottom-right'
+        : 'origin-bottom-left'
+      : align === 'right'
+        ? 'origin-top-right'
+        : 'origin-top-left'
+
+  const renderRow = (
+    item: DropdownItem,
+    onClose: () => void,
+    btnRef?: (el: HTMLButtonElement | null) => void
+  ) =>
     item.separator ? (
-      <div className="my-1 h-px bg-border" />
+      <div role="separator" className="my-1 h-px bg-border" />
     ) : (
       <button
+        ref={btnRef}
+        role="menuitem"
         onClick={onClose}
         className={cn(
-          'flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors',
+          'flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors duration-fast ease-standard',
           'hover:bg-accent hover:text-accent-foreground',
+          'focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none',
           item.active && 'bg-accent/60',
           item.danger
             ? 'text-destructive hover:bg-destructive/10'
@@ -72,10 +195,10 @@ export function Dropdown({
         {item.icon && <span className="shrink-0">{item.icon}</span>}
         <span className="min-w-0 flex-1 text-left">{item.label}</span>
         {item.submenu && (
-          <span className="shrink-0 text-muted-foreground">›</span>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         )}
         {!item.submenu && item.active && (
-          <span className="shrink-0 text-accent-foreground">✓</span>
+          <Check className="h-3.5 w-3.5 shrink-0 text-accent-foreground" />
         )}
       </button>
     )
@@ -83,15 +206,24 @@ export function Dropdown({
   return (
     <div ref={containerRef} className="relative inline-block">
       <div
+        ref={triggerRef}
+        role="button"
+        tabIndex={0}
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
+        onKeyDown={handleTriggerKeyDown}
         className="inline-flex cursor-pointer"
       >
         {trigger}
       </div>
       {open && (
         <div
+          ref={panelRef}
+          role="menu"
           className={cn(
             panelBase,
+            panelOrigin,
             align === 'right' ? 'right-0' : 'left-0',
             side === 'top' ? 'bottom-full mb-1' : 'mt-1',
             panelClassName
@@ -99,7 +231,7 @@ export function Dropdown({
         >
           {items.map((item, index) =>
             item.separator ? (
-              <div key={index} className="my-1 h-px bg-border" />
+              <div key={index} role="separator" className="my-1 h-px bg-border" />
             ) : (
               <div
                 key={index}
@@ -111,20 +243,22 @@ export function Dropdown({
                     item.submenu && setOpenSub((prev) => (prev === index ? null : index))
                   }
                 >
-                  {renderRow(item, () => handleItemClick(item))}
+                  {renderRow(item, () => handleItemClick(item), (el) => {
+                    itemRefs.current[index] = el
+                  })}
                 </div>
                 {item.submenu && openSub === index && (
                   <div
-                    className={cn(
-                      panelBase,
-                      'left-full top-0 ml-1'
-                    )}
+                    role="menu"
+                    className={cn(panelBase, 'origin-left left-full top-0 ml-1')}
                   >
                     {item.submenu.map((sub, subIdx) =>
                       sub.separator ? (
-                        <div key={subIdx} className="my-1 h-px bg-border" />
+                        <div key={subIdx} role="separator" className="my-1 h-px bg-border" />
                       ) : (
-                        <div key={subIdx}>{renderRow(sub, () => handleItemClick(sub))}</div>
+                        <div key={subIdx}>
+                          {renderRow(sub, () => handleItemClick(sub))}
+                        </div>
                       )
                     )}
                   </div>
@@ -137,3 +271,10 @@ export function Dropdown({
     </div>
   )
 }
+
+/*
+ * 子菜单的键盘取舍：子菜单仍由 hover（onMouseEnter/onMouseLeave）展开，方向键只在
+ * 顶层项之间移动。原因是「聚焦即展开子菜单」需要进入/退出子菜单的双向焦点管理与
+ * 方向键左右切层，复杂度远超本次范围；而顶层项的键盘操作（Enter/Space 激活、Esc
+ * 关闭并归还焦点）已能覆盖 ChatInput / Sidebar / 模型选择等全部现有调用场景。
+ */

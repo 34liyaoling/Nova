@@ -14,15 +14,13 @@ export interface SSECallbacks {
   onApproval?: (event: SSEEvent) => void
   /** 审批超时后端通知自动拒绝（agent_approval_expired），前端据此关闭滞留的审批弹窗。 */
   onApprovalExpired?: (event: SSEEvent) => void
-  onMultiAgentPlan?: (plan: string[]) => void
-  onAgentRoleStart?: (event: SSEEvent) => void
-  onAgentMessage?: (content: string) => void
-  onMultiAgentDone?: (summary: string) => void
   onDone?: (summary: string) => void
   onError?: (message: string) => void
 
   // ── 子代理 scoped 事件 ────────────────────────────────────────────
-  /** 子代理开始（agent_start，携带 agentPath/agentId/agentName/agentAvatar）。 */
+  /** 子代理已派发但仍在等并发槽位（agent_queued，后端在 acquire 之前发出）。 */
+  onAgentQueued?: (event: SSEEvent) => void
+  /** 子代理开始（agent_start，携带 agentPath/agentInstanceId/agentParentId/agentId/agentName/agentAvatar）。 */
   onAgentStart?: (event: SSEEvent) => void
   /** 子代理内流式正文（scoped content）。 */
   onAgentContent?: (event: SSEEvent) => void
@@ -79,6 +77,9 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
         callbacks.onToolCalls?.(event)
       }
       break
+    case 'agent_queued':
+      callbacks.onAgentQueued?.(event)
+      break
     case 'agent_start':
       callbacks.onAgentStart?.(event)
       break
@@ -97,18 +98,6 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
       break
     case 'agent_approval_expired':
       callbacks.onApprovalExpired?.(event)
-      break
-    case 'multi_agent_plan':
-      callbacks.onMultiAgentPlan?.(event.plan ?? [])
-      break
-    case 'agent_role_start':
-      callbacks.onAgentRoleStart?.(event)
-      break
-    case 'agent_message':
-      callbacks.onAgentMessage?.(event.content ?? '')
-      break
-    case 'multi_agent_done':
-      callbacks.onMultiAgentDone?.(event.summary ?? '')
       break
     case 'done':
       callbacks.onDone?.(event.summary ?? '')
@@ -141,8 +130,7 @@ function processSSELine(line: string, callbacks: SSECallbacks): void {
 }
 
 // ---------------------------------------------------------------------------
-// Core streaming function (reused by streamMessage, streamMultiAgentTask,
-// and backtrack)
+// Core streaming function (reused by streamMessage and backtrack)
 // ---------------------------------------------------------------------------
 
 /**
@@ -215,6 +203,23 @@ export async function streamSSE(
   const decoder = new TextDecoder()
   let buffer = ''
 
+  // 终态标记：流**可能在没有 done / error 的情况下结束**——服务端的 async 请求超时
+  // 会直接关掉响应（后端日志：SSE 超时 → AsyncRequestTimeoutException），此时前端若
+  // 什么都不做，调用方会永远停在 waiting 态（气泡一直转圈、审批卡一直「等待中」、
+  // 计时停不下来）。所以这里包一层，记录是否真的收到过终态事件。
+  let sawTerminal = false
+  const dispatch: SSECallbacks = {
+    ...callbacks,
+    onDone: (summary) => {
+      sawTerminal = true
+      callbacks.onDone?.(summary)
+    },
+    onError: (message) => {
+      sawTerminal = true
+      callbacks.onError?.(message)
+    },
+  }
+
   // Cancel the reader when the abort signal fires
   const onAbort = (): void => {
     reader.cancel().catch((): void => {})
@@ -244,7 +249,7 @@ export async function streamSSE(
       while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
-        processSSELine(line, callbacks)
+        processSSELine(line, dispatch)
       }
     }
 
@@ -253,14 +258,21 @@ export async function streamSSE(
 
     // Process any remaining data in the buffer (last line without \n)
     if (buffer.trim()) {
-      processSSELine(buffer, callbacks)
+      processSSELine(buffer, dispatch)
     }
   } catch (err) {
     if (isAbortError(err)) return
+    sawTerminal = true
     callbacks.onError?.(err instanceof Error ? err.message : 'Stream interrupted')
   } finally {
     signal?.removeEventListener('abort', onAbort)
     reader.releaseLock()
+  }
+
+  // 正常读到流结束却没有终态事件 = 连接被中途关闭（最常见的成因就是服务端 async 超时）。
+  // 用户主动中断（signal.aborted）不算异常，交由 cancelStream 自己收尾。
+  if (!sawTerminal && !signal?.aborted) {
+    callbacks.onError?.('连接被中断，未收到结束信号')
   }
 }
 

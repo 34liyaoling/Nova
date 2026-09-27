@@ -1,45 +1,12 @@
-import { type FC, useCallback, useEffect, useState } from 'react'
-import {
-  ShieldQuestion,
-  Wrench,
-  RefreshCw,
-  Code2,
-  AppWindow,
-  FolderSearch,
-  Gamepad2,
-  Terminal,
-  History,
-} from 'lucide-react'
+import { type FC, useMemo, useState } from 'react'
+import { RefreshCw, History } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
-import { useChatStore } from '@/stores/chatStore'
-import { Button, Modal, Spinner } from '@/components/ui'
+import { Spinner } from '@/components/ui'
+import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
+import { EmptyState } from './EmptyState'
 import { CheckpointList } from '@/components/workspace/CheckpointList'
-
-/** Quick-start prompts shown in the empty state. Clicking fills the input. */
-const QUICK_STARTS = [
-  {
-    label: '应用开发',
-    icon: <AppWindow className="h-3.5 w-3.5" />,
-    prompt: '帮我开发一个 Web 应用，包含完整的前后端实现。',
-  },
-  {
-    label: '项目理解',
-    icon: <FolderSearch className="h-3.5 w-3.5" />,
-    prompt: '帮我理解当前项目的代码结构和业务逻辑。',
-  },
-  {
-    label: '游戏创意',
-    icon: <Gamepad2 className="h-3.5 w-3.5" />,
-    prompt: '帮我设计并实现一个有趣的小游戏。',
-  },
-  {
-    label: '工具脚本',
-    icon: <Terminal className="h-3.5 w-3.5" />,
-    prompt: '帮我编写一个实用的工具脚本。',
-  },
-]
 
 export const ChatView: FC = () => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
@@ -48,39 +15,31 @@ export const ChatView: FC = () => {
     (s) => s.refreshCurrentMessages
   )
 
-  const pendingApproval = useChatStore((s) => s.pendingApproval)
-  const submitApproval = useChatStore((s) => s.submitApproval)
-
   const conversationId = currentConversation?.id ?? 0
   const hasConversation = currentConversation !== null
-
-  // Local state controlling the approval modal visibility.  We derive it
-  // from the store's pendingApproval but also allow the user to dismiss it
-  // without deciding (re-showing is handled by the store).
-  const [approvalOpen, setApprovalOpen] = useState(false)
 
   // Local state controlling the checkpoint (回溯) panel visibility.
   const [checkpointOpen, setCheckpointOpen] = useState(false)
 
-  useEffect(() => {
-    setApprovalOpen(pendingApproval !== null)
-  }, [pendingApproval])
-
-  const handleApprove = useCallback(() => {
-    if (!pendingApproval?.toolCallId) return
-    void submitApproval(conversationId, pendingApproval.toolCallId, true)
-    setApprovalOpen(false)
-  }, [pendingApproval, submitApproval, conversationId])
-
-  const handleReject = useCallback(() => {
-    if (!pendingApproval?.toolCallId) return
-    void submitApproval(conversationId, pendingApproval.toolCallId, false)
-    setApprovalOpen(false)
-  }, [pendingApproval, submitApproval, conversationId])
-
-  const handleQuickStart = (prompt: string) => {
-    window.dispatchEvent(new CustomEvent('nova:set-input', { detail: { value: prompt } }))
-  }
+  // 会话级统计：原先独占右栏一个 Tab，现在压成标题旁的一行。
+  // 右栏改成步骤检视器后，这些数字没有别的地方可放，而它们恰恰是「这轮到底是
+  // 聊天还是干活」的最短回答。
+  const messages = currentConversation?.messages
+  const stats = useMemo(() => {
+    const list = messages ?? []
+    let tools = 0
+    let files = 0
+    let interrupted = 0
+    for (const m of list) {
+      if (m.status === 'interrupted') interrupted++
+      if (m.role === 'assistant' && m.toolCalls) {
+        const calls = parseToolCalls(m.toolCalls)
+        tools += calls.length
+        files += calls.filter((c) => FILE_PATH_TOOLS.has(c.name)).length
+      }
+    }
+    return { count: list.length, tools, files, interrupted }
+  }, [messages])
 
   // ── Loading state ────────────────────────────────────────────────────
   if (isLoadingDetail) {
@@ -96,33 +55,7 @@ export const ChatView: FC = () => {
   if (!hasConversation) {
     return (
       <div className="flex h-full flex-col">
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-6 text-center">
-          <div className="flex items-center gap-3 text-foreground">
-            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <Code2 className="h-6 w-6" />
-            </span>
-            <span className="text-2xl font-semibold">Code with Nova</span>
-          </div>
-          <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
-            一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，
-            交付生产级代码产物。
-          </p>
-
-          {/* Quick-start pills */}
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {QUICK_STARTS.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => handleQuickStart(item.prompt)}
-                className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-accent-foreground"
-              >
-                <span className="text-muted-foreground">{item.icon}</span>
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <EmptyState />
 
         {/* Input is still shown so the user can start typing immediately */}
         <ChatInput conversationId={conversationId} />
@@ -136,9 +69,29 @@ export const ChatView: FC = () => {
       {/* Conversation header */}
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-4">
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+        {/* display 位：会话标题是这份「文档」的标题，提到 16px + 衬线。
+            未提到 18px —— 它在 44px 工具条里、右侧还有两个图标按钮，再大就臃肿。 */}
+        <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
           {currentConversation?.title ?? '对话'}
         </span>
+        {/* 统计：窄窗口下让位给标题（等宽数字，免得数字变化时抖动） */}
+        {stats.count > 0 ? (
+          <span className="hidden shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground lg:flex">
+            <span>{stats.count} 条消息</span>
+            <span className="text-muted-foreground/40">·</span>
+            <span>{stats.tools} 个工具</span>
+            <span className="text-muted-foreground/40">·</span>
+            <span>{stats.files} 个文件</span>
+            {stats.interrupted > 0 ? (
+              <>
+                <span className="text-muted-foreground/40">·</span>
+                <span className="text-yellow-600 dark:text-yellow-500">
+                  {stats.interrupted} 次中断
+                </span>
+              </>
+            ) : null}
+          </span>
+        ) : null}
         <button
           type="button"
           aria-label="历史检查点"
@@ -174,49 +127,6 @@ export const ChatView: FC = () => {
         <MessageList conversationId={conversationId} />
       </div>
       <ChatInput conversationId={conversationId} />
-
-      {/* Approval dialog */}
-      <Modal
-        isOpen={approvalOpen && pendingApproval !== null}
-        onClose={() => setApprovalOpen(false)}
-        title="工具调用确认"
-        size="md"
-        closeOnOverlayClick={false}
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            Nova 希望执行以下工具调用，请确认是否允许。
-          </p>
-          <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/50 p-3">
-            <Wrench className="mt-0.5 h-4 w-4 shrink-0 text-accent-foreground" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="font-mono text-sm font-medium text-foreground">
-                {pendingApproval?.toolName ?? 'tool'}
-              </div>
-              {pendingApproval?.arguments ? (
-                <pre className="overflow-x-auto font-mono text-xs text-muted-foreground">
-                  {typeof pendingApproval.arguments === 'object'
-                    ? JSON.stringify(pendingApproval.arguments, null, 2)
-                    : pendingApproval.arguments}
-                </pre>
-              ) : null}
-              {pendingApproval?.message ? (
-                <p className="text-xs text-muted-foreground">
-                  {pendingApproval.message}
-                </p>
-              ) : null}
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={handleReject}>
-              拒绝
-            </Button>
-            <Button variant="primary" onClick={handleApprove}>
-              允许
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   )
 }

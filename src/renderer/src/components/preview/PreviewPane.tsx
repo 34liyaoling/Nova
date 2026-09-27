@@ -1,55 +1,63 @@
-import { useState, useMemo, type FC } from 'react'
+import { useMemo, type FC, type ReactNode } from 'react'
 import {
+  Bot,
+  Brain,
+  ChevronLeft,
+  MessageSquare,
   PanelRightClose,
   PanelRightOpen,
-  ListTree,
-  FileOutput,
-  BarChart3,
-  Brain,
-  MessageSquare,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { useConversationStore } from '@/stores/conversationStore'
-import { parseToolCalls } from '@/utils/toolCalls'
+import {
+  useChatStore,
+  type InspectedStep,
+  type InspectedStepData,
+  type InspectedToolInfo,
+} from '@/stores/chatStore'
+import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
+import {
+  toolActionIcon,
+  IconArtifact,
+  IconStatusError,
+  IconStatusSuccess,
+} from '@/components/icons/NovaIcons'
+import {
+  formatArguments,
+  getToolLabel,
+  STATUS_DOT,
+  STATUS_VERB,
+} from '@/components/tools/ToolCallCard'
+import { Spinner } from '@/components/ui'
+import { AgentCard } from '@/components/chat/AgentCard'
+import MarkdownRenderer from '@/components/chat/MarkdownRenderer'
+import {
+  buildRunSteps,
+  buildStreamingSteps,
+  splitRuns,
+  toInspectedStep,
+  LIVE_RUN_KEY,
+} from '@/components/chat/StepTimeline'
 import type { Message } from '@shared/types'
 
-export interface PreviewPaneProps {
-  /** Whether the pane is expanded (wide) or collapsed to a narrow rail. */
-  open: boolean
-  onToggle: () => void
-}
-
-type PreviewTab = 'timeline' | 'artifacts' | 'stats'
-
 // ──────────────────────────────────────────────────────────────────────────
-// Derived data (all from the active conversation's messages — no backend).
+// 右栏 = 所点步骤的放大镜
+//
+// 这里不再是「时间线 / 产物 / 统计」三个各管一摊的 Tab，而是跟随主叙事区里
+// 被点中的那一步：显示它的参数与结果。没有选中时回落为整段对话的产物汇总。
+//
+// 选中项存的是「回合键 + 步骤序号」，每帧按与主时间线**同一套**规则重解析，
+// 所以正在思考的那一步会继续长，正在跑的工具会把结果补进右栏。回合已经不在
+// 消息流里时（回溯掉了、被新回合取代了），退回点击时存下的快照。
 // ──────────────────────────────────────────────────────────────────────────
 
-interface DerivedArtifact {
-  label: string
-  path?: string
-  command?: string
-  result?: string
-}
-
-/** Names whose arguments usually reference a file path. */
-const PATH_TOOLS = new Set(['write_file', 'create_file', 'edit_file', 'read_file'])
 /** Names whose arguments usually reference a command. */
 const CMD_TOOLS = new Set(['run_command', 'list_directory'])
 
-const TOOL_LABELS: Record<string, string> = {
-  write_file: '写入文件',
-  create_file: '创建文件',
-  edit_file: '编辑文件',
-  read_file: '读取文件',
-  run_command: '执行命令',
-  list_directory: '列出目录',
-}
+/** 稳定的空数组：选择器里不能用 `?? []` —— 新引用会让订阅每帧都「变了」。 */
+const EMPTY_MESSAGES: Message[] = []
 
-function extractArg(
-  raw: string | undefined,
-  keys: string[]
-): string | undefined {
+function extractArg(raw: string | undefined, keys: string[]): string | undefined {
   if (!raw) return undefined
   try {
     const obj = JSON.parse(raw)
@@ -63,108 +71,49 @@ function extractArg(
   }
 }
 
+// ──────────────────────────────────────────────────────────────────────────
+// Fallback body — 产物汇总（无选中时）
+// ──────────────────────────────────────────────────────────────────────────
+
+interface DerivedArtifact {
+  label: string
+  path?: string
+  command?: string
+  result?: string
+}
+
 function deriveArtifacts(messages: Message[]): DerivedArtifact[] {
   // Map toolCallId → its result message (sibling `role:'tool'` rows).
-  const resultsByCall = new Map<string, Message>()
+  const resultsByCall = new Map<string, string>()
   for (const m of messages) {
-    if (m.role === 'tool' && m.toolCallId) resultsByCall.set(m.toolCallId, m)
+    if (m.role === 'tool' && m.toolCallId && m.content) {
+      resultsByCall.set(m.toolCallId, m.content)
+    }
   }
 
   const out: DerivedArtifact[] = []
   for (const m of messages) {
     if (m.role !== 'assistant' || !m.toolCalls) continue
     for (const call of parseToolCalls(m.toolCalls)) {
-      const label = TOOL_LABELS[call.name] ?? call.name ?? '工具'
-      const artifact: DerivedArtifact = { label }
-      if (PATH_TOOLS.has(call.name)) {
+      const artifact: DerivedArtifact = { label: getToolLabel(call.name) }
+      if (FILE_PATH_TOOLS.has(call.name)) {
         artifact.path = extractArg(call.argumentsText, ['path'])
       }
       if (CMD_TOOLS.has(call.name)) {
         artifact.command = extractArg(call.argumentsText, ['command', 'cwd'])
       }
-      const resultMsg = call.id ? resultsByCall.get(call.id) : undefined
-      artifact.result = resultMsg?.content
+      artifact.result = call.id ? resultsByCall.get(call.id) : undefined
       out.push(artifact)
     }
   }
   return out
 }
 
-// ──────────────────────────────────────────────────────────────────────────
-// Tab bodies
-// ──────────────────────────────────────────────────────────────────────────
-
-const TimelineTab: FC<{ messages: Message[] }> = ({ messages }) => {
-  const turns = useMemo(() => {
-    const items: { role: 'user' | 'assistant'; text: string; kind: string }[] =
-      []
-    for (const m of messages) {
-      if (m.role === 'user') {
-        items.push({ role: 'user', text: m.content, kind: 'user' })
-      } else if (m.role === 'assistant') {
-        const hasReasoning = Boolean(m.reasoning?.trim())
-        const hasTools = Boolean(m.toolCalls)
-        const hasContent = Boolean(m.content?.trim())
-        if (hasReasoning || hasTools || hasContent) {
-          items.push({
-            role: 'assistant',
-            text:
-              m.content?.trim() ||
-              (hasTools ? '调用了工具' : hasReasoning ? '进行了思考' : ''),
-            kind: hasTools ? 'tool' : hasReasoning ? 'thinking' : 'text',
-          })
-        }
-      }
-    }
-    return items
-  }, [messages])
-
-  if (turns.length === 0) {
-    return <EmptyTip text="暂无对话内容" />
-  }
-
-  return (
-    <div className="space-y-1">
-      {turns.map((t, i) => (
-        <div
-          key={i}
-          className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-muted/60"
-        >
-          {t.role === 'user' ? (
-            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-              <MessageSquare className="h-3 w-3" />
-            </span>
-          ) : (
-            <span
-              className={cn(
-                'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
-                t.kind === 'thinking'
-                  ? 'bg-primary/10 text-primary'
-                  : t.kind === 'tool'
-                    ? 'bg-emerald-500/10 text-emerald-600'
-                    : 'bg-muted text-muted-foreground'
-              )}
-            >
-              <Brain className="h-3 w-3" />
-            </span>
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              {t.role === 'user' ? '我' : 'Nova'}
-            </div>
-            <div className="truncate text-xs text-foreground">{t.text}</div>
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-const ArtifactsTab: FC<{ messages: Message[] }> = ({ messages }) => {
+const ArtifactSummary: FC<{ messages: Message[] }> = ({ messages }) => {
   const artifacts = useMemo(() => deriveArtifacts(messages), [messages])
 
   if (artifacts.length === 0) {
-    return <EmptyTip text="暂无产物或工具调用" />
+    return <NoData text="这段对话还没有产物或工具调用" />
   }
 
   return (
@@ -175,7 +124,7 @@ const ArtifactsTab: FC<{ messages: Message[] }> = ({ messages }) => {
           className="rounded-md border border-border px-2.5 py-2 text-xs"
         >
           <div className="flex items-center gap-1.5">
-            <FileOutput className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <IconArtifact className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="font-medium text-foreground">{a.label}</span>
           </div>
           {a.path ? (
@@ -188,156 +137,298 @@ const ArtifactsTab: FC<{ messages: Message[] }> = ({ messages }) => {
               {a.command}
             </p>
           ) : null}
-          {a.result ? (
-            <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
-              {a.result}
-            </p>
-          ) : null}
+          {/* 结果行恒定存在：无结果时显示「—」，不留空行（0 与「没有」是两件事）。
+              子代理条目没有 path/command，此前结果缺失就整张卡只剩一个标题。 */}
+          <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
+            {a.result?.trim() ? a.result : '—'}
+          </p>
         </div>
       ))}
     </div>
   )
 }
 
-const StatsTab: FC<{ messages: Message[] }> = ({ messages }) => {
-  const stats = useMemo(() => {
-    let toolCalls = 0
-    let interrupted = 0
-    let files = 0
-    for (const m of messages) {
-      if (m.status === 'interrupted') interrupted++
-      if (m.role === 'assistant' && m.toolCalls) {
-        toolCalls += parseToolCalls(m.toolCalls).length
-        files += parseToolCalls(m.toolCalls).filter((c) =>
-          PATH_TOOLS.has(c.name)
-        ).length
-      }
-    }
-    const userMsgs = messages.filter((m) => m.role === 'user').length
-    const assistantMsgs = messages.filter((m) => m.role === 'assistant').length
-    return { userMsgs, assistantMsgs, toolCalls, files, interrupted }
-  }, [messages])
+// ──────────────────────────────────────────────────────────────────────────
+// Inspector parts
+// ──────────────────────────────────────────────────────────────────────────
 
-  const rows = [
-    { label: '我的消息', value: stats.userMsgs },
-    { label: 'Nova 回复', value: stats.assistantMsgs },
-    { label: '工具调用', value: stats.toolCalls },
-    { label: '涉及文件', value: stats.files },
-    { label: '已中断', value: stats.interrupted },
-  ]
+/** 无数据一律显示破折号 —— 0 与「没有」是两件事。 */
+const NoData: FC<{ text?: string }> = ({ text }) => (
+  <p className="text-xs text-muted-foreground">{text ?? '—'}</p>
+)
+
+const Section: FC<{ title: string; children: ReactNode }> = ({
+  title,
+  children,
+}) => (
+  <section>
+    <p className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</p>
+    {children}
+  </section>
+)
+
+const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
+  const args = formatArguments(tool.argumentsText)
+  const Icon = toolActionIcon(tool.name)
+  const { status } = tool
+  const result = tool.result?.trim()
 
   return (
-    <div className="space-y-1">
-      {rows.map((r) => (
-        <div
-          key={r.label}
-          className="flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-muted/60"
+    <div className="space-y-4">
+      {/* 动作 + 状态：与主时间线的卡片同源，读到的永远是同一句话 */}
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+            status === 'error'
+              ? 'bg-red-500/10 text-red-500'
+              : 'bg-muted text-muted-foreground'
+          )}
         >
-          <span className="text-xs text-muted-foreground">{r.label}</span>
-          <span className="text-sm font-semibold text-foreground">
-            {r.value}
-          </span>
-        </div>
-      ))}
+          <Icon className="h-3.5 w-3.5" />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+          {getToolLabel(tool.name)}
+        </span>
+        <span
+          className={cn('flex shrink-0 items-center gap-1 text-xs', STATUS_DOT[status])}
+        >
+          {status === 'executing' ? <Spinner size="sm" /> : null}
+          {status === 'success' ? <IconStatusSuccess className="h-3.5 w-3.5" /> : null}
+          {status === 'error' ? <IconStatusError className="h-3.5 w-3.5" /> : null}
+          {STATUS_VERB[status]}
+        </span>
+      </div>
+
+      <Section title="参数">
+        {args.length > 0 ? (
+          <dl className="space-y-1.5">
+            {args.map((arg) => {
+              const multiline = arg.value.includes('\n') || arg.value.length > 80
+              return (
+                <div key={arg.key} className="flex gap-2 text-xs">
+                  <dt className="w-14 shrink-0 text-muted-foreground">
+                    {arg.key}
+                  </dt>
+                  <dd
+                    className={cn(
+                      'min-w-0 flex-1 break-all font-mono text-foreground',
+                      multiline &&
+                        'max-h-56 overflow-auto whitespace-pre-wrap leading-relaxed'
+                    )}
+                  >
+                    {arg.value}
+                  </dd>
+                </div>
+              )
+            })}
+          </dl>
+        ) : (
+          <NoData />
+        )}
+      </Section>
+
+      <Section title="结果">
+        {result ? (
+          <pre
+            className={cn(
+              'max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 px-3 py-2 font-mono text-xs leading-relaxed',
+              status === 'error'
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-foreground'
+            )}
+          >
+            {result}
+          </pre>
+        ) : (
+          <NoData />
+        )}
+      </Section>
     </div>
   )
 }
 
-const EmptyTip: FC<{ text: string }> = ({ text }) => (
-  <p className="px-2 py-3 text-xs text-muted-foreground">{text}</p>
-)
+const InspectorBody: FC<{ view: InspectedStepData }> = ({ view }) => {
+  const agentMap = useChatStore((s) => s.agentMap)
+
+  if (view.kind === 'tool') {
+    return view.tool ? <ToolInspector tool={view.tool} /> : <NoData />
+  }
+
+  if (view.kind === 'thinking') {
+    const content = view.content ?? ''
+    if (!content.trim()) return <NoData />
+    return (
+      <pre className="whitespace-pre-wrap break-words rounded-md bg-muted/40 px-3 py-2 text-[13px] italic leading-relaxed text-muted-foreground">
+        {content}
+      </pre>
+    )
+  }
+
+  if (view.kind === 'agent') {
+    const node = view.agentInstanceId ? agentMap[view.agentInstanceId] : undefined
+    if (!node) return <NoData />
+    return <AgentCard node={node} agentMap={agentMap} />
+  }
+
+  // kind === 'text'
+  const content = view.content ?? ''
+  if (!content.trim()) return <NoData />
+  return <MarkdownRenderer content={content} />
+}
 
 // ──────────────────────────────────────────────────────────────────────────
 // Pane shell
 // ──────────────────────────────────────────────────────────────────────────
 
-export const PreviewPane: FC<PreviewPaneProps> = ({ open, onToggle }) => {
-  const [tab, setTab] = useState<PreviewTab>('timeline')
+const STEP_TITLE: Record<InspectedStepData['kind'], string> = {
+  tool: '工具调用',
+  thinking: '思考',
+  text: '回复',
+  agent: '子代理',
+}
+
+function StepIcon({ view }: { view: InspectedStepData }) {
+  if (view.kind === 'tool') {
+    const Icon = toolActionIcon(view.tool?.name)
+    return <Icon className="h-4 w-4" />
+  }
+  if (view.kind === 'thinking') return <Brain className="h-4 w-4" />
+  if (view.kind === 'agent') return <Bot className="h-4 w-4" />
+  return <MessageSquare className="h-4 w-4" />
+}
+
+export const PreviewPane: FC = () => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
+  const inspectedStep = useChatStore((s) => s.inspectedStep)
+  const inspectStep = useChatStore((s) => s.inspectStep)
+  const previewOpen = useChatStore((s) => s.previewOpen)
+  const togglePreview = useChatStore((s) => s.togglePreview)
+  const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
+  const streamingSteps = useChatStore((s) => s.streamingSteps)
+  const streamingToolResults = useChatStore((s) => s.streamingToolResults)
 
-  const messages = currentConversation?.messages ?? []
-  const hasMessages = messages.length > 0
+  // 注意：空数组兜底不能写进 selector —— 每次返回新引用会让 store 订阅永远「变了」。
+  const messages = currentConversation?.messages ?? EMPTY_MESSAGES
 
-  const TabButton: FC<{ id: PreviewTab; label: string; icon: React.ReactNode }> =
-    ({ id, label, icon }) => (
-      <button
-        type="button"
-        onClick={() => setTab(id)}
-        title={label}
-        className={cn(
-          'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
-          tab === id
-            ? 'bg-muted text-foreground'
-            : 'text-muted-foreground hover:text-foreground'
-        )}
-      >
-        <span className="text-muted-foreground">{icon}</span>
-        {label}
-      </button>
-    )
+  // 按选中项重新解析当前内容；回合已不在消息流里则退回点击时的快照。
+  const resolved = useMemo(() => {
+    if (!inspectedStep) return null
+    const { runKey, index } = inspectedStep
+
+    if (runKey === LIVE_RUN_KEY) {
+      const step = buildStreamingSteps(streamingSteps, streamingToolResults)[index]
+      return step ? toInspectedStep(runKey, index, step) : null
+    }
+
+    for (const group of splitRuns(messages)) {
+      if (group.kind !== 'run' || group.runKey !== runKey) continue
+      const step = buildRunSteps(group.messages)[index]
+      return step ? toInspectedStep(runKey, index, step) : null
+    }
+    return null
+  }, [inspectedStep, messages, streamingSteps, streamingToolResults])
+
+  const view: InspectedStep | InspectedStepData | null = inspectedStep
+    ? (resolved ?? inspectedStep)
+    : null
 
   return (
     <aside
       className={cn(
-        'flex shrink-0 flex-col border-l border-border bg-background transition-[width] duration-200',
-        open ? 'w-[340px]' : 'w-10 cursor-pointer'
+        'flex shrink-0 flex-col border-l border-border bg-background',
+        'transition-[width] duration-base ease-standard',
+        previewOpen ? 'w-[340px]' : 'w-10'
       )}
     >
-      {open ? (
-        <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
-          <TabButton
-            id="timeline"
-            label="时间线"
-            icon={<ListTree className="h-3.5 w-3.5" />}
-          />
-          <TabButton
-            id="artifacts"
-            label="产物"
-            icon={<FileOutput className="h-3.5 w-3.5" />}
-          />
-          <TabButton
-            id="stats"
-            label="统计"
-            icon={<BarChart3 className="h-3.5 w-3.5" />}
-          />
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
+        {!previewOpen ? (
           <button
             type="button"
-            onClick={onToggle}
-            aria-label="收起面板"
-            className="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            onClick={() => setPreviewOpen(true)}
+            aria-label="展开面板"
+            title="展开面板"
+            className="mx-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
           >
-            <PanelRightClose className="h-4 w-4" />
+            <PanelRightOpen className="h-4 w-4" />
           </button>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-label="展开面板"
-          className="flex h-11 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          <PanelRightOpen className="h-4 w-4" />
-        </button>
-      )}
+        ) : view ? (
+          <>
+            <button
+              type="button"
+              onClick={() => inspectStep(null)}
+              aria-label="返回产物汇总"
+              title="返回产物汇总"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="shrink-0 text-muted-foreground">
+              <StepIcon view={view} />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
+              {view.kind === 'tool'
+                ? getToolLabel(view.tool?.name)
+                : STEP_TITLE[view.kind]}
+            </span>
+            <button
+              type="button"
+              onClick={togglePreview}
+              aria-label="收起面板"
+              title="收起面板"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="shrink-0 pl-1 text-muted-foreground">
+              <IconArtifact className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
+              产物汇总
+            </span>
+            <button
+              type="button"
+              onClick={togglePreview}
+              aria-label="收起面板"
+              title="收起面板"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          </>
+        )}
+      </div>
 
-      {open ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-2">
-          {!hasMessages ? (
-            <div className="flex flex-col items-center justify-center gap-2 px-4 pt-14 text-center">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <PanelRightOpen className="h-5 w-5" />
+      {previewOpen ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          {/* key 只用 runKey:index —— 同一一步在流式期间其内容每帧都在增长，
+              用内容/resolved 引用做 key 会让右栏每帧重播一次动效。 */}
+          <div
+            key={
+              inspectedStep
+                ? `${inspectedStep.runKey}:${inspectedStep.index}`
+                : 'summary'
+            }
+            className="motion-pop-in"
+          >
+            {messages.length === 0 && !inspectedStep ? (
+              <div className="flex flex-col items-center justify-center gap-2 px-4 pt-14 text-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                  <PanelRightOpen className="h-5 w-5" />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  点时间线上任意一步，这里会展开那一步的参数与结果。
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground">
-                选择一个对话，这里会展示任务时间线、产物与统计。
-              </p>
-            </div>
-          ) : tab === 'timeline' ? (
-            <TimelineTab messages={messages} />
-          ) : tab === 'artifacts' ? (
-            <ArtifactsTab messages={messages} />
-          ) : (
-            <StatsTab messages={messages} />
-          )}
+            ) : view ? (
+              <InspectorBody view={view} />
+            ) : (
+              <ArtifactSummary messages={messages} />
+            )}
+          </div>
         </div>
       ) : null}
     </aside>

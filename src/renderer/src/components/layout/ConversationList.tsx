@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Folder, MessageSquare } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, Folder, MessageSquare } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { Spinner } from '@/components/ui'
+import { Collapse } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ConversationItem } from './ConversationItem'
 
@@ -38,11 +38,34 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
   const currentProjectPath = useWorkspaceStore((s) => s.projectPath)
   // 折叠的分组 key 集合；默认全展开。
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  // 正在播放退出动效的会话 id：动效结束后才真正从 store 移除。
+  const [removingId, setRemovingId] = useState<number | null>(null)
+  const removeTimers = useRef<Set<number>>(new Set())
 
   // Fetch the conversation list once on mount.
   useEffect(() => {
     void loadConversations()
   }, [loadConversations])
+
+  // 卸载时清掉所有未触发的退出定时器，避免对已卸载组件调用 store 更新。
+  useEffect(() => {
+    const timers = removeTimers.current
+    return () => {
+      for (const t of timers) window.clearTimeout(t)
+      timers.clear()
+    }
+  }, [])
+
+  // 先播放退出动效，再真正删除（140ms 略长于 --motion-fast 的 120ms）。
+  const handleDelete = (id: number) => {
+    setRemovingId(id)
+    const timer = window.setTimeout(() => {
+      void deleteConversation(id)
+      setRemovingId(null)
+      removeTimers.current.delete(timer)
+    }, 140)
+    removeTimers.current.add(timer)
+  }
 
   // Apply client-side title filtering when a search query is supplied.
   const filtered = searchQuery
@@ -91,10 +114,31 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
   }
 
   // ── Loading state (only shown before any data has arrived) ──────────
+  // 骨架行：外框照抄真实结构 —— 容器与真实列表一致，分组头占位 + 会话项占位。
+  // 会话项外框照抄 ConversationItem（rounded-md py-1.5 pl-2 pr-1），内层用 h-5
+  // 撑到与真实行同高（真实行的行高由 20px 的更多按钮决定），因此骨架与真实行
+  // 严格同高；项间同用 gap-0.5，不挤在一起。
   if (isLoadingList && conversations.length === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center">
-        <Spinner size="md" />
+      <div
+        className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+        aria-busy="true"
+        aria-label="加载会话列表"
+      >
+        <div className="flex flex-col gap-3">
+          <div>
+            <div className="skeleton mb-1 h-5 w-24 rounded" />
+            <div className="flex flex-col gap-0.5 pl-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="rounded-md py-1.5 pl-2 pr-1">
+                  <div className="flex h-5 items-center">
+                    <div className="skeleton h-3.5 w-[60%] rounded" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
     )
   }
@@ -135,11 +179,12 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
                   'hover:bg-accent/50'
                 )}
               >
-                {isCollapsed ? (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                )}
+                <ChevronRight
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard',
+                    isCollapsed ? 'rotate-0' : 'rotate-90'
+                  )}
+                />
                 <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
                 <span
                   title={group.fullLabel}
@@ -162,15 +207,16 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
                 )}
               </button>
 
-              {!isCollapsed && (
-                <div className="mt-1 flex flex-col gap-0.5 pl-4">
+              <Collapse open={!isCollapsed} className="mt-1 pl-4">
+                <div className="flex flex-col gap-0.5">
                   {group.items.map((conversation) => (
                     <ConversationItem
                       key={conversation.id}
                       conversation={conversation}
                       isActive={currentConversation?.id === conversation.id}
                       onClick={() => selectConversation(conversation.id)}
-                      onDelete={() => deleteConversation(conversation.id)}
+                      onDelete={() => handleDelete(conversation.id)}
+                      removing={removingId === conversation.id}
                     />
                   ))}
                   {group.items.length === 0 && (
@@ -179,7 +225,7 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
                     </p>
                   )}
                 </div>
-              )}
+              </Collapse>
             </div>
           )
         })}

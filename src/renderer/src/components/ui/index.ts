@@ -30,3 +30,6 @@ export type { DropdownProps, DropdownItem } from './Dropdown'
 
 export { Tabs } from './Tabs'
 export type { TabsProps, TabItem } from './Tabs'
+
+export { Collapse } from './Collapse'
+export type { CollapseProps } from './Collapse'

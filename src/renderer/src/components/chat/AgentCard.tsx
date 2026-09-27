@@ -1,5 +1,6 @@
 import { type FC } from 'react'
-import { Bot, Brain, Check, Loader2, XCircle, Wrench } from 'lucide-react'
+import { Bot, Brain, Loader2 } from 'lucide-react'
+import { IconStatusSuccess, IconStatusError, IconToolGeneric } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import type { AgentRuntimeNode, AgentViewStep } from '@/stores/chatStore'
 import MarkdownRenderer from './MarkdownRenderer'
@@ -13,11 +14,12 @@ import { ReasoningPanel } from './ReasoningPanel'
  */
 export interface AgentCardProps {
   node: AgentRuntimeNode
-  /** 全部子代理节点的扁平索引，用于解析内嵌子代理。 */
+  /** 全部子代理节点的扁平索引（键为实例 id），用于解析内嵌子代理。 */
   agentMap: Record<string, AgentRuntimeNode>
 }
 
 const STATUS_META = {
+  queued: { label: '排队中', cls: 'text-muted-foreground', dot: 'bg-muted-foreground/50' },
   running: { label: '执行中', cls: 'text-primary', dot: 'animate-pulse bg-primary' },
   done: { label: '完成', cls: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' },
   error: { label: '出错', cls: 'text-red-500', dot: 'bg-red-500' },
@@ -58,20 +60,21 @@ function AgentStepRow({
         <span
           className={cn(
             'mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full',
+            'transition-colors duration-base ease-standard',
             step.success
               ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
               : 'bg-red-500/10 text-red-600 dark:text-red-400'
           )}
         >
           {step.success ? (
-            <Check className="h-3 w-3" />
+            <IconStatusSuccess className="h-3 w-3" />
           ) : (
-            <XCircle className="h-3 w-3" />
+            <IconStatusError className="h-3 w-3" />
           )}
         </span>
         <div className="min-w-0 flex-1 pb-2">
           <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <Wrench className="h-3 w-3 text-muted-foreground" />
+            <IconToolGeneric className="h-3 w-3 text-muted-foreground" />
             {step.name}
           </span>
           {step.summary ? (
@@ -83,11 +86,11 @@ function AgentStepRow({
   }
 
   if (step.kind === 'agent') {
-    const nested = agentMap[step.path]
+    const nested = agentMap[step.instanceId]
     // 内嵌子代理节点可能尚在创建中或已缺失 —— 已就绪才渲染，避免空白
     if (!nested) return null
     return (
-      <div className="pl-1.5">
+      <div className="motion-step-in pl-1.5">
         <AgentCard node={nested} agentMap={agentMap} />
       </div>
     )
@@ -140,10 +143,17 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
         <span
           className={cn(
             'flex items-center gap-1.5 text-xs',
+            'transition-colors duration-base ease-standard',
             status.cls
           )}
         >
-          <span className={cn('h-1.5 w-1.5 rounded-full', status.dot)} />
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              'transition-colors duration-base ease-standard',
+              status.dot
+            )}
+          />
           {status.label}
         </span>
       </div>

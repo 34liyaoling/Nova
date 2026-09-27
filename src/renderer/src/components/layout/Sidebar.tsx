@@ -1,12 +1,6 @@
 import type { ReactNode } from 'react'
 import {
   Plus,
-  Settings,
-  Boxes,
-  Library,
-  Zap,
-  Bot,
-  ListFilter,
   Sun,
   Moon,
   Palette,
@@ -21,10 +15,6 @@ import { Avatar, Dropdown, showToast, type DropdownItem } from '@/components/ui'
 import { ConversationList } from './ConversationList'
 import { cn } from '@/utils/cn'
 
-export interface SidebarProps {
-  onOpenSettings: () => void
-}
-
 interface NavItem {
   key: string
   label: string
@@ -33,25 +23,21 @@ interface NavItem {
   action?: 'new-conversation'
 }
 
-/** Primary navigation — the first item creates a conversation, the rest are placeholders. */
+/** Primary navigation — creates a conversation. */
 const NAV_ITEMS: NavItem[] = [
   { key: 'new', label: '新建任务', icon: <Plus className="h-4 w-4" />, action: 'new-conversation' },
-  { key: 'plugins', label: '插件市场', icon: <Boxes className="h-4 w-4" /> },
-  { key: 'templates', label: '模板库', icon: <Library className="h-4 w-4" /> },
-  { key: 'automation', label: '自动化', icon: <Zap className="h-4 w-4" /> },
-  { key: 'assistant', label: '办公助理', icon: <Bot className="h-4 w-4" /> },
 ]
 
 /**
  * Left sidebar — Trae-style navigation panel (250px wide).
  *
  * Structure:
- *   1. Primary nav (新建任务 / 插件市场 / 模板库 / 自动化 / 办公助理)
- *   2. "任务列表" section header (with + and filter actions) + search
+ *   1. Primary nav (新建任务)
+ *   2. "任务列表" section header (with + action) + search
  *   3. Scrollable conversation list
- *   4. Footer with user info (avatar + name + free badge) and settings
+ *   4. Footer with user info (avatar + name)
  */
-export function Sidebar({ onOpenSettings }: SidebarProps) {
+export function Sidebar() {
   const { startNewConversation } = useConversationStore()
   const { user, logout } = useAuthStore()
   const theme = useWorkspaceStore((s) => s.theme)
@@ -112,8 +98,6 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
       ],
     },
     { separator: true, label: '', onClick: noop },
-    { label: '设置', icon: <Settings className="h-4 w-4" />, onClick: onOpenSettings },
-    { separator: true, label: '', onClick: noop },
     {
       label: '退出登录',
       icon: <LogOut className="h-4 w-4" />,
@@ -123,7 +107,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
   ]
 
   return (
-    <aside className="flex w-[250px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+    <aside className="mica-surface flex w-[250px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-colors duration-slow ease-standard">
       {/* ── Primary navigation ────────────────────────────────────────── */}
       <nav className="space-y-0.5 px-2 pt-2">
         {NAV_ITEMS.map((item) => (
@@ -133,7 +117,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
             onClick={() => handleNavClick(item)}
             className={cn(
               'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium',
-              'text-sidebar-foreground transition-colors hover:bg-sidebar-accent/80'
+              'text-sidebar-foreground transition-colors duration-fast ease-standard hover:bg-sidebar-accent/80'
             )}
           >
             <span className="text-muted-foreground">{item.icon}</span>
@@ -152,17 +136,9 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
             type="button"
             aria-label="新建任务"
             onClick={() => handleNewConversation()}
-            className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/80 hover:text-foreground"
+            className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-sidebar-accent/80 hover:text-foreground"
           >
             <Plus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="筛选"
-            onClick={() => showToast('info', '筛选功能开发中')}
-            className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent/80 hover:text-foreground"
-          >
-            <ListFilter className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -177,19 +153,12 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
           side="top"
           panelClassName="w-[232px]"
           trigger={
-            <div className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-3 transition-colors hover:bg-sidebar-accent">
+            <div className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-3 transition-colors duration-fast ease-standard hover:bg-sidebar-accent">
               <Avatar fallback={userInitials} size="md" />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-xs font-medium text-sidebar-foreground">
-                    {user
-                      ? `${user.username} · ${user.userAccount}`
-                      : '未登录'}
-                  </span>
-                  <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-                    免费
-                  </span>
-                </div>
+                <span className="block truncate text-xs font-medium text-sidebar-foreground">
+                  {user ? `${user.username} · ${user.userAccount}` : '未登录'}
+                </span>
               </div>
             </div>
           }

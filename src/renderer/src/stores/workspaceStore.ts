@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { getSystems } from '@/services/agent'
+import { getSystems } from '@/services/system'
 import { getModels } from '@/services/models'
 import type {
   AgentSystem,
@@ -15,7 +15,6 @@ export type Theme = 'light' | 'dark' | 'system'
 export interface WorkspaceState {
   systems: AgentSystem[]
   currentSystemCode: string
-  currentSystem: AgentSystem | null
   isLoadingSystems: boolean
   models: ModelInfo[]
   selectedModel: string
@@ -27,8 +26,21 @@ export interface WorkspaceState {
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
   setSystem: (code: string) => void
+  /**
+   * 确保当前会话有可用的工作目录：向主进程申请该会话的有效沙箱根（用户手选根优先，
+   * 否则按会话 id 分配隔离目录）。返回本次发消息应下发的 projectPath。
+   * 每次都问主进程，不在前端缓存，避免第二个会话复用第一个会话的目录。
+   */
+  ensureSessionWorkspace: (conversationId: number) => Promise<string | undefined>
   setModel: (model: string) => void
-  setProjectPath: (path: string, opts?: { syncToMain?: boolean }) => void
+  /**
+   * 设置/清空「用户手选的项目根」。自动分配的会话目录不写这里。
+   * 返回主进程的校验结果：非法路径返回 ok:false，store 会回滚为主进程实际采用的根。
+   */
+  setProjectPath: (
+    path: string,
+    opts?: { syncToMain?: boolean }
+  ) => Promise<{ ok: boolean; error?: string }>
   setSandboxLevel: (level: SandboxLevel) => void
   setTheme: (theme: Theme) => void
   getToolsForCurrentSystem: () => ToolDefinition[]
@@ -92,7 +104,6 @@ function applyTheme(theme: Theme): void {
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   systems: [],
   currentSystemCode: getInitialSystemCode(),
-  currentSystem: null,
   isLoadingSystems: false,
   models: [],
   selectedModel: getInitialModel(),
@@ -106,12 +117,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       const systems = await getSystems()
       const code = get().currentSystemCode
-      const currentSystem =
-        systems.find((s: AgentSystem) => s.code === code) ?? systems[0] ?? null
-      const resolvedCode = currentSystem?.code ?? code
+      const resolvedCode =
+        systems.find((s: AgentSystem) => s.code === code)?.code ??
+        systems[0]?.code ??
+        code
       set({
         systems,
-        currentSystem,
         currentSystemCode: resolvedCode,
         isLoadingSystems: false,
       })
@@ -144,10 +155,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   setSystem: (code) => {
-    const systems = get().systems
-    const currentSystem = systems.find((s: AgentSystem) => s.code === code) ?? null
-    set({ currentSystemCode: code, currentSystem })
+    set({ currentSystemCode: code })
     localStorage.setItem(STORAGE_KEYS.SELECTED_WORKSPACE, code)
+  },
+
+  // 后端 system prompt 的工作目录注入取的是「请求里的 projectPath」而不是会话记录里的
+  // （UnifiedStreamService 里 sysCtxReq.setProjectPath(request.getProjectPath())），
+  // 所以每次发消息都必须带上，否则提示词会丢掉工作目录。三个发消息入口共用这一处。
+  ensureSessionWorkspace: async (conversationId) => {
+    // 每次都向主进程要「本会话的有效根」：它可能来自用户手选，也可能是按会话分配的
+    // 默认目录。前端不自作主张缓存，否则第二个会话会拿到第一个会话的目录。
+    if (!window.nova?.isElectron) return undefined
+    try {
+      const ws = await window.nova.setSessionWorkspace(conversationId)
+      if (ws.ok && ws.path) return ws.path
+    } catch {
+      // 分配失败不阻塞发消息：仍以空 projectPath 继续
+    }
+    return undefined
   },
 
   setModel: (model) => {
@@ -157,22 +182,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setProjectPath: (path, opts) => {
     const syncToMain = opts?.syncToMain ?? true
-    set({ projectPath: path })
-    localStorage.setItem(STORAGE_KEYS.PROJECT_PATH, path)
-    // Keep the main process sandbox root in sync so path-scope checks use the
-    // same project the renderer thinks is active. Best-effort: ignore errors.
-    if (syncToMain && window.nova?.isElectron) {
-      window.nova
-        .setProjectPath(path)
-        .then((res) => {
-          // If main rejected the path silently, mirror what main agreed to.
-          if (res.projectPath !== path) {
-            set({ projectPath: res.projectPath })
-            localStorage.setItem(STORAGE_KEYS.PROJECT_PATH, res.projectPath ?? '')
-          }
-        })
-        .catch(() => {})
+    const next = path ? path : null
+    set({ projectPath: next })
+    localStorage.setItem(STORAGE_KEYS.PROJECT_PATH, next ?? '')
+    if (!syncToMain || !window.nova?.isElectron) {
+      return Promise.resolve({ ok: true })
     }
+    // Keep the main process sandbox root in sync so path-scope checks use the
+    // same project the renderer thinks is active. Main validates the path and
+    // rejects broad/invalid roots; on rejection we mirror what main kept.
+    return window.nova
+      .setProjectPath(next)
+      .then((res) => {
+        if (res.projectPath !== next) {
+          set({ projectPath: res.projectPath })
+          localStorage.setItem(STORAGE_KEYS.PROJECT_PATH, res.projectPath ?? '')
+        }
+        return { ok: res.ok, error: res.error }
+      })
+      .catch((e: unknown) => ({
+        ok: false,
+        error: e instanceof Error ? e.message : String(e)
+      }))
   },
 
   setSandboxLevel: (level) => {
@@ -186,6 +217,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setTheme: (theme) => {
     localStorage.setItem(STORAGE_KEYS.THEME, theme)
     applyTheme(theme)
+    // 主进程的 nativeTheme 与这里的 .dark 类是两套系统：标题栏叠层、系统滚动条、
+    // 右键菜单的亮暗由主进程决定，不回报就会出现「深色界面 + 浅色标题栏」。
+    window.nova?.setNativeTheme?.(theme)
     set({ theme })
   },
 

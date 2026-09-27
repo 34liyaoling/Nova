@@ -1,17 +1,18 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import {
   History,
-  User,
-  MessageSquare,
-  Wrench,
-  GitBranch,
   RotateCcw,
-  AlertTriangle,
   Clock,
   Check,
-  ArrowLeftRight,
-  type LucideIcon
+  ArrowLeftRight
 } from 'lucide-react'
+import {
+  IconCheckpointUser,
+  IconCheckpointAssistant,
+  IconCheckpointTool,
+  IconCheckpointFork,
+  type NovaIcon
+} from '@/components/icons/NovaIcons'
 import { Modal, Button, Spinner, Badge } from '@/components/ui'
 import { showToast } from '@/components/ui'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -50,11 +51,11 @@ function branchKeyOf(branchId: number | null): string {
 // Checkpoint type → icon mapping
 // ──────────────────────────────────────────────────────────────────────────
 
-const CHECKPOINT_ICON_MAP: Record<CheckpointType, LucideIcon> = {
-  user_message: User,
-  assistant_message: MessageSquare,
-  tool_complete: Wrench,
-  BACKTRACK_FORK: GitBranch
+const CHECKPOINT_ICON_MAP: Record<CheckpointType, NovaIcon> = {
+  user_message: IconCheckpointUser,
+  assistant_message: IconCheckpointAssistant,
+  tool_complete: IconCheckpointTool,
+  BACKTRACK_FORK: IconCheckpointFork
 }
 
 const CHECKPOINT_LABEL_MAP: Record<CheckpointType, string> = {
@@ -65,7 +66,7 @@ const CHECKPOINT_LABEL_MAP: Record<CheckpointType, string> = {
 }
 
 function getCheckpointIcon(type: CheckpointType) {
-  return CHECKPOINT_ICON_MAP[type] ?? Wrench
+  return CHECKPOINT_ICON_MAP[type] ?? IconCheckpointTool
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -174,7 +175,7 @@ function BranchGroupHeader({
   return (
     <div className="mb-2 flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <IconCheckpointFork className="h-4 w-4 shrink-0 text-muted-foreground" />
         <span className="truncate text-sm font-semibold text-foreground">
           {group.title}
         </span>
@@ -400,7 +401,7 @@ export function CheckpointList({
 
         {checkpoints.length > 0 && (
           <p className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground">
-            <AlertTriangle className="h-3.5 w-3.5" />
+            <IconCheckpointFork className="h-3.5 w-3.5" />
             点击检查点可从此处开启新分支继续，原对话会保留
           </p>
         )}
@@ -416,8 +417,10 @@ export function CheckpointList({
       >
         <div className="space-y-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-yellow-500/15">
-              <AlertTriangle className="h-5 w-5 text-yellow-600 dark:text-yellow-400" />
+            {/* 中性图标：回溯是非破坏性的（原对话完整保留、还能切回原分支），
+                用黄色警告三角会把可逆操作说成危险操作，与下方「原对话内容会保留」自相矛盾。 */}
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted">
+              <IconCheckpointFork className="h-5 w-5 text-muted-foreground" />
             </div>
             <div className="flex-1">
               <p className="text-sm text-foreground">
@@ -447,8 +450,10 @@ export function CheckpointList({
             >
               取消
             </Button>
+            {/* primary 而非 destructive：这不是破坏性动作，红色按钮会误导读成
+                「会丢东西」。弹窗里仍需一个有明确层级的主动作，否则与「取消」无从区分。 */}
             <Button
-              variant="destructive"
+              variant="primary"
               size="md"
               leftIcon={<RotateCcw className="h-4 w-4" />}
               isLoading={backtracking}

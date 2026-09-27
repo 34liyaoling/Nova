@@ -116,14 +116,11 @@ export type SSEEventType =
   | 'agent_request_approval'
   | 'done'
   | 'error'
-  | 'multi_agent_plan'
-  | 'agent_role_start'
-  | 'agent_message'
-  | 'multi_agent_done'
   | 'approval_required'
   | 'tool_call'
   | 'tool_result'
   // 子代理执行事件（后端 scoped 协议）
+  | 'agent_queued'
   | 'agent_start'
   | 'agent_end'
   | 'agent_tool_result'
@@ -138,15 +135,15 @@ export interface SSEEvent {
   arguments?: string | Record<string, unknown>
   message?: string
   summary?: string
-  // Multi-agent fields
-  plan?: string[]
-  promptCode?: string
-  personaName?: string
-  personaAvatar?: string
-  taskId?: number
   // 子代理作用域字段（agent_start/agent_end/agent_tool_result 及带 agentPath 的
   // content/reasoning/tool_calls 都会携带，前端据此重建嵌套层级）
+  //
+  // agentPath 只表达类型层级（如 "writer > researcher"），同层级同类型的多个实例
+  // 取值完全相同；agentInstanceId 才是本次派发的唯一身份（agentMap 的键），
+  // agentParentId 指向父实例，前端据此还原嵌套树。
   agentPath?: string
+  agentInstanceId?: string
+  agentParentId?: string
   agentId?: string
   agentName?: string
   agentAvatar?: string
@@ -338,15 +335,6 @@ export interface AgentSystem {
   description: string
   sortOrder: number
   agents: AgentInfo[]
-}
-
-export interface MultiAgentTaskRequest {
-  conversationId?: number
-  task: string
-  mode?: string
-  strategy: 'route' | 'collaborate'
-  promptCodes?: string[]
-  toolDefs?: ToolDefinition[]
 }
 
 // ==================== Error Types ====================

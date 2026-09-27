@@ -42,8 +42,19 @@ export default {
         }
       },
       fontFamily: {
-        sans: ['-apple-system', '"Segoe UI"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
-        serif: ['-apple-system', '"Segoe UI"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
+        // 界面正文 / 控件：Windows 上用 Segoe UI Variable，中文回落 PingFang / 雅黑
+        sans: [
+          '"Segoe UI Variable Text"',
+          '-apple-system',
+          '"Segoe UI"',
+          '"PingFang SC"',
+          '"Microsoft YaHei"',
+          'sans-serif'
+        ],
+        // display 位专用（空态主标题等）——本地内嵌的思源宋体子集，与无衬线的界面字体
+        // 形成编辑式对比。@font-face 见 src/renderer/src/index.css。
+        serif: ['"Nova Serif"', '"Songti SC"', '"SimSun"', 'serif'],
+        // 代码块 / 计时 / 工具参数 / 路径——本地内嵌 latin 子集
         mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace']
       },
       borderRadius: {
@@ -55,8 +66,16 @@ export default {
         '2xl': '20px',
         '3xl': '24px'
       },
-      spacing: {
-        DEFAULT: '4.8px'
+      transitionDuration: {
+        fast: 'var(--motion-fast)',
+        base: 'var(--motion-base)',
+        slow: 'var(--motion-slow)'
+      },
+      transitionTimingFunction: {
+        standard: 'var(--motion-standard)',
+        decelerate: 'var(--motion-decelerate)',
+        accelerate: 'var(--motion-accelerate)',
+        spring: 'var(--motion-spring)'
       }
     }
   },

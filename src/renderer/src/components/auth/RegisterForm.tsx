@@ -14,7 +14,6 @@ import { cn } from '@/utils/cn'
 import type { RegisterRequest } from '@shared/types'
 
 type VerifyType = 'email' | 'phone'
-type GenderOption = '' | 'male' | 'female' | 'other'
 
 interface RegisterFormProps {
   /** Switch to the login tab */
@@ -26,7 +25,6 @@ interface FieldErrors {
   password?: string
   target?: string
   verifyCode?: string
-  age?: string
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -46,8 +44,6 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
   const [verifyType, setVerifyType] = useState<VerifyType>('email')
   const [target, setTarget] = useState('')
   const [verifyCode, setVerifyCode] = useState('')
-  const [gender, setGender] = useState<GenderOption>('')
-  const [age, setAge] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [errors, setErrors] = useState<FieldErrors>({})
 
@@ -156,16 +152,6 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
       clearError()
       if (!validate()) return
 
-      // Parse optional age
-      let ageValue: number | undefined
-      if (age.trim()) {
-        ageValue = parseInt(age, 10)
-        if (Number.isNaN(ageValue) || ageValue < 1 || ageValue > 150) {
-          setErrors((prev) => ({ ...prev, age: '请输入有效的年龄' }))
-          return
-        }
-      }
-
       const req: RegisterRequest = {
         username: username.trim(),
         password,
@@ -173,9 +159,7 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
         verifyType,
         ...(verifyType === 'email'
           ? { email: target.trim() }
-          : { phone: target.trim() }),
-        ...(gender ? { gender: gender as 'male' | 'female' | 'other' } : {}),
-        ...(ageValue !== undefined ? { age: ageValue } : {})
+          : { phone: target.trim() })
       }
 
       const success = await register(req)
@@ -190,8 +174,6 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
       target,
       verifyType,
       verifyCode,
-      gender,
-      age,
       register,
       clearError,
       validate,
@@ -323,39 +305,6 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
         >
           {countdown > 0 ? `${countdown}s后重发` : '发送验证码'}
         </Button>
-      </div>
-
-      {/* Gender + Age */}
-      <div className="flex gap-3">
-        <div className="flex flex-1 flex-col gap-1.5">
-          <label className="text-sm font-medium text-foreground">性别（选填）</label>
-          <select
-            value={gender}
-            onChange={(e) => setGender(e.target.value as GenderOption)}
-            className="h-10 w-full rounded-lg border border-border bg-input px-3 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <option value="">不指定</option>
-            <option value="male">男</option>
-            <option value="female">女</option>
-            <option value="other">其他</option>
-          </select>
-        </div>
-        <div className="w-28">
-          <Input
-            label="年龄（选填）"
-            type="number"
-            placeholder="年龄"
-            value={age}
-            onChange={(e) => {
-              setAge(e.target.value)
-              clearFieldError('age')
-              if (error) clearError()
-            }}
-            errorText={errors.age}
-            min={1}
-            max={150}
-          />
-        </div>
       </div>
 
       {error && (

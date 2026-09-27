@@ -1,17 +1,12 @@
 import { useState, useMemo } from 'react'
-import {
-  FileText,
-  FileCode,
-  Terminal,
-  Folder,
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Sparkles,
-  type LucideIcon
-} from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
-import { Spinner } from '@/components/ui'
+import { Collapse, Spinner } from '@/components/ui'
+import {
+  toolActionIcon,
+  IconStatusSuccess,
+  IconStatusError
+} from '@/components/icons/NovaIcons'
 import type { SSEEvent } from '@shared/types'
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -35,22 +30,6 @@ export interface ToolCallCardProps {
 // Tool-name → icon / label mapping
 // ──────────────────────────────────────────────────────────────────────────
 
-const TOOL_ICON_MAP: Record<string, LucideIcon> = {
-  read_file: FileText,
-  write_file: FileCode,
-  edit_file: FileCode,
-  run_command: Terminal,
-  list_directory: Folder,
-  delete_file: FileCode,
-  search_files: FileText,
-  create_file: FileCode
-}
-
-function getToolIcon(toolName?: string): LucideIcon {
-  if (!toolName) return FileText
-  return TOOL_ICON_MAP[toolName] ?? FileText
-}
-
 const TOOL_LABEL_MAP: Record<string, string> = {
   read_file: '读取文件',
   write_file: '写入文件',
@@ -62,21 +41,22 @@ const TOOL_LABEL_MAP: Record<string, string> = {
   create_file: '创建文件'
 }
 
-function getToolLabel(toolName?: string): string {
+/** 工具名 → 中文动作短语。右栏检视器复用同一份，两处标签不会分叉。 */
+export function getToolLabel(toolName?: string): string {
   if (!toolName) return '工具调用'
   return TOOL_LABEL_MAP[toolName] ?? toolName
 }
 
 // Verb prefix that conveys the lifecycle stage, Trae-style ("已搜索 6 个网页",
 // "正在执行命令"…), so the summary line reads as an action in progress or done.
-const STATUS_VERB: Record<ToolCallStatus, string> = {
+export const STATUS_VERB: Record<ToolCallStatus, string> = {
   pending: '待执行',
   executing: '正在执行',
   success: '已执行',
   error: '执行失败'
 }
 
-const STATUS_DOT: Record<ToolCallStatus, string> = {
+export const STATUS_DOT: Record<ToolCallStatus, string> = {
   pending: 'text-muted-foreground',
   executing: 'text-yellow-500 dark:text-yellow-400',
   success: 'text-emerald-500',
@@ -87,7 +67,7 @@ const STATUS_DOT: Record<ToolCallStatus, string> = {
 // Argument formatter
 // ──────────────────────────────────────────────────────────────────────────
 
-interface FormattedArg {
+export interface FormattedArg {
   key: string
   value: string
 }
@@ -101,7 +81,8 @@ const ARG_KEY_LABELS: Record<string, string> = {
   cwd: '工作目录'
 }
 
-function formatArguments(raw?: string | Record<string, unknown>): FormattedArg[] {
+/** 工具参数 → 可渲染的键值对（含中文键名）。 */
+export function formatArguments(raw?: string | Record<string, unknown>): FormattedArg[] {
   if (!raw) return []
   let obj: Record<string, unknown>
   if (typeof raw === 'object') {
@@ -191,14 +172,24 @@ function buildResultSummary(
 // ──────────────────────────────────────────────────────────────────────────
 
 function RoleChiclet({ status }: { status: ToolCallStatus }) {
-  const Icon = status === 'error' ? AlertTriangle : status === 'success' ? Check : undefined
+  const Icon =
+    status === 'error'
+      ? IconStatusError
+      : status === 'success'
+        ? IconStatusSuccess
+        : undefined
   return (
     <span className="flex shrink-0 items-center gap-1">
       {status === 'executing' && (
         <Spinner size="sm" />
       )}
       {Icon ? <Icon className="h-3.5 w-3.5" /> : null}
-      <span className={cn('text-xs font-medium', STATUS_DOT[status])}>
+      <span
+        className={cn(
+          'text-xs font-medium transition-colors duration-base ease-standard',
+          STATUS_DOT[status]
+        )}
+      >
         {STATUS_VERB[status]}
       </span>
     </span>
@@ -223,7 +214,7 @@ export function ToolCallCard({
 }: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false)
 
-  const Icon = getToolIcon(event.toolName)
+  const Icon = toolActionIcon(event.toolName)
   const label = getToolLabel(event.toolName)
   const args = useMemo(() => formatArguments(event.arguments), [event.arguments])
   const summary = useMemo(
@@ -250,7 +241,7 @@ export function ToolCallCard({
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
         className={cn(
-          'flex w-full items-center gap-2.5 rounded-md px-1 py-1 text-left transition-colors',
+          'flex w-full items-center gap-2.5 rounded-md px-1 py-1 text-left transition-colors duration-fast ease-standard',
           'hover:bg-muted/40',
           expanded && 'bg-muted/30'
         )}
@@ -259,7 +250,7 @@ export function ToolCallCard({
         {/* Icon medallion */}
         <span
           className={cn(
-            'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+            'flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors duration-base ease-standard',
             status === 'error'
               ? 'bg-red-500/10 text-red-500'
               : 'bg-muted text-muted-foreground'
@@ -291,7 +282,7 @@ export function ToolCallCard({
             {resultSummary.short ? (
               <span
                 className={cn(
-                  'flex items-center gap-1 text-xs',
+                  'flex items-center gap-1 text-xs transition-colors duration-base ease-standard',
                   status === 'error'
                     ? 'text-red-500'
                     : status === 'success'
@@ -299,7 +290,6 @@ export function ToolCallCard({
                       : 'text-muted-foreground'
                 )}
               >
-                <Sparkles className="h-3 w-3" />
                 {resultSummary.short}
               </span>
             ) : (
@@ -311,15 +301,15 @@ export function ToolCallCard({
         {/* Hover chevron */}
         <ChevronRight
           className={cn(
-            'h-3.5 w-3.5 shrink-0 text-muted-foreground/60 transition-transform group-hover:text-muted-foreground',
+            'h-3.5 w-3.5 shrink-0 text-muted-foreground/60 transition-transform duration-fast ease-standard group-hover:text-muted-foreground',
             expanded && 'rotate-90'
           )}
         />
       </button>
 
       {/* ── Expanded body: argument tree + result, joined by a vertical rule ── */}
-      {expanded && (
-        <div className="ml-[11px] mt-1 border-l border-border pl-3">
+      <Collapse open={expanded} className="ml-[11px] border-l border-border pl-3">
+        <div className="pt-1">
           {/* Arguments (the "what produced this") */}
           {hasArgs && (
             <dl className="space-y-0.5">
@@ -362,7 +352,7 @@ export function ToolCallCard({
             </div>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

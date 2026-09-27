@@ -9,6 +9,8 @@ export interface ConversationItemProps {
   isActive: boolean
   onClick: () => void
   onDelete: () => void
+  /** 正在被删除：播放退出动效，由父级在动效结束后真正移除。 */
+  removing?: boolean
 }
 
 /**
@@ -20,6 +22,7 @@ function ConversationItemComponent({
   isActive,
   onClick,
   onDelete,
+  removing = false,
 }: ConversationItemProps) {
   const menuItems = [
     {
@@ -35,15 +38,16 @@ function ConversationItemComponent({
       onClick={onClick}
       onContextMenu={(e) => e.preventDefault()}
       className={cn(
-        'group relative cursor-pointer rounded-md py-1.5 pl-2 pr-1 transition-colors duration-150',
+        'group relative cursor-pointer rounded-md py-1.5 pl-2 pr-1 transition-colors duration-fast ease-standard',
         isActive
           ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-          : 'hover:bg-sidebar-accent/60'
+          : 'hover:bg-sidebar-accent/60',
+        removing && 'motion-fade-out pointer-events-none'
       )}
     >
       {/* 选中态左侧指示条 */}
       {isActive ? (
-        <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary" />
+        <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary transition-opacity duration-fast ease-standard" />
       ) : null}
 
       {/* 主标题（单行），更多按钮 hover/选中时显示 */}
@@ -54,7 +58,7 @@ function ConversationItemComponent({
         <div
           onClick={(e) => e.stopPropagation()}
           className={cn(
-            'shrink-0 transition-opacity',
+            'shrink-0 transition-opacity duration-fast ease-standard',
             isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           )}
         >

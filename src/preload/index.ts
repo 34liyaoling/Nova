@@ -10,31 +10,54 @@ import type { ToolExecutionResult, FileChangeSummary } from '../shared/types'
 const nova = {
   isElectron: true,
 
-  readFile: (path: string): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('tool:read-file', path),
+  // 平台标识。渲染层需要它做窗口 chrome 的分支：macOS 的红绿灯占在左上角，
+  // TopBar 左侧必须留白让开；Windows 的叠层按钮在右上角。这个信息纯 CSS
+  // 拿不到（Windows 的 env(titlebar-area-*) 在 macOS 上不存在）。
+  platform: process.platform,
 
-  writeFile: (path: string, content: string): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('tool:write-file', path, content),
+  // 窗口是否用了 Mica 系统背景材质（主进程按 Win11 22H2+ 判定后经
+  // additionalArguments 传下来）。渲染层据此决定 chrome 表面要不要让开 ——
+  // 「Windows 平台」不等于「有 Mica」，Windows 10 上材质是静默无效的，
+  // 若按平台分支就会在 Win10 上把侧栏底色也弄丢。
+  mica: process.argv.includes('--nova-mica'),
+
+  readFile: (path: string, conversationId?: number): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('tool:read-file', path, conversationId),
+
+  writeFile: (
+    path: string,
+    content: string,
+    conversationId?: number
+  ): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('tool:write-file', path, content, conversationId),
 
   editFile: (
     path: string,
     oldText: string,
-    newText: string
+    newText: string,
+    conversationId?: number
   ): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('tool:edit-file', path, oldText, newText),
+    ipcRenderer.invoke('tool:edit-file', path, oldText, newText, conversationId),
 
-  runCommand: (command: string, cwd?: string): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('tool:run-command', command, cwd),
+  runCommand: (
+    command: string,
+    cwd?: string,
+    conversationId?: number
+  ): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('tool:run-command', command, cwd, conversationId),
 
-  listDirectory: (path: string): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('tool:list-directory', path),
+  listDirectory: (
+    path: string,
+    conversationId?: number
+  ): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('tool:list-directory', path, conversationId),
 
   selectFolder: (): Promise<{ canceled: boolean; path?: string }> =>
     ipcRenderer.invoke('dialog:select-folder'),
 
   setProjectPath: (
     path: string | null
-  ): Promise<{ ok: boolean; projectPath: string | null }> =>
+  ): Promise<{ ok: boolean; projectPath: string | null; error?: string }> =>
     ipcRenderer.invoke('sandbox:set-project', path),
 
   setSandboxPermission: (
@@ -49,6 +72,11 @@ const nova = {
 
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
+
+  // 主题同源：渲染层的 .dark 类与主进程 nativeTheme（驱动标题栏叠层与系统控件）
+  // 是两套系统，切主题时必须回报主进程。启动时也回报一次。
+  setNativeTheme: (theme: 'light' | 'dark' | 'system'): Promise<void> =>
+    ipcRenderer.invoke('theme:set', theme),
 
   // Bearer token 安全存储（主进程 safeStorage 加密），renderer 通过 IPC 存取
   tokenStore: {

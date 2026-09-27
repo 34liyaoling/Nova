@@ -10,6 +10,17 @@ export interface ParsedToolCall {
 }
 
 /**
+ * 会读写本地文件的工具名。「涉及文件」这类统计、产物归类都以它为准 ——
+ * 会话头与右栏各维护一份的话，迟早会给出两个不一致的数字。
+ */
+export const FILE_PATH_TOOLS = new Set([
+  'read_file',
+  'write_file',
+  'create_file',
+  'edit_file',
+])
+
+/**
  * Parse the backend's `toolCalls` JSON string (an array of OpenAI-style tool
  * call objects) into a list of renderable tool calls.  Falls back to an empty
  * list when the string is not valid JSON.

@@ -21,6 +21,13 @@ if (theme === 'dark' || (theme === 'system' && prefersDark)) {
   root.classList.remove('dark')
 }
 
+// Mica 表面分层（甲）的开关。材质只有 Win11 22H2+ 才有，由主进程判定后经 preload
+// 报过来 —— 不按平台判断，Windows 10 上材质是静默无效的。
+// 必须赶在首帧前贴好，否则会先画一次实底、再变透明，闪一下。
+if (window.nova?.mica) {
+  root.classList.add('nova-mica')
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />

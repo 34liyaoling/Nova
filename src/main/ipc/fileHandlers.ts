@@ -8,38 +8,71 @@ import {
 } from 'fs/promises'
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
-import { exec, type ExecException } from 'child_process'
+import { homedir } from 'os'
+import {
+  exec,
+  type ExecException,
+  type ExecOptionsWithStringEncoding,
+  type ChildProcess
+} from 'child_process'
 import type { ToolExecutionResult, FileChangeSummary } from '../../shared/types'
 
-/**
- * Default timeout for shell command execution (30 seconds). */
+/** Default timeout for shell command execution (30 seconds). */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
+
+/** 命令超时的下限/上限（渲染层传入的 timeoutMs 会被钳制到这个区间）。 */
+const MIN_COMMAND_TIMEOUT_MS = 1_000
+const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000
 
 /** Maximum output buffer size for shell commands (10 MB). */
 const MAX_COMMAND_BUFFER = 10 * 1024 * 1024
 
+/** 单会话改动追踪的文件条数上限，超出丢弃最早记录。 */
+const MAX_FILES_PER_CONVERSATION = 200
+
 /**
  * 主进程硬校验：拒绝明显破坏性的系统命令，防止被渲染页或提示注入诱导执行。
- * 只拦截整条命令里的高危系统操作，不误伤 `rm`、`git` 等常规开发命令。
+ * 只拦截整条命令里的高危系统操作，不误伤 `rm`、`git`、`npm run format` 等常规开发命令。
  * 命中任一规则即抛错，命令不会被执行。作为 enforceSandbox（限 cwd）之外的兜底。
  */
 function assertCommandSafe(command: string): void {
-  // 单个高危系统破坏命令（整词/后接空白或结束符，允许带 sudo 前缀）。
-  // - 关机/重启/断电：shutdown reboot halt poweroff
-  // - 分区/格式化：mkfs* fdisk parted
-  const destructiveCmd =
-    /(^|[\s;&|])(sudo\s+)?(?:shutdown|reboot|halt|poweroff|mkfs(?:\.\w+)?|fdisk|parted)(?:[\s;&|]|$)/i
-  if (destructiveCmd.test(command)) {
-    throw new Error('命令被拒绝：不允许执行高危系统命令（关机/分区/格式化等）')
+  // 关机/重启/断电：容忍 `sudo` 前缀、可执行文件全路径与 `.exe` 后缀。
+  const shutdownCmd =
+    /(^|[\s;&|"'`])(?:sudo\s+)?(?:[^\s;&|"'`]*[\\/])?(?:shutdown|reboot|halt|poweroff)(?:\.exe)?(?:[\s;&|"'`]|$)/i
+  // PowerShell 侧的关机/重启 cmdlet。
+  const psShutdown = /(^|[\s;&|"'`])(?:stop-computer|restart-computer)\b/i
+  // 分区/磁盘/引导/进程树：整词匹配，允许全路径与 `.exe`。
+  const diskCmd =
+    /(^|[\s;&|"'`])(?:sudo\s+)?(?:[^\s;&|"'`]*[\\/])?(?:mkfs(?:\.\w+)?|fdisk|parted|diskpart|bcdedit|taskkill)(?:\.exe)?(?:[\s;&|"'`]|$)/i
+  // 格式化：必须跟盘符，避免误伤 `npm run format` / `prettier --format`。
+  const formatCmd = /(^|[\s;&|"'`])format(?:\.com|\.exe)?\s+[a-z]:/i
+  // 注册表/卷影副本删除。
+  const regDelete = /(^|[\s;&|"'`])reg(?:\.exe)?\s+delete\b/i
+  const vssDelete = /(^|[\s;&|"'`])vssadmin(?:\.exe)?\s+delete\b/i
+  // Windows 递归强制删除目录。
+  const delRd = /(^|[\s;&|"'`])(?:del|rd|rmdir)(?:\.exe)?\s+\/[sqf]/i
+  if (
+    shutdownCmd.test(command) ||
+    psShutdown.test(command) ||
+    diskCmd.test(command) ||
+    formatCmd.test(command) ||
+    regDelete.test(command) ||
+    vssDelete.test(command) ||
+    delRd.test(command)
+  ) {
+    throw new Error('命令被拒绝：不允许执行高危系统命令（关机/分区/格式化/磁盘操作等）')
   }
-  // 根目录破坏性操作或原始磁盘写入。
+
+  // 根目录破坏性操作或原始磁盘写入（容忍引号包裹的 `/`、`/*`）。
   const rootFs =
-    /(?:\brm\s+(?:-[^[\s;]*[rf][^[\s;]*\s+)+(?:\/\s*$|\/\*)|chmod\s+-R\s+777\s+\/|dd\s+if=[^\s]+\s+of=\/dev\/|:\(\)\{)/i
+    /(?:\brm\s+(?:-[^\s;]*[rf][^\s;]*\s+)+(?:["']?(?:\/|\/\*)["']?\s*$)|\bchmod\s+-R\s+777\s+["']?\/|dd\s+if=[^\s]+\s+of=\/dev\/|:\(\)\{)/i
   if (rootFs.test(command)) {
     throw new Error('命令被拒绝：不允许根目录/原始磁盘等破坏性操作')
   }
-  // 下载并直接管道执行远程脚本。
-  const remoteScript = /\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i
+
+  // 下载并直接管道执行远程脚本（bash/sh/zsh/dash、iex）。
+  const remoteScript =
+    /\b(?:curl|wget|iwr|invoke-webrequest)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:iwr|invoke-webrequest)\b[^\n]*\|\s*(?:iex|invoke-expression)\b|\b(?:curl|wget|iwr)\b[^\n]*\.(?:sh|ps1)\b[^\n]*(?:;|&&|\|\|)\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|powershell|pwsh|iex)\b/i
   if (remoteScript.test(command)) {
     throw new Error('命令被拒绝：不允许直接执行网络下载的脚本')
   }
@@ -109,31 +142,48 @@ export type SandboxPermission = 'readonly' | 'standard' | 'full'
 /// Which operations touch the filesystem outside a pure read.
 type OpKind = 'read' | 'write' | 'command'
 
-let projectRoot: string | null = null
+/**
+ * 用户手选的项目根（选择文件夹 / set-project 设置）。为空时按会话分配默认目录。
+ * 这两个状态刻意分开：以前共用一个 projectRoot，导致「自动分配的会话目录」被当成
+ * 「用户已选目录」，第二个会话直接复用了第一个会话的工作目录。
+ */
+let userSelectedRoot: string | null = null
+/** conversationId → 该会话的自动工作目录（仅在未手选根时使用）。 */
+const sessionRoots = new Map<number, string>()
 let currentPermission: SandboxPermission = 'standard'
 
-// ── 文件改动追踪（第 3 步：任务结束显示"n 个文件已更改"+diff） ─────────────
-// conversationId → (绝对路径 → {修改前, 修改后})。只追踪显式写入（write/edit）
-// 与 git 目录下的命令（run_command 执行后 git status/diff 捕获）。
-const conversationFileChanges = new Map<
-  number,
-  Map<string, { oldContent: string | null; newContent: string }>
->()
-/** 当前活跃会话 id：由 handleSetSessionWorkspace（每次发消息前调用）维护。 */
-let currentConversationId: number | null = null
+// ── 文件改动追踪（任务结束显示"n 个文件已更改"+diff） ───────────────────────
+// conversationId → (绝对路径 → {修改前, 修改后, 记录时的沙箱根})。只追踪显式写入
+// （write/edit）与 git 目录下的命令（run_command 执行后 git status/diff 捕获）。
+interface FileChangeRecord {
+  oldContent: string | null
+  newContent: string
+  /** 记录该改动时的沙箱根：切换根后相对路径仍按当时的值计算。 */
+  root: string
+}
 
-/** 记录一次文件变更到当前会话（失败静默，不阻塞工具执行）。 */
+const conversationFileChanges = new Map<number, Map<string, FileChangeRecord>>()
+
+/** 记录一次文件变更到指定会话（失败静默，不阻塞工具执行）。 */
 function trackFileChange(
+  conversationId: number | null | undefined,
+  root: string,
   absPath: string,
   oldContent: string | null,
   newContent: string
 ): void {
-  if (currentConversationId == null) return
+  if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) return
   try {
-    const conv = conversationFileChanges.get(currentConversationId)
-    const map = conv ?? new Map<string, { oldContent: string | null; newContent: string }>()
-    map.set(absPath, { oldContent, newContent })
-    conversationFileChanges.set(currentConversationId, map)
+    const conv =
+      conversationFileChanges.get(conversationId) ??
+      new Map<string, FileChangeRecord>()
+    // 容量上限：超出时丢弃最早插入的记录（Map 保持插入顺序）。
+    if (!conv.has(absPath) && conv.size >= MAX_FILES_PER_CONVERSATION) {
+      const oldest = conv.keys().next().value
+      if (oldest !== undefined) conv.delete(oldest)
+    }
+    conv.set(absPath, { oldContent, newContent, root })
+    conversationFileChanges.set(conversationId, conv)
   } catch (e) {
     console.warn('[trackFileChange] failed', e)
   }
@@ -170,6 +220,25 @@ function defaultWorkspaceRoot(): string {
   return join(app.getPath('userData'), 'work-mode-projects')
 }
 
+/**
+ * 解析某次工具调用应使用的沙箱根。
+ * 优先用户手选根；否则按会话分配（缺失时创建）默认工作目录。每次 mkdir 递归，
+ * 顺带保证目录被外部删除后能自愈。无法确定会话时抛错（不再退回全局根）。
+ */
+async function resolveRootForConversation(
+  conversationId: number | null | undefined
+): Promise<string> {
+  if (userSelectedRoot) return userSelectedRoot
+  if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) {
+    throw new Error('尚未选择项目文件夹，且无法确定所属会话，禁止该操作。请先打开一个文件夹。')
+  }
+  const dir =
+    sessionRoots.get(conversationId) ?? join(defaultWorkspaceRoot(), String(conversationId))
+  await mkdir(dir, { recursive: true })
+  sessionRoots.set(conversationId, dir)
+  return dir
+}
+
 /** Normalize a project root for comparison (resolve + lowercase on win32). */
 function normalizeForCompare(p: string): string {
   const resolved = resolve(p)
@@ -177,62 +246,101 @@ function normalizeForCompare(p: string): string {
 }
 
 /**
- * Resolve a tool-supplied path against the project root so that relative
+ * Resolve a tool-supplied path against the sandbox root so that relative
  * paths are rooted at the project (matching how enforceSandbox validates).
  * This fixes the "validates against projectRoot but reads from process cwd"
  * mismatch: both the scope check and the actual FS read now use the same path.
  * Returns the original absolute path unchanged; relative paths get resolved
- * under projectRoot (falling back to the raw path when no root is set).
+ * under the root.
  */
-function resolveInProject(target: string): string {
+function resolveInProject(root: string, target: string): string {
   if (!target) return target
   if (isAbsolute(target)) return target
-  if (projectRoot) return resolve(projectRoot, target)
-  return target
+  return resolve(root, target)
+}
+
+/** 路径是否包含 `..` 段（用于判断越界是否为显式上跳）。 */
+function hasDotDot(p: string): boolean {
+  return p.split(/[\\/]+/).includes('..')
+}
+
+/** 无害的空设备：这类根外路径不应被判为逃逸。 */
+function isSafeSink(p: string): boolean {
+  const n = p.replace(/\\/g, '/').toLowerCase()
+  return n === '/dev/null' || n === '/dev/stdout' || n === '/dev/stderr' || n === 'nul'
+}
+
+/** stat 成功即视为存在（不区分文件/目录）。 */
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await stat(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 解析目标最近「已存在祖先」的真实路径，再把不存在的词法尾巴拼回去。
+ * 用于新建文件：既挡住「符号链接父目录指向根外」的逃逸，又不会把目标塌缩成
+ * 祖先本身（后者会让 relative 变成 ''，被写入分支误判成"写入根目录本身"）。
+ */
+async function resolveNearestAncestor(abs: string): Promise<string> {
+  let probe = abs
+  while (true) {
+    try {
+      const resolvedAncestor = await realpath(probe)
+      const tail = relative(probe, abs)
+      return tail ? resolve(resolvedAncestor, tail) : resolvedAncestor
+    } catch {
+      const parent = dirname(probe)
+      if (parent === probe) return abs // 盘符根也不存在：保留词法路径
+      probe = parent
+    }
+  }
+}
+
+interface ScopeResult {
+  /** 越界时是错误信息，合法时为 null。 */
+  error: string | null
+  /** 已完成符号链接解析的安全路径，实际读写应以它为准。 */
+  safePath: string
 }
 
 /**
  * Check whether `target` stays inside `root`. Resolves `..` / symlinks and
  * lowercases drive letters on Windows so `D:\Foo` vs `d:\foo` don't bypass it.
- * Returns null when the path is inside; otherwise an error message.
+ * Also resolves the root itself, so a symlinked / short-named root doesn't
+ * misjudge legitimate files as out of scope.
  */
 async function checkPathInScope(
   root: string,
   target: string,
   kind: OpKind
-): Promise<string | null> {
+): Promise<ScopeResult> {
   // Reject goofy input outright.
   if (baseIsUnsafe(root)) {
-    return `沙箱根目录不可用：${root}`
+    return { error: `沙箱根目录不可用：${root}`, safePath: target }
   }
-  const rootNorm = normalizeForCompare(root)
+
+  // 根也解析为真实路径：两侧算法一致，避免符号链接/短名导致根内文件被误判越界。
+  let rootReal: string
+  try {
+    rootReal = await realpath(root)
+  } catch {
+    return { error: `沙箱根目录不存在或不可访问：${root}`, safePath: target }
+  }
+  const rootNorm = normalizeForCompare(rootReal)
 
   // Resolve against the project root so relative paths (e.g. "src/main.ts")
   // are treated as being under the root, and absolute paths are checked as-is.
-  const abs = isAbsolute(target) ? target : resolve(root, target)
+  const abs = isAbsolute(target) ? target : resolve(rootReal, target)
   let real = abs
   try {
-    // Resolve symlinks so a link pointing outside the root can't be the escape
-    // hatch. If the file doesn't exist yet (e.g. a new file being written),
-    // fall back to the lexical path.
     real = await realpath(abs)
   } catch {
-    // Path may not exist yet — check the nearest existing ancestor to catch
-    // symlinked parents. This is a best-effort guard; the write itself will
-    // still be scoped to root on the parent directories it creates.
-    let probe: string = abs
-    const stack: string[] = []
-    while (probe !== root && probe !== dirname(probe)) {
-      try {
-        await realpath(probe)
-        real = await realpath(probe)
-        break
-      } catch {
-        stack.push(probe)
-        probe = dirname(probe)
-      }
-    }
-    real = await realpath(probe)
+    // 目标还不存在（新建文件）：回溯最近已存在祖先再拼词法尾巴。
+    real = await resolveNearestAncestor(abs)
   }
 
   const absNorm = normalizeForCompare(real)
@@ -240,25 +348,28 @@ async function checkPathInScope(
 
   // If the resolved path is outside the root, `relative` yields `..` or an
   // absolute path.
-  const isInside = rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+  const isInside =
+    rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 
   if (kind === 'command') {
     // Commands may target a directory at/under the root (their cwd).
-    return isInside ? null : `命令工作目录超出沙箱范围：${real}`
+    return isInside
+      ? { error: null, safePath: real }
+      : { error: `命令工作目录超出沙箱范围：${real}`, safePath: real }
   }
   if (kind === 'read') {
     // Allow reading the root dir itself.
     return isInside
-      ? null
-      : `文件超出沙箱范围（只读作用于项目根目录内）：${real}`
+      ? { error: null, safePath: real }
+      : { error: `文件超出沙箱范围（只读作用于项目根目录内）：${real}`, safePath: real }
   }
   // write: must not be the root itself and must be strictly inside.
   if (rel === '' || rel === '.') {
-    return `不能写入项目根目录本身：${real}`
+    return { error: `不能写入项目根目录本身：${real}`, safePath: real }
   }
   return isInside
-    ? null
-    : `文件超出沙箱范围，禁止写入：${real}`
+    ? { error: null, safePath: real }
+    : { error: `文件超出沙箱范围，禁止写入：${real}`, safePath: real }
 }
 
 /** Guard: reject empty / non-absolute / root-or-drive-root roots like `D:\`. */
@@ -275,29 +386,53 @@ function baseIsUnsafe(root: string): boolean {
 }
 
 /**
- * Enforce the sandbox for a given operation. Throws when the operation is
- * rejected (readonly blocks writes/commands; path is out of scope; full
- * permission escapes require an on-screen confirmation).
+ * 校验用户手选的沙箱根：必须存在、是目录、非盘符根/根目录、深度足够，
+ * 并返回解析后的真实路径。设置时就挡掉，避免之后每次工具调用都失败。
+ */
+async function validateUserRoot(
+  input: string
+): Promise<{ root: string } | { error: string }> {
+  const trimmed = input.trim()
+  if (baseIsUnsafe(trimmed)) {
+    return { error: '所选路径过于宽泛（不能使用盘符根或系统根目录作为项目文件夹）' }
+  }
+  let st
+  try {
+    st = await stat(trimmed)
+  } catch {
+    return { error: '目录不存在，无法设为项目文件夹' }
+  }
+  if (!st.isDirectory()) {
+    return { error: '所选路径不是目录，无法设为项目文件夹' }
+  }
+  try {
+    return { root: await realpath(trimmed) }
+  } catch {
+    return { error: '目录不可访问，无法设为项目文件夹' }
+  }
+}
+
+/**
+ * Enforce the sandbox for a given operation and return the resolved safe path
+ * that the caller should actually use for the filesystem operation.
+ * Throws when the operation is rejected (readonly blocks writes/commands;
+ * path is out of scope; full permission escapes require an on-screen
+ * confirmation).
  */
 async function enforceSandbox(
+  root: string,
   targetPath: string | undefined,
   kind: OpKind,
   window: BrowserWindow | null
-): Promise<void> {
-  if (!projectRoot) {
-    // 未选择项目文件夹：所有操作（含只读）都拒绝，提示先打开文件夹。
-    // 之前只读会在未选文件夹时放开，导致 AI 无提示只读访问项目根目录以外的任意目录。
-    throw new Error('尚未选择项目文件夹，禁止该操作。请先打开一个文件夹。')
-  }
+): Promise<string> {
+  if (!targetPath) return root
 
   // readonly level: reading inside the root is fine; anything else is blocked.
   if (currentPermission === 'readonly') {
     if (kind === 'read') {
-      if (targetPath) {
-        const errMsg = await checkPathInScope(projectRoot, targetPath, 'read')
-        if (errMsg) throw new Error(errMsg)
-      }
-      return
+      const res = await checkPathInScope(root, targetPath, 'read')
+      if (res.error) throw new Error(res.error)
+      return res.safePath
     }
     throw new Error(
       '当前为「只读」权限，AI 不能修改文件或执行命令。请到输入框底部升级权限。'
@@ -306,23 +441,20 @@ async function enforceSandbox(
 
   // standard level: everything must stay inside the project root.
   if (currentPermission === 'standard') {
-    if (targetPath) {
-      const errMsg = await checkPathInScope(projectRoot, targetPath, kind)
-      if (errMsg) throw new Error(errMsg)
-    }
-    return
+    const res = await checkPathInScope(root, targetPath, kind)
+    if (res.error) throw new Error(res.error)
+    return res.safePath
   }
 
   // full level: if the target is inside the root, allow silently; if it
   // escapes, ask the user to confirm before proceeding.
-  if (targetPath) {
-    const errMsg = await checkPathInScope(projectRoot, targetPath, kind)
-    if (!errMsg) return // inside root -> fine
-    const confirmed = await confirmEscape(window, kind, targetPath)
-    if (!confirmed) {
-      throw new Error('用户取消了越界操作：' + targetPath)
-    }
+  const res = await checkPathInScope(root, targetPath, kind)
+  if (!res.error) return res.safePath
+  const confirmed = await confirmEscape(window, kind, targetPath)
+  if (!confirmed) {
+    throw new Error('用户取消了越界操作：' + targetPath)
   }
+  return res.safePath
 }
 
 /** Show a confirmation dialog when a "full" permission op escapes the root. */
@@ -349,9 +481,76 @@ async function confirmEscape(
 }
 
 // ---------------------------------------------------------------------------
+// 命令串路径逃逸检测
+// ---------------------------------------------------------------------------
+
+/**
+ * 启发式扫描命令串中的路径型 token，返回解析后越出沙箱根的目标。
+ *
+ * 判定只在「越界」且「可信」时成立：含 `..`（显式上跳）或在磁盘上真实存在。
+ * 这样能挡住 `rm -rf ../../..`、`cat C:\Windows\...\hosts`，又不会误伤
+ * `git commit -m "fix a/b"` 这类只是长得像路径的普通参数。
+ *
+ * 已知局限（刻意保守，避免误拦）：`-flag=/outside/path`、未落盘的根外绝对路径
+ * （如重定向新建）不在拦截范围内。真正的系统级隔离需要 OS 层沙箱，非本层职责。
+ */
+async function findEscapingCommandPaths(
+  command: string,
+  cwd: string,
+  root: string
+): Promise<string[]> {
+  let rootNorm = normalizeForCompare(root)
+  try {
+    rootNorm = normalizeForCompare(await realpath(root))
+  } catch {
+    // 根不可解析：保持词法比较
+  }
+
+  const out: string[] = []
+  // 按空白与常见 shell 分隔符切词，并剥掉引号。
+  const tokens = command.split(/[\s;|&()<>"'`]+/).filter(Boolean)
+  for (const token of tokens) {
+    if (!token) continue
+    // URL：跳过（http:// 等）
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(token)) continue
+    // 选项开关：跳过（-rf / --prefix）
+    if (token.startsWith('-')) continue
+    // 只在「像路径」时处理：含分隔符、以 ~ 开头、或盘符绝对路径
+    const looksLikePath = /[\\/]/.test(token) || token.startsWith('~') || /^[a-zA-Z]:[\\/]/.test(token)
+    if (!looksLikePath) continue
+    if (isSafeSink(token)) continue
+
+    let candidate: string
+    if (token.startsWith('~')) {
+      candidate = join(homedir(), token.slice(1))
+    } else if (isAbsolute(token)) {
+      candidate = token
+    } else {
+      candidate = resolve(cwd, token)
+    }
+
+    const candNorm = normalizeForCompare(candidate)
+    const rel = relative(rootNorm, candNorm)
+    const isInside =
+      rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+    if (isInside) continue
+
+    // 越界：仅当显式上跳或真实存在时才判定为逃逸，降低误报。
+    if (hasDotDot(token) || (await pathExists(candidate))) {
+      out.push(candidate)
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
 // Handler: dialog:select-folder / sandbox state
 // ---------------------------------------------------------------------------
 
+/**
+ * 只负责弹出目录选择框并返回所选路径。沙箱根的设置与校验统一走
+ * `sandbox:set-project`，避免两条路径各自维护状态。
+ */
 async function handleSelectFolder(
   event: Electron.IpcMainInvokeEvent
 ): Promise<{ canceled: boolean; path?: string }> {
@@ -366,33 +565,25 @@ async function handleSelectFolder(
   if (result.canceled || result.filePaths.length === 0) {
     return { canceled: true }
   }
-  projectRoot = result.filePaths[0]
-  return { canceled: false, path: projectRoot }
+  return { canceled: false, path: result.filePaths[0] }
 }
 
 async function handleSetProject(
   _event: Electron.IpcMainInvokeEvent,
   path: string | null
 ): Promise<{ ok: boolean; projectPath: string | null; error?: string }> {
-  // 清空路径：直接解绑沙箱根。
+  // 清空路径：直接解绑用户手选根，退回按会话分配。
   if (!path || !path.trim()) {
-    projectRoot = null
-    return { ok: true, projectPath: projectRoot }
+    userSelectedRoot = null
+    return { ok: true, projectPath: null }
   }
-  const trimmed = path.trim()
-  // 拒绝不存在的目录：若沙箱根是一个无效目录，AI 每一次工具调用都会在
-  // projectRoot 上 realpath 校验失败（ENOENT），导致全部工具批量失败。
-  let st
-  try {
-    st = await stat(trimmed)
-  } catch {
-    return { ok: false, projectPath: null, error: '目录不存在，无法设为项目文件夹' }
+  const res = await validateUserRoot(path)
+  if ('error' in res) {
+    // 非法根：保持当前根不变，把错误回给渲染层提示。
+    return { ok: false, projectPath: userSelectedRoot, error: res.error }
   }
-  if (!st.isDirectory()) {
-    return { ok: false, projectPath: null, error: '所选路径不是目录，无法设为项目文件夹' }
-  }
-  projectRoot = trimmed
-  return { ok: true, projectPath: projectRoot }
+  userSelectedRoot = res.root
+  return { ok: true, projectPath: userSelectedRoot }
 }
 
 function handleSetPermission(
@@ -409,7 +600,7 @@ function handleSetPermission(
 // Handler: sandbox:set-session-workspace
 // 未选择项目文件夹时，为每个会话分配一个隔离的默认工作目录：
 //   <userData>/work-mode-projects/<conversationId>
-// 调用前创建该目录并设为当前沙箱根（projectRoot），用户已手选目录时不变。
+// 只登记并返回该会话的目录，不再改全局根（全局根会让所有会话串到同一个目录）。
 // ---------------------------------------------------------------------------
 
 async function handleSetSessionWorkspace(
@@ -420,17 +611,16 @@ async function handleSetSessionWorkspace(
     if (!Number.isInteger(conversationId)) {
       return { ok: false, path: null, created: false, error: '无效的会话参数' }
     }
-    // 记录当前活跃会话：后续 write/edit/run_command 的改动都归到这个会话。
-    currentConversationId = conversationId
     // 用户已手选项目目录：以用户选择为准，不创建默认工作目录。
-    if (projectRoot) {
-      return { ok: true, path: projectRoot, created: false }
+    if (userSelectedRoot) {
+      return { ok: true, path: userSelectedRoot, created: false }
     }
     // 会话 id 为全局自增主键，天然唯一，直接作为目录名隔离各会话。
-    const dir = join(defaultWorkspaceRoot(), String(conversationId))
+    const existing = sessionRoots.get(conversationId)
+    const dir = existing ?? join(defaultWorkspaceRoot(), String(conversationId))
     await mkdir(dir, { recursive: true })
-    projectRoot = dir
-    return { ok: true, path: dir, created: true }
+    sessionRoots.set(conversationId, dir)
+    return { ok: true, path: dir, created: existing === undefined }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     return { ok: false, path: null, created: false, error: `创建会话工作目录失败：${msg}` }
@@ -443,18 +633,23 @@ async function handleSetSessionWorkspace(
 
 async function handleReadFile(
   event: Electron.IpcMainInvokeEvent,
-  filePath: string
+  filePath: string,
+  conversationId?: number
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
     const err = validateNonEmptyString(filePath, 'filePath')
     if (err) throw new Error(err)
 
-    // 先把相对路径 resolve 到项目根，保证沙箱校验与实际读取用同一路径。
-    const absPath = resolveInProject(filePath)
-    await enforceSandbox(absPath, 'read', BrowserWindow.fromWebContents(event.sender))
+    const root = await resolveRootForConversation(conversationId)
+    const absPath = resolveInProject(root, filePath)
+    const safePath = await enforceSandbox(
+      root,
+      absPath,
+      'read',
+      BrowserWindow.fromWebContents(event.sender)
+    )
 
-    const content = await readFile(absPath, 'utf-8')
-    return content
+    return await readFile(safePath, 'utf-8')
   })
 }
 
@@ -465,7 +660,8 @@ async function handleReadFile(
 async function handleWriteFile(
   event: Electron.IpcMainInvokeEvent,
   filePath: string,
-  content: string
+  content: string,
+  conversationId?: number
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
     const pathErr = validateNonEmptyString(filePath, 'filePath')
@@ -474,23 +670,28 @@ async function handleWriteFile(
       throw new Error('content must be a string')
     }
 
-    const absPath = resolveInProject(filePath)
-    await enforceSandbox(absPath, 'write', BrowserWindow.fromWebContents(event.sender))
+    const root = await resolveRootForConversation(conversationId)
+    const absPath = resolveInProject(root, filePath)
+    const safePath = await enforceSandbox(
+      root,
+      absPath,
+      'write',
+      BrowserWindow.fromWebContents(event.sender)
+    )
 
     // 记录旧内容（用于 diff）
     let oldContent: string | null = null
     try {
-      oldContent = await readFile(absPath, 'utf-8')
+      oldContent = await readFile(safePath, 'utf-8')
     } catch {
       oldContent = null // 文件不存在 = 新增文件
     }
 
     // Create parent directories recursively if they don't exist
-    const parentDir = dirname(absPath)
-    await mkdir(parentDir, { recursive: true })
+    await mkdir(dirname(safePath), { recursive: true })
 
-    await writeFile(absPath, content, 'utf-8')
-    trackFileChange(absPath, oldContent, content)
+    await writeFile(safePath, content, 'utf-8')
+    trackFileChange(conversationId, root, safePath, oldContent, content)
     return content
   })
 }
@@ -503,7 +704,8 @@ async function handleEditFile(
   event: Electron.IpcMainInvokeEvent,
   filePath: string,
   oldText: string,
-  newText: string
+  newText: string,
+  conversationId?: number
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
     const pathErr = validateNonEmptyString(filePath, 'filePath')
@@ -518,10 +720,16 @@ async function handleEditFile(
       throw new Error('oldText must be a non-empty string')
     }
 
-    const absPath = resolveInProject(filePath)
-    await enforceSandbox(absPath, 'write', BrowserWindow.fromWebContents(event.sender))
+    const root = await resolveRootForConversation(conversationId)
+    const absPath = resolveInProject(root, filePath)
+    const safePath = await enforceSandbox(
+      root,
+      absPath,
+      'write',
+      BrowserWindow.fromWebContents(event.sender)
+    )
 
-    const oldContent = await readFile(absPath, 'utf-8')
+    const oldContent = await readFile(safePath, 'utf-8')
 
     if (!oldContent.includes(oldText)) {
       throw new Error('oldText not found in file')
@@ -529,8 +737,8 @@ async function handleEditFile(
 
     const modified = oldContent.replace(oldText, newText)
 
-    await writeFile(absPath, modified, 'utf-8')
-    trackFileChange(absPath, oldContent, modified)
+    await writeFile(safePath, modified, 'utf-8')
+    trackFileChange(conversationId, root, safePath, oldContent, modified)
     return modified
   })
 }
@@ -545,9 +753,28 @@ interface ExecResult {
   exitCode: number | null
 }
 
+/** 结束命令及其派生进程：Windows 用 taskkill 结束进程树，其他平台结束进程组。 */
+function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid
+  if (pid == null) return
+  if (process.platform === 'win32') {
+    try {
+      exec(`taskkill /pid ${pid} /T /F`, () => {})
+    } catch {
+      child.kill('SIGKILL')
+    }
+    return
+  }
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    child.kill('SIGKILL')
+  }
+}
+
 /**
  * Execute a shell command with a timeout. Resolves (never rejects) with
- * stdout, stderr, and exitCode. On timeout, the child process is killed
+ * stdout, stderr, and exitCode. On timeout the whole process tree is killed
  * and exitCode is null with a note appended to stderr.
  */
 function execWithTimeout(
@@ -556,41 +783,44 @@ function execWithTimeout(
   timeoutMs: number
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
+    let settled = false
+    let timedOut = false
+    let timer: NodeJS.Timeout | undefined
+
+    // exec 会把选项透传给 spawn，`detached` 在运行时生效（Node 的类型里未声明），
+    // 非 Windows 上让子进程自成进程组，超时才能整组结束。
+    const execOpts = {
+      cwd,
+      maxBuffer: MAX_COMMAND_BUFFER,
+      detached: process.platform !== 'win32'
+    } as ExecOptionsWithStringEncoding & { detached: boolean }
+
     const child = exec(
       command,
-      {
-        cwd,
-        timeout: timeoutMs,
-        maxBuffer: MAX_COMMAND_BUFFER
-      },
+      execOpts,
       (error: ExecException | null, stdout: string, stderr: string) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
         if (error) {
           // error.code can be a number (exit code) or a string (signal name)
-          const exitCode =
-            typeof error.code === 'number' ? error.code : null
-          const timeoutNote = error.killed
-            ? '\n[Process terminated: timeout or signal]'
-            : ''
-          resolve({
-            stdout,
-            stderr: stderr + timeoutNote,
-            exitCode
-          })
+          const exitCode = typeof error.code === 'number' ? error.code : null
+          const timeoutNote = timedOut
+            ? '\n[Process terminated: timeout]'
+            : error.killed
+              ? '\n[Process terminated: signal]'
+              : ''
+          resolve({ stdout, stderr: stderr + timeoutNote, exitCode })
         } else {
           resolve({ stdout, stderr, exitCode: 0 })
         }
       }
     )
 
-    // Safety-net timer — if the exec timeout option somehow doesn't fire,
-    // kill the process explicitly.
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM')
-    }, timeoutMs + 1000)
-
-    child.on('close', () => {
-      clearTimeout(timer)
-    })
+    timer = setTimeout(() => {
+      timedOut = true
+      killProcessTree(child)
+    }, timeoutMs)
   })
 }
 
@@ -598,6 +828,7 @@ async function handleRunCommand(
   event: Electron.IpcMainInvokeEvent,
   command: string,
   cwd?: string,
+  conversationId?: number,
   timeoutMs?: number
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
@@ -607,20 +838,46 @@ async function handleRunCommand(
     // 主进程侧硬校验：拦截高危/破坏性命令（独立于前端，作为攻击面兜底）。
     assertCommandSafe(command)
 
-    // Default the working directory to the project root when none is given,
-    // so commands don't land somewhere random.
-    const effectiveCwd = cwd && cwd.trim() ? cwd : projectRoot ?? undefined
+    const root = await resolveRootForConversation(conversationId)
+    const window = BrowserWindow.fromWebContents(event.sender)
 
-    // Commands are scoped to the project root whenever a root is set.
-    await enforceSandbox(effectiveCwd, 'command', BrowserWindow.fromWebContents(event.sender))
+    // cwd 归一：相对路径按根解析，再解析为真实路径；校验与执行共用同一路径，
+    // 避免"按根校验、却按 process.cwd() 执行"的不一致。
+    const rawCwd =
+      cwd && cwd.trim() ? (isAbsolute(cwd) ? cwd : resolve(root, cwd)) : root
+    // 先判定 cwd 本身是否越界：full 模式下越界 cwd 已经弹过确认，命令串就不必
+    // 再按越界 cwd 解析相对路径重复拦截（否则会连弹两次）。
+    const cwdOutside = (await checkPathInScope(root, rawCwd, 'command')).error !== null
+    const effectiveCwd = await enforceSandbox(root, rawCwd, 'command', window)
 
-    const timeout = timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
+    // 命令串里的路径也要受沙箱约束（cwd 合规不代表命令内容不越界）。
+    // readonly 已在上一步直接拒绝命令。
+    if (!cwdOutside) {
+      const escapes = await findEscapingCommandPaths(command, effectiveCwd, root)
+      if (escapes.length > 0) {
+        if (currentPermission === 'full') {
+          const confirmed = await confirmEscape(window, 'command', escapes[0])
+          if (!confirmed) throw new Error('用户取消了越界操作：' + escapes[0])
+        } else {
+          throw new Error(`命令被拒绝：包含沙箱范围外的路径 ${escapes[0]}`)
+        }
+      }
+    }
+
+    const rawTimeout =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+        ? timeoutMs
+        : DEFAULT_COMMAND_TIMEOUT_MS
+    const timeout = Math.min(
+      Math.max(rawTimeout, MIN_COMMAND_TIMEOUT_MS),
+      MAX_COMMAND_TIMEOUT_MS
+    )
 
     const result = await execWithTimeout(command, effectiveCwd, timeout)
 
     // 仅 git 仓库目录：命令执行后用 git status/diff 捕获工作区变更（异步，不阻塞返回）。
     // 非 git 目录的命令改动不追踪（避免误报，等第 4 步回溯回退文件时再细化）。
-    void captureGitChanges(effectiveCwd)
+    void captureGitChanges(effectiveCwd, root, conversationId)
 
     // Return a JSON string so the renderer can parse stdout/stderr/exitCode
     return JSON.stringify(result)
@@ -645,17 +902,21 @@ function execGit(
 }
 
 /**
- * 捕获 git 工作区变更并记入当前会话：仅当 cwd 位于 git 仓库内。
+ * 捕获 git 工作区变更并记入指定会话：仅当 cwd 位于 git 仓库内。
  * 遍历 `git status --porcelain`，用 `git show HEAD:<path>` 取旧内容、磁盘读新内容，
  * 合并进会话文件变更记录（新增文件 oldContent=null）。
  */
-async function captureGitChanges(cwd: string | undefined): Promise<void> {
-  if (currentConversationId == null || !cwd) return
+async function captureGitChanges(
+  cwd: string | undefined,
+  root: string,
+  conversationId: number | undefined
+): Promise<void> {
+  if (typeof conversationId !== 'number' || !cwd) return
   try {
     const inside = await execGit('git rev-parse --is-inside-work-tree', cwd)
     if (inside.stdout.trim() !== 'true') return
-    const root = await execGit('git rev-parse --show-toplevel', cwd)
-    const repoRoot = root.stdout.trim()
+    const rootRes = await execGit('git rev-parse --show-toplevel', cwd)
+    const repoRoot = rootRes.stdout.trim()
     if (!repoRoot) return
 
     const status = await execGit('git status --porcelain', cwd)
@@ -692,7 +953,7 @@ async function captureGitChanges(cwd: string | undefined): Promise<void> {
         newContent = null
       }
       if (newContent !== null) {
-        trackFileChange(absPath, oldContent, newContent)
+        trackFileChange(conversationId, root, absPath, oldContent, newContent)
       }
     }
   } catch (e) {
@@ -713,21 +974,28 @@ interface DirectoryEntry {
 
 async function handleListDirectory(
   event: Electron.IpcMainInvokeEvent,
-  dirPath: string
+  dirPath: string,
+  conversationId?: number
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
     const err = validateNonEmptyString(dirPath, 'dirPath')
     if (err) throw new Error(err)
 
-    const absPath = resolveInProject(dirPath)
-    await enforceSandbox(absPath, 'read', BrowserWindow.fromWebContents(event.sender))
+    const root = await resolveRootForConversation(conversationId)
+    const absPath = resolveInProject(root, dirPath)
+    const safePath = await enforceSandbox(
+      root,
+      absPath,
+      'read',
+      BrowserWindow.fromWebContents(event.sender)
+    )
 
-    const entries = await readdir(absPath, { withFileTypes: true })
+    const entries = await readdir(safePath, { withFileTypes: true })
 
     const results: DirectoryEntry[] = await Promise.all(
       entries.map(async (entry): Promise<DirectoryEntry> => {
         try {
-          const fullPath = `${absPath}/${entry.name}`
+          const fullPath = join(safePath, entry.name)
           const stats = await stat(fullPath)
           return {
             name: entry.name,
@@ -775,11 +1043,10 @@ async function handleGetFileChanges(
   if (!map || map.size === 0) return empty
 
   const files = Array.from(map.entries()).map(([absPath, rec]) => {
-    // 相对路径：优先相对 projectRoot（可能已切换），否则取文件名。
+    // 相对路径按「记录该改动时的根」计算，避免切换根后错乱。
     let rel = absPath
     try {
-      const base = projectRoot ?? dirname(absPath)
-      rel = relative(base, absPath) || absPath
+      rel = relative(rec.root, absPath) || absPath
     } catch {
       rel = absPath
     }
