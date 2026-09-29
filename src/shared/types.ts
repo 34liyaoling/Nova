@@ -293,10 +293,25 @@ export interface FileChangeSummary {
 
 // ==================== Model Types ====================
 
+// 可编辑的模型参数
+export interface ModelParams {
+  temperature?: number
+  max_tokens?: number | null
+  top_p?: number
+}
+
 export interface ModelInfo {
   id: string
   name: string
   provider: string
+  // 叠加当前用户覆盖后最终生效的参数值
+  params: ModelParams
+  // config.yaml 中的默认参数值
+  defaults: ModelParams
+  // 允许用户编辑的参数名列表
+  editable: string[]
+  // 当前用户是否改过这个模型的参数
+  overridden: boolean
 }
 
 export interface ModelsResponse {

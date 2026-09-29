@@ -136,15 +136,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ isLoadingModels: true })
     try {
       const response: ModelsResponse = await getModels()
+      // 防御后端结构异常：models 字段缺失或非数组时退化为空列表，避免 .some 抛错
+      const list = Array.isArray(response?.models) ? response.models : []
+      if (list.length === 0 && response) {
+        console.warn('[workspaceStore] /api/models 返回结构异常，models 为空', response)
+      }
       const currentSelected = get().selectedModel
-      const hasValidSelection = response.models.some(
+      const hasValidSelection = list.some(
         (m: ModelInfo) => m.id === currentSelected
       )
       const selectedModel = hasValidSelection
         ? currentSelected
         : response.default
       set({
-        models: response.models,
+        models: list,
         selectedModel,
         isLoadingModels: false,
       })
