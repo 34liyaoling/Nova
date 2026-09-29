@@ -101,7 +101,7 @@ export function Modal({
         aria-labelledby={title ? titleId : undefined}
         tabIndex={-1}
         className={cn(
-          'relative w-full mx-4 rounded-xl border border-border bg-background p-6 shadow-lg',
+          'relative w-full mx-4 rounded-xl border border-border bg-popover p-6 shadow-elevation-3',
           'focus:outline-none',
           leaving ? 'motion-fade-out' : 'motion-pop-in',
           sizeClasses[size]

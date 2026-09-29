@@ -19,7 +19,7 @@ export const FileChangeCard: FC<FileChangeCardProps> = ({ summary, onOpen }) => 
     <button
       type="button"
       onClick={onOpen}
-      className="group flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-accent/5"
+      className="group flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left shadow-elevation-1 transition-colors hover:border-primary/40 hover:bg-accent/5"
     >
       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
         <IconArtifact className="h-4 w-4" />

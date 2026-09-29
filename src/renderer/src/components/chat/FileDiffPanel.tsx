@@ -212,7 +212,7 @@ export const FileDiffPanel: FC<FileDiffPanelProps> = ({
   }
 
   return (
-    <div className="absolute right-0 top-0 bottom-0 z-30 flex w-[min(680px,86%)] flex-col border-l border-border bg-background shadow-2xl">
+    <div className="absolute right-0 top-0 bottom-0 z-30 flex w-[min(680px,86%)] flex-col border-l border-border-strong bg-popover shadow-elevation-3">
       {/* Header */}
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
         <IconArtifact className="h-4 w-4 text-primary" />
@@ -253,7 +253,7 @@ export const FileDiffPanel: FC<FileDiffPanelProps> = ({
       {selected ? (
         <div className="flex min-h-0 flex-1">
           <div className="w-1/2 min-w-0 border-r border-border">
-            <div className="sticky top-0 border-b border-border bg-background px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            <div className="sticky top-0 border-b border-border bg-popover px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
               修改前
             </div>
             <div className="max-h-full overflow-auto">
@@ -268,7 +268,7 @@ export const FileDiffPanel: FC<FileDiffPanelProps> = ({
             </div>
           </div>
           <div className="w-1/2 min-w-0">
-            <div className="sticky top-0 border-b border-border bg-background px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            <div className="sticky top-0 border-b border-border bg-popover px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
               修改后
             </div>
             <div className="max-h-full overflow-auto">

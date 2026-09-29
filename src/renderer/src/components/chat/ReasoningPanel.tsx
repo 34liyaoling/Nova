@@ -58,7 +58,7 @@ export const ReasoningPanel: FC<ReasoningPanelProps> = ({ content, isStreaming }
       </button>
 
       <Collapse open={!collapsed} className="pl-6">
-        <pre className="whitespace-pre-wrap break-words border-l border-border pl-3 pb-1 text-[13px] italic leading-relaxed text-muted-foreground">
+        <pre className="whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 text-[13px] italic leading-relaxed text-muted-foreground">
           {content}
         </pre>
       </Collapse>

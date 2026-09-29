@@ -51,22 +51,34 @@
     --accent-foreground: 79 70 229;
     --destructive: 239 68 68;
     --destructive-foreground: 255 255 255;
-    --border: 231 233 238;
+    --border: 226 229 237;
     --input: 245 246 248;
     --ring: 107 76 255;
+
+    /* 表面梯级：轨道(243) → 画布(255) → 凹槽(246) → 卡片(255+描边+投影) → 浮层(255+重投影)
+       此前轨道与画布只差 2/255，三栏读起来是同一张纸。这里把每一档拉开到肉眼可辨。 */
+    --surface-sunken: 246 246 249;
+    --border-strong: 212 216 226;
     --chart-1: 107 76 255;
     --chart-2: 96 165 250;
     --chart-3: 52 211 153;
     --chart-4: 251 191 36;
     --chart-5: 244 114 182;
-    --sidebar: 248 248 249;
+    --sidebar: 243 243 247;
     --sidebar-foreground: 17 24 39;
     --sidebar-primary: 107 76 255;
     --sidebar-primary-foreground: 255 255 255;
-    --sidebar-accent: 236 236 239;
+    --sidebar-accent: 234 234 240;
     --sidebar-accent-foreground: 17 24 39;
-    --sidebar-border: 231 233 238;
+    --sidebar-border: 226 229 237;
     --sidebar-ring: 107 76 255;
+
+    /* 高度令牌：卡片/浮层只引用这三档，避免散落的 shadow-sm / shadow-lg 各自漂移。
+       浅色下靠「描边 + 极轻投影」表达抬起，投影要留足 blur —— 收太紧会变成一条硬
+       阴影边，和描边叠在一起就成了双线。 */
+    --elevation-1: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 1px rgb(16 24 40 / 0.04);
+    --elevation-2: 0 2px 4px rgb(16 24 40 / 0.06), 0 6px 16px rgb(16 24 40 / 0.07);
+    --elevation-3: 0 8px 28px rgb(16 24 40 / 0.13), 0 2px 6px rgb(16 24 40 / 0.07);
 
     /* 动效令牌：所有过渡只引用这几个值，避免散落的 0.2s / 0.25s / 0.3s 各自漂移 */
     --motion-fast: 120ms;
@@ -82,36 +94,45 @@
     /* Trae Dark Mode */
     --background: 17 17 19;
     --foreground: 228 229 233;
-    --card: 24 24 27;
+    --card: 28 28 32;
     --card-foreground: 228 229 233;
-    --popover: 28 28 31;
+    --popover: 36 36 41;
     --popover-foreground: 228 229 233;
     --primary: 124 101 255;
     --primary-foreground: 255 255 255;
-    --secondary: 45 45 50;
+    --secondary: 40 40 45;
     --secondary-foreground: 228 229 233;
-    --muted: 39 39 43;
+    --muted: 36 36 40;
     --muted-foreground: 161 161 170;
     --accent: 60 48 133;
     --accent-foreground: 200 192 255;
     --destructive: 239 68 68;
     --destructive-foreground: 255 255 255;
-    --border: 43 43 47;
+    --border: 44 44 50;
     --input: 39 39 43;
     --ring: 124 101 255;
+
+    /* 深色下「抬起」= 更亮，方向与浅色相反，但规则一致：画布永远比轨道亮 */
+    --surface-sunken: 22 22 26;
+    --border-strong: 58 58 65;
     --chart-1: 124 101 255;
     --chart-2: 96 165 250;
     --chart-3: 52 211 153;
     --chart-4: 251 191 36;
     --chart-5: 244 114 182;
-    --sidebar: 24 24 27;
+    --sidebar: 21 21 25;
     --sidebar-foreground: 228 229 233;
     --sidebar-primary: 124 101 255;
     --sidebar-primary-foreground: 255 255 255;
-    --sidebar-accent: 44 44 49;
+    --sidebar-accent: 38 38 43;
     --sidebar-accent-foreground: 228 229 233;
-    --sidebar-border: 43 43 47;
+    --sidebar-border: 44 44 50;
     --sidebar-ring: 124 101 255;
+
+    /* 深色投影要压得住，否则卡片与画布之间只剩描边可辨 */
+    --elevation-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --elevation-2: 0 2px 6px rgb(0 0 0 / 0.45), 0 8px 20px rgb(0 0 0 / 0.35);
+    --elevation-3: 0 10px 32px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
   }
 }
 
@@ -425,7 +446,7 @@
    - body 是窗口底与内容之间的最后一层实底，不让开就把材质整片盖住；
    - TopBar / Sidebar 自己画了 bg-background / bg-sidebar，让开才透得出材质。
 
-   正文区不在此列：它由 App.tsx 里 <main> 的 bg-background 兜底，恒为不透明。
+   正文区不在此列：它由 App.tsx 里 <main> 的 bg-card 兜底，恒为不透明。
    卡片（bg-card）、浮层（bg-popover）、弹窗、Toast 同样一律不透明 —— 材质只做
    窗口底衬，不作为内容背景。
    ────────────────────────────────────────────────────────────────────────── */

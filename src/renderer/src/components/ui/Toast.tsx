@@ -91,7 +91,7 @@ function ToastRow({
         if (leaving) onRemove(toast.id)
       }}
       className={cn(
-        'flex items-center gap-3 rounded-lg border px-4 py-3 shadow-lg',
+        'flex items-center gap-3 rounded-lg border px-4 py-3 shadow-elevation-3',
         leaving ? 'motion-toast-out' : 'motion-toast-in',
         config.border
       )}

@@ -54,7 +54,7 @@ const RecoveryButton: FC<{
     type="button"
     onClick={onClick}
     disabled={disabled}
-    className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
+    className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground shadow-elevation-1 transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
   >
     {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : icon}
     {children}
@@ -192,7 +192,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
         <div className="min-w-0 flex-1 pt-0.5">
           {/* 并行子代理总览：≥2 个时才出现，让用户一眼知道「同时几件事在做、几个在等」 */}
           {activeAgents.length >= 2 ? (
-            <div className="motion-pop-in mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5">
+            <div className="motion-pop-in mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5">
               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Bot className="h-3.5 w-3.5 shrink-0" />
                 {queuedCount > 0

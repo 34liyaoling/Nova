@@ -38,10 +38,12 @@ function ConversationItemComponent({
       onClick={onClick}
       onContextMenu={(e) => e.preventDefault()}
       className={cn(
-        'group relative cursor-pointer rounded-md py-1.5 pl-2 pr-1 transition-colors duration-fast ease-standard',
+        // 选中态卡片化：会话项从轨道里「浮」出来 —— 底面提亮到画布色 + 描边 + 一档高度。
+        // 未选中时也保留 1px 边框（透明），否则选中/未选中之间会有 1px 的高度跳动。
+        'group relative cursor-pointer rounded-md border py-1.5 pl-2 pr-1 transition-colors duration-fast ease-standard',
         isActive
-          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-          : 'hover:bg-sidebar-accent/60',
+          ? 'border-border bg-card text-foreground shadow-elevation-1'
+          : 'border-transparent hover:bg-sidebar-accent/60',
         removing && 'motion-fade-out pointer-events-none'
       )}
     >

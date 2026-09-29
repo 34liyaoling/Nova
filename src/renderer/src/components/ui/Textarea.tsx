@@ -9,7 +9,7 @@ import { cn } from '@/utils/cn'
 
 const variantClasses = {
   default: 'border border-border bg-input',
-  quiet: 'border border-transparent bg-muted/50'
+  quiet: 'border border-transparent bg-surface-sunken'
 }
 
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {

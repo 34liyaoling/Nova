@@ -29,7 +29,7 @@ function Trigger({
   return (
     <div
       className={cn(
-        'inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-sm transition-colors',
+        'inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-sm shadow-elevation-1 transition-colors',
         disabled ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-accent/5',
         className
       )}

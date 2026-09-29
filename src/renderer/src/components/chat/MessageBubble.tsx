@@ -204,7 +204,7 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
       <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent-foreground">
         <IconToolGeneric className="h-3.5 w-3.5" />
       </div>
-      <div className="min-w-0 flex-1 rounded-lg border border-accent/40 bg-accent/20">
+      <div className="min-w-0 flex-1 rounded-lg border border-accent/40 bg-accent/20 shadow-elevation-1">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
@@ -224,7 +224,7 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
           />
         </button>
         <Collapse open={expanded}>
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words px-3 pb-3 font-mono text-xs leading-relaxed text-muted-foreground">
+          <pre className="mx-3 mb-3 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground">
             {message.content}
           </pre>
         </Collapse>

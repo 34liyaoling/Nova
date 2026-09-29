@@ -23,6 +23,8 @@ export default {
         destructive: 'rgb(var(--destructive) / <alpha-value>)',
         'destructive-foreground': 'rgb(var(--destructive-foreground) / <alpha-value>)',
         border: 'rgb(var(--border) / <alpha-value>)',
+        'border-strong': 'rgb(var(--border-strong) / <alpha-value>)',
+        'surface-sunken': 'rgb(var(--surface-sunken) / <alpha-value>)',
         input: 'rgb(var(--input) / <alpha-value>)',
         ring: 'rgb(var(--ring) / <alpha-value>)',
         sidebar: 'rgb(var(--sidebar) / <alpha-value>)',
@@ -57,6 +59,8 @@ export default {
         // 代码块 / 计时 / 工具参数 / 路径——本地内嵌 latin 子集
         mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace']
       },
+      // 还原到项目原有尺度。上一轮为了「锐化」整体收紧到 6/9/12，结果整个界面直角
+      // 化得发方 —— 隔离感其实由表面色阶负责，不该让圆角来承担。
       borderRadius: {
         DEFAULT: '8px',
         sm: '6px',
@@ -65,6 +69,12 @@ export default {
         xl: '16px',
         '2xl': '20px',
         '3xl': '24px'
+      },
+      // 高度三档，值来自 index.css 的 --elevation-*（随主题切换）
+      boxShadow: {
+        'elevation-1': 'var(--elevation-1)',
+        'elevation-2': 'var(--elevation-2)',
+        'elevation-3': 'var(--elevation-3)'
       },
       transitionDuration: {
         fast: 'var(--motion-fast)',

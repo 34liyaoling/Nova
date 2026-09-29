@@ -55,7 +55,7 @@ const RetryNoticeBar: FC<{ notice: RetryNotice }> = ({ notice }) => {
   }, [toggleRetryBranch])
 
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs">
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-xs">
       <span className="flex items-center gap-1.5 text-muted-foreground">
         <IconCheckpointFork className="h-3.5 w-3.5 shrink-0" />
         {viewingFailed
@@ -316,7 +316,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
             onClick={handleBackToBottom}
             aria-label="回到最新消息"
             title="回到最新消息"
-            className="motion-pop-in flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs text-foreground shadow-md transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/50"
+            className="motion-pop-in flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs text-foreground shadow-elevation-2 transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/50"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             {hasNewWhileAway ? (

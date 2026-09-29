@@ -115,9 +115,9 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
 
   // ── Loading state (only shown before any data has arrived) ──────────
   // 骨架行：外框照抄真实结构 —— 容器与真实列表一致，分组头占位 + 会话项占位。
-  // 会话项外框照抄 ConversationItem（rounded-md py-1.5 pl-2 pr-1），内层用 h-5
-  // 撑到与真实行同高（真实行的行高由 20px 的更多按钮决定），因此骨架与真实行
-  // 严格同高；项间同用 gap-0.5，不挤在一起。
+  // 会话项外框照抄 ConversationItem（rounded-md border py-1.5 pl-2 pr-1），内层用
+  // h-5 撑到与真实行同高（真实行的行高由 20px 的更多按钮决定），因此骨架与真实行
+  // 严格同高；项间同用 gap-1，不挤在一起。
   if (isLoadingList && conversations.length === 0) {
     return (
       <div
@@ -128,9 +128,12 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
         <div className="flex flex-col gap-3">
           <div>
             <div className="skeleton mb-1 h-5 w-24 rounded" />
-            <div className="flex flex-col gap-0.5 pl-4">
+            <div className="flex flex-col gap-1 pl-4">
               {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="rounded-md py-1.5 pl-2 pr-1">
+                <div
+                  key={i}
+                  className="rounded-md border border-transparent py-1.5 pl-2 pr-1"
+                >
                   <div className="flex h-5 items-center">
                     <div className="skeleton h-3.5 w-[60%] rounded" />
                   </div>
@@ -208,7 +211,7 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
               </button>
 
               <Collapse open={!isCollapsed} className="mt-1 pl-4">
-                <div className="flex flex-col gap-0.5">
+                <div className="flex flex-col gap-1">
                   {group.items.map((conversation) => (
                     <ConversationItem
                       key={conversation.id}

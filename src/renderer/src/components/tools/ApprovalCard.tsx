@@ -129,7 +129,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   // 让用户看到「这个决定已被记录」，再由 useEffect 自动收起。
   if (!pendingApproval && settled) {
     return (
-      <div className="motion-pop-in rounded-xl border border-border bg-card p-3.5 shadow-sm">
+      <div className="motion-pop-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-1">
         <div className="flex items-start gap-2.5">
           <span
             className={cn(
@@ -170,7 +170,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   // 后端没有「重新请求授权」接口，需由模型重新发起工具调用，故引导用户继续对话。
   if (!pendingApproval && approvalExpired) {
     return (
-      <div className="fade-in rounded-xl border border-border bg-card p-3.5 shadow-sm">
+      <div className="fade-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-1">
         <div className="flex items-start gap-2.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
             <Clock className="h-4 w-4" />
@@ -197,7 +197,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   return (
     <div
       className={cn(
-        'fade-in rounded-xl border bg-card p-3.5 shadow-sm',
+        'fade-in rounded-xl border bg-card p-3.5 shadow-elevation-1',
         isDangerous ? 'border-destructive/40' : 'border-border'
       )}
     >
@@ -243,8 +243,8 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
 
       {/* ── 参数：等宽、可滚动，长命令不撑破卡片 ── */}
       {args.length > 0 ? (
-        <div className="mt-3 overflow-hidden rounded-lg border border-border/70 bg-muted/40">
-          <dl className="max-h-[220px] space-y-1 overflow-auto px-3 py-2.5 font-mono text-xs">
+        <div className="mt-3 overflow-hidden rounded-lg border border-border/70 bg-surface-sunken">
+          <dl className="max-h-[220px] space-y-2 overflow-auto px-3 py-2.5 font-mono text-xs">
             {args.map((arg) => (
               <div key={arg.key} className="flex gap-2">
                 <dt className="shrink-0 text-muted-foreground">{arg.key}</dt>

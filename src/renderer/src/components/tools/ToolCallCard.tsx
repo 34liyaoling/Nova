@@ -312,7 +312,7 @@ export function ToolCallCard({
         <div className="pt-1">
           {/* Arguments (the "what produced this") */}
           {hasArgs && (
-            <dl className="space-y-0.5">
+            <dl className="space-y-2">
               {args.map((arg) => (
                 <div key={arg.key} className="flex gap-2 py-0.5 text-xs">
                   <dt className="shrink-0 font-medium text-muted-foreground">
@@ -341,7 +341,7 @@ export function ToolCallCard({
               </p>
               <pre
                 className={cn(
-                  'max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 px-3 py-2 font-mono text-xs leading-relaxed',
+                  'max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed',
                   status === 'error'
                     ? 'text-red-600 dark:text-red-400'
                     : 'text-foreground'

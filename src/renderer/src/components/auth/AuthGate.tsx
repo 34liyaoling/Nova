@@ -41,7 +41,7 @@ export function AuthGate({ children }: AuthGateProps) {
   // ── Loading screen ────────────────────────────────────────────────
   if (!sessionChecked) {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center gap-6 bg-background">
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-6 border border-border bg-background">
         <div className="flex flex-col items-center gap-4">
           <div className="flex items-center gap-2">
             <Sparkles className="h-8 w-8 text-accent" />

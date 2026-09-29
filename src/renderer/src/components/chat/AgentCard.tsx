@@ -133,7 +133,7 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
   const hasSteps = node.steps.length > 0
 
   return (
-    <div className="mb-2 rounded-xl border bg-muted/30">
+    <div className="mb-2 rounded-xl border border-border bg-card shadow-elevation-1">
       {/* ── 卡片头部：身份 + 状态 ─────────────────────────────────────── */}
       <div className="flex items-center gap-2 px-3 py-2">
         <Avatar node={node} />

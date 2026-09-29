@@ -33,3 +33,6 @@ export type { TabsProps, TabItem } from './Tabs'
 
 export { Collapse } from './Collapse'
 export type { CollapseProps } from './Collapse'
+
+export { SectionLabel } from './SectionLabel'
+export type { SectionLabelProps } from './SectionLabel'

@@ -159,7 +159,7 @@ export function Dropdown({
   }
 
   const panelBase =
-    'motion-pop-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-lg'
+    'motion-pop-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-elevation-3'
 
   const panelOrigin =
     side === 'top'

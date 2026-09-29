@@ -22,7 +22,7 @@ export function AuthPage() {
   const [activeTab, setActiveTab] = useState('login')
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center overflow-hidden bg-gradient-to-b from-background to-muted">
+    <div className="flex h-screen w-screen items-center justify-center overflow-hidden border border-border bg-gradient-to-b from-background to-muted">
       <div className="w-full max-w-[420px] px-6">
         {/* Branding */}
         <div className="mb-8 flex flex-col items-center gap-2">
@@ -36,7 +36,7 @@ export function AuthPage() {
         </div>
 
         {/* Auth card */}
-        <div className="rounded-2xl border border-border bg-card p-8 shadow-xl">
+        <div className="rounded-xl border border-border bg-card p-8 shadow-elevation-2">
           <Tabs
             tabs={AUTH_TABS}
             value={activeTab}

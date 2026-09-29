@@ -233,13 +233,15 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   }))
 
   return (
-    <div className="shrink-0 border-t border-border bg-background px-4 pb-3 pt-2.5">
+    <div className="shrink-0 border-t border-border-strong bg-background px-4 pb-3 pt-2.5">
       <div className="mx-auto max-w-3xl">
-        {/* ── Composer container ───────────────────────────────────────── */}
+        {/* ── Composer container ─────────────────────────────────────────
+            输入框是正文画布上唯一「抬起来」的容器：画布是白的，它也白，所以靠
+            加重的描边 + 投影与画布分开；聚焦时投影再加一档，让当前焦点所在有物理感。 */}
         <div
           className={cn(
-            'rounded-2xl border border-border bg-card p-2 shadow-sm transition-colors',
-            'focus-within:border-primary/50 focus-within:shadow-md'
+            'rounded-2xl border border-border-strong bg-card p-2 shadow-elevation-2 transition-all',
+            'focus-within:border-primary/60 focus-within:shadow-elevation-3'
           )}
         >
           <textarea
@@ -337,7 +339,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                   className={cn(
                     'flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all',
                     canSend
-                      ? 'bg-primary text-primary-foreground shadow-sm hover:opacity-90'
+                      ? 'bg-primary text-primary-foreground shadow-elevation-1 hover:opacity-90'
                       : 'bg-muted text-muted-foreground/50'
                   )}
                 >

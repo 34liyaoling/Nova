@@ -67,7 +67,7 @@ export const ChatView: FC = () => {
   return (
     <div className="flex h-full flex-col">
       {/* Conversation header */}
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-4">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-4">
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
         {/* display 位：会话标题是这份「文档」的标题，提到 16px + 衬线。
             未提到 18px —— 它在 44px 工具条里、右侧还有两个图标按钮，再大就臃肿。 */}

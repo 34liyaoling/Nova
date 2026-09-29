@@ -115,7 +115,7 @@ function CheckpointRow({
       disabled={!recoverable}
       title={recoverable ? undefined : '该检查点缺少快照锚点，不可回溯'}
       className={cn(
-        'flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors',
+        'flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left shadow-elevation-1 transition-colors',
         recoverable
           ? 'border-border bg-card hover:border-accent hover:bg-accent/5'
           : 'cursor-not-allowed border-border bg-card opacity-50'
@@ -433,7 +433,7 @@ export function CheckpointList({
           </div>
 
           {confirmCp && (
-            <div className="rounded-md bg-muted/50 px-3 py-2">
+            <div className="rounded-md bg-surface-sunken px-3 py-2">
               <p className="text-xs text-muted-foreground">检查点</p>
               <p className="mt-0.5 text-sm font-medium text-foreground">
                 {confirmCp.label || CHECKPOINT_LABEL_MAP[confirmCp.checkpointType]}

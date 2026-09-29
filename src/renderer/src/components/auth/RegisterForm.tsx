@@ -234,7 +234,7 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
       />
 
       {/* Verify-type toggle */}
-      <div className="flex gap-1 rounded-lg bg-muted/50 p-1">
+      <div className="flex gap-1 rounded-lg bg-surface-sunken p-1">
         {(['email', 'phone'] as const).map((type) => (
           <button
             key={type}
@@ -247,7 +247,7 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
             className={cn(
               'flex-1 rounded-md py-1.5 text-sm font-medium transition-colors',
               verifyType === type
-                ? 'bg-background text-foreground shadow-sm'
+                ? 'bg-card text-foreground shadow-elevation-1'
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >

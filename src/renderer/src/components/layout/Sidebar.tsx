@@ -11,7 +11,7 @@ import {
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { Avatar, Dropdown, showToast, type DropdownItem } from '@/components/ui'
+import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/components/ui'
 import { ConversationList } from './ConversationList'
 import { cn } from '@/utils/cn'
 
@@ -107,7 +107,10 @@ export function Sidebar() {
   ]
 
   return (
-    <aside className="mica-surface flex w-[250px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-colors duration-slow ease-standard">
+    // 分界线用最轻的 border：侧栏(243)与正文画布(255)之间已经有 12/255 的表面色阶，
+    // 色阶才是主要的分离手段，这条线只是补一条硬边。用 strong 会变成双重强调，
+    // 整块界面就被切成三个硬格子 —— 这正是「分割太明显」的来源。
+    <aside className="mica-surface flex w-[250px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground transition-colors duration-slow ease-standard">
       {/* ── Primary navigation ────────────────────────────────────────── */}
       <nav className="space-y-0.5 px-2 pt-2">
         {NAV_ITEMS.map((item) => (
@@ -128,9 +131,7 @@ export function Sidebar() {
 
       {/* ── Task list section header ──────────────────────────────────── */}
       <div className="mt-3 flex items-center justify-between px-3">
-        <span className="text-xs font-semibold text-muted-foreground">
-          任务列表
-        </span>
+        <SectionLabel>任务列表</SectionLabel>
         <div className="flex items-center gap-0.5">
           <button
             type="button"

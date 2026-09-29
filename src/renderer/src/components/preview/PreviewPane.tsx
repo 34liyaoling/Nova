@@ -117,11 +117,11 @@ const ArtifactSummary: FC<{ messages: Message[] }> = ({ messages }) => {
   }
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {artifacts.map((a, i) => (
         <div
           key={i}
-          className="rounded-md border border-border px-2.5 py-2 text-xs"
+          className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs shadow-elevation-1"
         >
           <div className="flex items-center gap-1.5">
             <IconArtifact className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -232,7 +232,7 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
         {result ? (
           <pre
             className={cn(
-              'max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 px-3 py-2 font-mono text-xs leading-relaxed',
+              'max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed',
               status === 'error'
                 ? 'text-red-600 dark:text-red-400'
                 : 'text-foreground'
@@ -259,7 +259,7 @@ const InspectorBody: FC<{ view: InspectedStepData }> = ({ view }) => {
     const content = view.content ?? ''
     if (!content.trim()) return <NoData />
     return (
-      <pre className="whitespace-pre-wrap break-words rounded-md bg-muted/40 px-3 py-2 text-[13px] italic leading-relaxed text-muted-foreground">
+      <pre className="whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 text-[13px] italic leading-relaxed text-muted-foreground">
         {content}
       </pre>
     )
@@ -336,7 +336,9 @@ export const PreviewPane: FC = () => {
   return (
     <aside
       className={cn(
-        'flex shrink-0 flex-col border-l border-border bg-background',
+        // 右栏是「轨道」而非画布：与左栏同色、比正文画布沉一档，三栏才有前后关系。
+        // 分界线同左栏，用最轻的 border —— 色阶负责分离，线只补一条硬边。
+        'flex shrink-0 flex-col border-l border-border bg-sidebar',
         'transition-[width] duration-base ease-standard',
         previewOpen ? 'w-[340px]' : 'w-10'
       )}
@@ -416,7 +418,7 @@ export const PreviewPane: FC = () => {
           >
             {messages.length === 0 && !inspectedStep ? (
               <div className="flex flex-col items-center justify-center gap-2 px-4 pt-14 text-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-elevation-1">
                   <PanelRightOpen className="h-5 w-5" />
                 </div>
                 <p className="text-xs text-muted-foreground">
