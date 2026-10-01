@@ -152,6 +152,9 @@ export function Sidebar() {
         <Dropdown
           align="left"
           side="top"
+          // 点击区撑满页脚可用宽度(250 - 2×8 = 234px)，与上方 232px 的面板基本齐平，
+          // 否则触发区会收缩成「头像+文字」的自然宽度，比面板窄一截。
+          fullWidth
           panelClassName="w-[232px]"
           trigger={
             <div className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-3 transition-colors duration-fast ease-standard hover:bg-sidebar-accent">

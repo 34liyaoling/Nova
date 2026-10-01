@@ -30,6 +30,12 @@ export interface DropdownProps {
   side?: 'bottom' | 'top'
   /** Extra classes for the popup panel (e.g. sizing the width). */
   panelClassName?: string
+  /**
+   * 触发区是否撑满容器宽度。默认 false —— 触发区按内容收缩包裹（模型选择、
+   * 会话行 ⋯、输入框附件等内联场景都依赖这一点）。侧栏底部用户区这类
+   * "整行可点"的场景传 true，避免点击区只有文字那么宽。
+   */
+  fullWidth?: boolean
 }
 
 export function Dropdown({
@@ -38,6 +44,7 @@ export function Dropdown({
   align = 'left',
   side = 'bottom',
   panelClassName = '',
+  fullWidth = false,
 }: DropdownProps) {
   const [open, setOpen] = useState(false)
   const [openSub, setOpenSub] = useState<number | null>(null)
@@ -204,7 +211,7 @@ export function Dropdown({
     )
 
   return (
-    <div ref={containerRef} className="relative inline-block">
+    <div ref={containerRef} className={cn('relative', fullWidth ? 'block w-full' : 'inline-block')}>
       <div
         ref={triggerRef}
         role="button"
@@ -213,7 +220,7 @@ export function Dropdown({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         onKeyDown={handleTriggerKeyDown}
-        className="inline-flex cursor-pointer"
+        className={cn('cursor-pointer', fullWidth ? 'flex w-full' : 'inline-flex')}
       >
         {trigger}
       </div>
