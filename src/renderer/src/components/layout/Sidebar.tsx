@@ -178,7 +178,8 @@ export function Sidebar() {
       <ConversationList />
 
       {/* ── Footer: user menu ─────────────────────────────────────────── */}
-      <div className="border-t border-sidebar-border px-2 py-2.5">
+      {/* 不画上边界横线：用户菜单本体（头像 + 用户名 + 悬停底色）已足以与上方列表区分。 */}
+      <div className="px-2 py-2.5">
         <Dropdown
           align="left"
           side="top"
