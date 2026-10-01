@@ -161,14 +161,17 @@ function createWindow(): void {
     title: 'Nova - AI Assistant',
     show: false,
     autoHideMenuBar: true,
-    // 窗口底：Mica 可用时交给系统材质，且**刻意不传 `backgroundColor`** ——
-    // 非 layered 窗口的帧色走 COLORREF，没有 alpha 位，带 alpha 的色值会被丢掉；
-    // 而 Electron 检测到 backdrop 后会自己把内容底色设成全透明，传了反而多余。
-    // 不可用时（Win10 及以下 / macOS / Linux）给与 --background 同源的实色兜底，
-    // 否则会露出黑底。
-    ...(MICA_ENABLED
-      ? { backgroundMaterial: 'mica' as const }
-      : { backgroundColor: windowBackground() }),
+    // 窗口底：Mica 可用时交给系统材质，同时**保留一层不透明的主题底色兜底**。
+    //
+    // 为什么 Mica 时也要给 `backgroundColor`：Electron 33 存在已知 bug
+    // （electron#45456，官方在 34/35 才修复）—— Windows 上带 backgroundMaterial 的
+    // 窗口一旦最大化就会丢失材质效果。材质一丢，渲染层刻意让开的那些透明区域
+    // （body / TopBar / Sidebar）背后就没有任何底色，合成结果是纯黑，且退出最大化
+    // 也不会自行恢复。有了这层不透明帧色，最差也只是退化成主题底色，不会出现黑块。
+    //
+    // 帧色走 COLORREF、没有 alpha 位，所以必须是与 --background 同源的不透明色。
+    backgroundColor: windowBackground(),
+    ...(MICA_ENABLED ? { backgroundMaterial: 'mica' as const } : {}),
     // 标题栏：Windows/Linux 用 hidden + 原生叠层按钮（保住 Snap Layouts）；
     // macOS 用 hidden + trafficLightPosition 把红绿灯垂直居中到 48px 条内
     // （hiddenInset 是固定位移、不接收该选项，在 48px 条里会偏上）。
@@ -211,6 +214,23 @@ function createWindow(): void {
   // 叠层按钮由系统绘制，但其底色/字体色是应用给的静态值，不会自己跟随主题，
   // 因此窗口重建时要重新上一次色。
   applyTitleBarOverlay(mainWindow)
+
+  // 最大化 / 还原 / 全屏切换时重新下发一次材质与叠层配色。
+  //
+  // 起因同上：Electron 33 的 backgroundMaterial 在最大化后会丢失（#45456）。
+  // 这里在状态变化的每个时机都重新应用一次，尽量把材质救回来；即便救不回，
+  // 窗口构造里的 backgroundColor 也已兜住，不会出现黑块。
+  const reapplyChrome = (): void => {
+    if (MICA_ENABLED && typeof mainWindow.setBackgroundMaterial === 'function') {
+      mainWindow.setBackgroundMaterial('mica')
+    }
+    applyTitleBarOverlay(mainWindow)
+  }
+  mainWindow.on('maximize', reapplyChrome)
+  mainWindow.on('unmaximize', reapplyChrome)
+  mainWindow.on('restore', reapplyChrome)
+  mainWindow.on('enter-full-screen', reapplyChrome)
+  mainWindow.on('leave-full-screen', reapplyChrome)
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
     // 协议白名单：仅允许 http/https/mailto 交由系统打开，其余协议一律拒绝，
@@ -303,7 +323,14 @@ app.whenReady().then(async () => {
   // 系统亮暗变化（themeSource 为 'system' 时）或渲染层改主题后都会触发，
   // 统一在这里把叠层重新上色。
   nativeTheme.on('updated', () => {
-    for (const win of BrowserWindow.getAllWindows()) applyTitleBarOverlay(win)
+    for (const win of BrowserWindow.getAllWindows()) {
+      // 兜底帧色必须跟着主题走：材质丢失时露出的正是它，不同步会出现
+      // 「深色界面 + 浅色兜底」的错配。
+      if (typeof win.setBackgroundColor === 'function') {
+        win.setBackgroundColor(windowBackground())
+      }
+      applyTitleBarOverlay(win)
+    }
   })
 
   // 不挂应用菜单栏；编辑类快捷键（复制/粘贴/全选）仍由 Chromium 内建处理。
