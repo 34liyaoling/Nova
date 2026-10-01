@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   Plus,
   Sun,
@@ -6,12 +6,14 @@ import {
   Palette,
   Monitor,
   UserRound,
+  LogIn,
   LogOut,
 } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/components/ui'
+import { AuthDialog } from '@/components/auth/AuthDialog'
 import { ConversationList } from './ConversationList'
 import { cn } from '@/utils/cn'
 
@@ -42,6 +44,18 @@ export function Sidebar() {
   const { user, logout } = useAuthStore()
   const theme = useWorkspaceStore((s) => s.theme)
   const setTheme = useWorkspaceStore((s) => s.setTheme)
+
+  // 登录弹窗：未登录时的入口在这里，登录页本身已从整页改为弹窗。
+  const [authOpen, setAuthOpen] = useState(false)
+
+  // 会话过期（后端令牌失效、刷新也救不回来）时自动弹出登录框，省得用户自己找入口。
+  // 注意只监听 `auth:session-expired`：主动点「退出登录」不会发这个事件，
+  // 否则刚退出就会又被弹窗打断。
+  useEffect(() => {
+    const handleExpired = () => setAuthOpen(true)
+    window.addEventListener('auth:session-expired', handleExpired)
+    return () => window.removeEventListener('auth:session-expired', handleExpired)
+  }, [])
   const handleNewConversation = () => {
     // 只清空当前会话，回到空状态；真正创建延迟到发送第一条消息时（ChatInput）
     startNewConversation()
@@ -61,49 +75,65 @@ export function Sidebar() {
 
   const noop = () => {}
   const accountLabel = user ? `${user.username} · ${user.userAccount}` : '未登录'
+
+  // 主题项两种状态下都要有：未登录也能切主题（纯本地偏好，不依赖后端）。
+  const themeItem: DropdownItem = {
+    label: '主题',
+    icon: <Palette className="h-4 w-4" />,
+    onClick: noop,
+    submenu: [
+      {
+        label: '亮色',
+        icon: <Sun className="h-4 w-4" />,
+        active: theme === 'light',
+        onClick: () => setTheme('light'),
+      },
+      {
+        label: '深色',
+        icon: <Moon className="h-4 w-4" />,
+        active: theme === 'dark',
+        onClick: () => setTheme('dark'),
+      },
+      {
+        label: '跟随系统',
+        icon: <Monitor className="h-4 w-4" />,
+        active: theme === 'system',
+        onClick: () => setTheme('system'),
+      },
+    ],
+  }
+
+  // 未登录：首项就是登录入口，且不显示「退出登录」；
+  // 已登录：首项是账号信息（点击看详情），末项是退出登录。
   const menuItems: DropdownItem[] = [
-    {
-      label: accountLabel,
-      icon: <UserRound className="h-4 w-4" />,
-      onClick: () =>
-        showToast(
-          'info',
-          `${user?.username}（账号：${user?.userAccount}） 邮箱：${user?.email ?? '-'}`
-        ),
-    },
+    user
+      ? {
+          label: accountLabel,
+          icon: <UserRound className="h-4 w-4" />,
+          onClick: () =>
+            showToast(
+              'info',
+              `${user.username}（账号：${user.userAccount}） 邮箱：${user.email ?? '-'}`
+            ),
+        }
+      : {
+          label: '登录 / 注册',
+          icon: <LogIn className="h-4 w-4" />,
+          onClick: () => setAuthOpen(true),
+        },
     { separator: true, label: '', onClick: noop },
-    {
-      label: '主题',
-      icon: <Palette className="h-4 w-4" />,
-      onClick: noop,
-      submenu: [
-        {
-          label: '亮色',
-          icon: <Sun className="h-4 w-4" />,
-          active: theme === 'light',
-          onClick: () => setTheme('light'),
-        },
-        {
-          label: '深色',
-          icon: <Moon className="h-4 w-4" />,
-          active: theme === 'dark',
-          onClick: () => setTheme('dark'),
-        },
-        {
-          label: '跟随系统',
-          icon: <Monitor className="h-4 w-4" />,
-          active: theme === 'system',
-          onClick: () => setTheme('system'),
-        },
-      ],
-    },
-    { separator: true, label: '', onClick: noop },
-    {
-      label: '退出登录',
-      icon: <LogOut className="h-4 w-4" />,
-      danger: true,
-      onClick: () => void logout(),
-    },
+    themeItem,
+    ...(user
+      ? ([
+          { separator: true, label: '', onClick: noop },
+          {
+            label: '退出登录',
+            icon: <LogOut className="h-4 w-4" />,
+            danger: true,
+            onClick: () => void logout(),
+          },
+        ] as DropdownItem[])
+      : []),
   ]
 
   return (
@@ -168,6 +198,9 @@ export function Sidebar() {
           }
           items={menuItems}
         />
+
+        {/* 登录/注册弹窗：未登录时的登录入口，以及会话过期时自动弹出。 */}
+        <AuthDialog isOpen={authOpen} onClose={() => setAuthOpen(false)} />
       </div>
     </aside>
   )

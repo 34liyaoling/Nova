@@ -63,6 +63,14 @@ export interface ConversationState {
 
   /** 乐观更新：发送时把用户消息立即追加到当前会话列表，等待后端落库后由 refresh 覆盖 */
   appendLocalUserMessage: (message: Message) => void
+
+  /**
+   * 清空会话相关数据（列表 / 当前会话 / 检查点 / 文件变更）。
+   * 登出或会话过期时调用：现在未登录也会停留在主界面，不清空就会把上一个
+   * 账号的会话内容留在界面上（既是脏数据也是隐私问题）。
+   * 本地偏好（当前系统、选中模型、主题）不属于这里，不重置。
+   */
+  reset: () => void
 }
 
 export const useConversationStore = create<ConversationState>((set, get) => ({
@@ -76,6 +84,19 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   checkpoints: [],
   isLoadingCheckpoints: false,
   fileChanges: null,
+
+  reset: () =>
+    set({
+      conversations: [],
+      isLoadingList: false,
+      currentConversation: null,
+      isLoadingDetail: false,
+      isLoadingOlder: false,
+      hasOlder: false,
+      checkpoints: [],
+      isLoadingCheckpoints: false,
+      fileChanges: null,
+    }),
 
   // ──────────────────────────────────────────────────────────────────────
   // loadConversations

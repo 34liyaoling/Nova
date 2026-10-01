@@ -48,10 +48,18 @@ export async function doRefresh(): Promise<string | null> {
 }
 
 /**
- * Clean up auth state and notify the app to redirect to login.
+ * 清理认证状态并广播登出。
+ *
+ * `expired` 用来区分两种「变回未登录」：
+ *  - true ：本来持有 refreshToken，但刷新失败了（满 7 天没用过 / 服务端换了
+ *           JWT_SECRET / 令牌被拉黑）—— 这是真正的「会话过期」，额外广播
+ *           `auth:session-expired`，供界面自动弹出登录框；
+ *  - false：本来就没有 refreshToken（从未登录，或用户自己点了退出登录）——
+ *           只广播 `auth:logout`，不弹窗打扰。
  */
-function dispatchAuthLogout(): void {
+function dispatchAuthLogout(expired = false): void {
   void clearTokens()
+  if (expired) window.dispatchEvent(new CustomEvent('auth:session-expired'))
   window.dispatchEvent(new CustomEvent('auth:logout'))
 }
 
@@ -130,20 +138,23 @@ export async function apiFetch<T>(
   // other endpoints when the session is missing or expired.  We treat both
   // status codes as potential auth failures and attempt a token refresh.
   if ((response.status === 401 || response.status === 403) && !skipRefresh) {
+    // 刷新之前先看一眼有没有 refreshToken：有 → 刷新失败即「会话过期」；
+    // 没有 → 只是未登录。两者都清 token，但只有前者额外广播过期事件。
+    const hadRefreshToken = (await getRefreshToken()) !== null
     const newToken = await doRefresh()
     if (newToken !== null) {
       // Retry the original request with the refreshed cookie
       response = await executeFetch()
       if (response.status === 401 || response.status === 403) {
         // Still unauthorized after refresh — no more retries (prevent loops)
-        dispatchAuthLogout()
+        dispatchAuthLogout(true)
         throw new ApiRequestError(
           response.status,
           'Authentication failed after token refresh'
         )
       }
     } else {
-      dispatchAuthLogout()
+      dispatchAuthLogout(hadRefreshToken)
       throw new ApiRequestError(401, 'Session expired, please log in again')
     }
   }

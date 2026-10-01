@@ -1,68 +1,26 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { Sparkles } from 'lucide-react'
-import { Spinner } from '@/components/ui'
+import { useEffect, type ReactNode } from 'react'
 import { useAuthStore } from '@/stores/authStore'
-import { AuthPage } from '@/pages/AuthPage'
 
 interface AuthGateProps {
   children: ReactNode
 }
 
 /**
- * Top-level authentication gate.
+ * 认证门（已改为「不拦截」）。
  *
- * On mount it calls `useAuthStore.checkSession()` to see whether a valid
- * session cookie / refresh token still exists.  While that request is
- * in-flight a branded full-screen spinner is shown.  Once the check
- * resolves:
+ * 整页登录页已下线：未登录不再挡住整个应用，而是直接进主界面，登录/注册/找回
+ * 密码统一由左下角用户菜单里的入口唤起 <AuthDialog /> 完成。
  *
- *  - If authenticated → renders `children` (the main application).
- *  - If not authenticated → renders `<AuthPage />`.
- *
- * Because the gate subscribes to `isAuthenticated` reactively, any
- * successful login or registration from the `AuthPage` will automatically
- * flip the gate to showing the main app — no manual navigation needed.
+ * 所以这里只剩一件事：应用启动时调一次 checkSession()，用持久化的令牌换回当前
+ * 用户信息，决定用户菜单显示「未登录」还是「用户名 · 账号」。期间不渲染任何遮挡
+ * —— 主界面照常挂载，未登录时各请求由 App.tsx 跳过、由 ChatInput 禁用输入。
  */
 export function AuthGate({ children }: AuthGateProps) {
   const checkSession = useAuthStore((s) => s.checkSession)
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
-  const [sessionChecked, setSessionChecked] = useState(false)
 
   useEffect(() => {
-    let cancelled = false
-    checkSession().finally(() => {
-      if (!cancelled) setSessionChecked(true)
-    })
-    return () => {
-      cancelled = true
-    }
+    void checkSession()
   }, [checkSession])
 
-  // ── Loading screen ────────────────────────────────────────────────
-  if (!sessionChecked) {
-    return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center gap-6 border border-border bg-background">
-        <div className="flex flex-col items-center gap-4">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-8 w-8 text-accent" />
-            <span className="font-sans text-3xl font-semibold tracking-tight text-foreground">
-              Nova
-            </span>
-          </div>
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Spinner size="sm" />
-            <span>正在检查登录状态...</span>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  // ── Not authenticated → show auth page ────────────────────────────
-  if (!isAuthenticated) {
-    return <AuthPage />
-  }
-
-  // ── Authenticated → show the app ──────────────────────────────────
   return <>{children}</>
 }

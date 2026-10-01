@@ -6,20 +6,39 @@ import { PreviewPane } from '@/components/preview'
 import { ToastContainer } from '@/components/ui'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
+import { useAuthStore } from '@/stores/authStore'
 
 function MainApp(): JSX.Element {
   const loadSystems = useWorkspaceStore((s) => s.loadSystems)
   const loadModels = useWorkspaceStore((s) => s.loadModels)
+  const resetWorkspace = useWorkspaceStore((s) => s.reset)
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
   const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
-  const { loadConversations } = useConversationStore()
+  const { loadConversations, reset: resetConversations } = useConversationStore()
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
-  // Load workspace systems and models on app start
+  // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
+  // 会话/模型数据 —— 现在未登录也停在主界面，不清空就会把它们暴露在界面上。
+  // 已登录：拉取工作区系统、模型与会话列表。
+  // checkSession 是异步的：首帧尚未登录，拿到用户后本效应会因 isAuthenticated
+  // 变化再跑一次，那时才真正发请求。
   useEffect(() => {
+    if (!isAuthenticated) {
+      resetConversations()
+      resetWorkspace()
+      return
+    }
     loadSystems()
     loadModels()
     loadConversations()
-  }, [loadSystems, loadModels, loadConversations])
+  }, [
+    isAuthenticated,
+    loadSystems,
+    loadModels,
+    loadConversations,
+    resetConversations,
+    resetWorkspace,
+  ])
 
   // Re-sync persisted sandbox state to the main process on startup, so the
   // path-scope checks use the last chosen project root before any user action.

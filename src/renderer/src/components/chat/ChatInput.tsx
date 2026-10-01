@@ -20,6 +20,7 @@ import { cn } from '@/utils/cn'
 import { useChatStore } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
+import { useAuthStore } from '@/stores/authStore'
 import { Dropdown, showToast } from '@/components/ui'
 
 export interface ChatInputProps {
@@ -65,14 +66,19 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     (s) => s.startNewConversation
   )
   const loadConversations = useConversationStore((s) => s.loadConversations)
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
   const [value, setValue] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const isInputDisabled =
+  // 输入框被占用的原因分两类，提示语必须对应不同：
+  //  - 未登录：根本没有会话可发（后端一律 401），提示去左下角登录；
+  //  - 流式进行中 / 等授权 / 等工具结果：系统在忙或等你操作。
+  const isBusy =
     isStreaming ||
     streamingStatus === 'awaiting_approval' ||
     streamingStatus === 'awaiting_tool'
+  const isInputDisabled = isBusy || !isAuthenticated
   const showStop = isStreaming
   const canSend = value.trim().length > 0 && !isInputDisabled
 
@@ -84,6 +90,11 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       : streamingStatus === 'awaiting_tool'
         ? '正在执行工具…'
         : '正在生成回复…'
+  const inputPlaceholder = !isAuthenticated
+    ? '请先登录（左下角用户菜单 → 登录 / 注册）'
+    : isBusy
+      ? busyPlaceholder
+      : PLACEHOLDER
 
   const currentModel = models.find((m) => m.id === selectedModel)
 
@@ -250,7 +261,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isInputDisabled}
-            placeholder={isInputDisabled ? busyPlaceholder : PLACEHOLDER}
+            placeholder={inputPlaceholder}
             rows={1}
             className={cn(
               'w-full resize-none bg-transparent px-1.5 py-2 text-sm leading-relaxed text-foreground',

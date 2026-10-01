@@ -44,6 +44,11 @@ export interface WorkspaceState {
   setSandboxLevel: (level: SandboxLevel) => void
   setTheme: (theme: Theme) => void
   getToolsForCurrentSystem: () => ToolDefinition[]
+  /**
+   * 清空从后端拉取的工作区数据（系统列表 / 模型列表），登出或会话过期时调用。
+   * 本地偏好（currentSystemCode / selectedModel / theme / sandboxLevel）保留。
+   */
+  reset: () => void
 }
 
 function getInitialSystemCode(): string {
@@ -111,6 +116,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectPath: getInitialProjectPath(),
   sandboxLevel: getInitialSandboxLevel(),
   theme: getInitialTheme(),
+
+  reset: () =>
+    set({ systems: [], models: [], isLoadingSystems: false, isLoadingModels: false }),
 
   loadSystems: async () => {
     set({ isLoadingSystems: true })
