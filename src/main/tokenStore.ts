@@ -61,6 +61,15 @@ function decrypt(value: string | null): string | null {
 }
 
 /**
+ * 一次性写入 access + refresh（加密后落盘）。
+ * 供网页登录（webLogin.ts）在主进程里直接落地兑换来的令牌使用 ——
+ * 那条链路不经过渲染层，不能走 IPC handler。
+ */
+export async function saveTokens(access: string | null, refresh: string | null): Promise<void> {
+  await writeTokens({ access: encrypt(access), refresh: encrypt(refresh) })
+}
+
+/**
  * 注册 token 存取 IPC handler。必须在 app ready 之后调用（依赖 userData / safeStorage）。
  */
 export function registerTokenStoreHandlers(): void {

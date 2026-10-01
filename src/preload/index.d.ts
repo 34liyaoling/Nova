@@ -37,7 +37,17 @@ interface NovaAPI {
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
   setNativeTheme(theme: 'light' | 'dark' | 'system'): Promise<void>
+  /** 网页登录：打开系统浏览器去官网登录。返回值只表示"浏览器已打开"。 */
+  startWebLogin(): Promise<WebLoginResult>
+  /** 订阅网页登录结果（成功/失败/超时），返回取消订阅函数。 */
+  onWebLoginResult(cb: (result: WebLoginResult) => void): () => void
   tokenStore: TokenStore
+}
+
+/** 网页登录的结果：成功 / 失败（带原因） */
+interface WebLoginResult {
+  ok: boolean
+  error?: string
 }
 
 interface TokenStore {

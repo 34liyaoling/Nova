@@ -15,6 +15,7 @@ import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerFileHandlers } from './ipc/fileHandlers'
 import { registerTokenStoreHandlers } from './tokenStore'
+import { registerWebLoginHandlers } from './webLogin'
 
 // 注册 nova:// 自定义协议（必须在 app ready 之前调用）：
 // standard 使渲染进程获得确定性的 Origin（nova://renderer），替代 file:// 的
@@ -286,6 +287,7 @@ app.whenReady().then(async () => {
   // is created, so they are available as soon as the renderer loads.
   registerFileHandlers()
   registerTokenStoreHandlers()
+  registerWebLoginHandlers()
 
   // 生产：nova:// 协议映射到构建产物目录，替代 file:// 加载渲染页面。
   // 这样渲染进程 Origin 是可指认的 nova://renderer，而非 null。

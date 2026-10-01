@@ -1,6 +1,12 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { ToolExecutionResult, FileChangeSummary } from '../shared/types'
+
+/** 网页登录的结果：成功 / 失败（带原因） */
+interface WebLoginResult {
+  ok: boolean
+  error?: string
+}
 
 /**
  * Nova API exposed to the renderer via contextBridge.
@@ -77,6 +83,18 @@ const nova = {
   // 是两套系统，切主题时必须回报主进程。启动时也回报一次。
   setNativeTheme: (theme: 'light' | 'dark' | 'system'): Promise<void> =>
     ipcRenderer.invoke('theme:set', theme),
+
+  // 网页登录：打开系统浏览器去官网登录，结果通过事件异步回推。
+  // startWebLogin 只表示"浏览器已打开"；真正的成功/失败/超时走 onWebLoginResult。
+  startWebLogin: (): Promise<WebLoginResult> => ipcRenderer.invoke('auth:web-login/start'),
+
+  onWebLoginResult: (cb: (result: WebLoginResult) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, result: WebLoginResult): void => cb(result)
+    ipcRenderer.on('web-login:result', listener)
+    return () => {
+      ipcRenderer.removeListener('web-login:result', listener)
+    }
+  },
 
   // Bearer token 安全存储（主进程 safeStorage 加密），renderer 通过 IPC 存取
   tokenStore: {
