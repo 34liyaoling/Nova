@@ -9,6 +9,9 @@ import {
 import { Check, ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
 
+/** 子菜单延迟关闭的缓冲时长(ms)：容忍鼠标从父行斜向移入子菜单的路径抖动。 */
+const SUBMENU_CLOSE_DELAY = 120
+
 export interface DropdownItem {
   label: string
   onClick: () => void
@@ -51,6 +54,10 @@ export function Dropdown({
   const containerRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  // 子菜单「延迟关闭」定时器。hover 展开的子菜单对鼠标路径很敏感：从父行斜向移入
+  // 子菜单的过程中，指针可能短暂落到该行之外（相邻行 / 面板内边距），立即关闭就会
+  // 表现为"子菜单有概率消失"。这里留一小段缓冲，进入子菜单或回到该行即取消。
+  const closeSubTimer = useRef<number | null>(null)
   // 顶层可选行（跳过 separator）的 DOM 引用，用于方向键移动焦点。
   // 子菜单项不纳入：见文件末尾关于子菜单键盘取舍的说明。
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
@@ -82,6 +89,27 @@ export function Dropdown({
     },
     [getItems]
   )
+
+  const cancelSubClose = useCallback(() => {
+    if (closeSubTimer.current !== null) {
+      window.clearTimeout(closeSubTimer.current)
+      closeSubTimer.current = null
+    }
+  }, [])
+
+  const scheduleSubClose = useCallback(() => {
+    cancelSubClose()
+    closeSubTimer.current = window.setTimeout(() => {
+      closeSubTimer.current = null
+      setOpenSub(null)
+    }, SUBMENU_CLOSE_DELAY)
+  }, [cancelSubClose])
+
+  // 面板关闭或组件卸载时清掉待执行的关闭定时器，避免卸载后 setState。
+  useEffect(() => {
+    if (!open) cancelSubClose()
+    return cancelSubClose
+  }, [open, cancelSubClose])
 
   // 打开后处理「ArrowDown 进面板」的焦点落位
   useEffect(() => {
@@ -243,12 +271,16 @@ export function Dropdown({
               <div
                 key={index}
                 className="relative"
-                onMouseLeave={() => item.submenu && setOpenSub(null)}
+                onMouseLeave={() => item.submenu && scheduleSubClose()}
               >
                 <div
-                  onMouseEnter={() =>
-                    item.submenu && setOpenSub((prev) => (prev === index ? null : index))
-                  }
+                  onMouseEnter={() => {
+                    if (!item.submenu) return
+                    // 幂等展开：再进入同一行不翻转状态，否则「移出再移回」会把
+                    // 已经展开的子菜单关掉。
+                    cancelSubClose()
+                    setOpenSub(index)
+                  }}
                 >
                   {renderRow(item, () => handleItemClick(item), (el) => {
                     itemRefs.current[index] = el
@@ -257,7 +289,12 @@ export function Dropdown({
                 {item.submenu && openSub === index && (
                   <div
                     role="menu"
-                    className={cn(panelBase, 'origin-left left-full top-0 ml-1')}
+                    // 不加 ml-1：那 4px 会把子菜单推到父项容器盒子之外，鼠标横移时会
+                    // 踩进"既不在行内也不在子菜单内"的空档而触发关闭。视觉间隙由父
+                    // 面板自身的 p-1 提供，命中区域则与父项容器右缘相接、保持连续。
+                    className={cn(panelBase, 'origin-left left-full top-0')}
+                    onMouseEnter={cancelSubClose}
+                    onMouseLeave={scheduleSubClose}
                   >
                     {item.submenu.map((sub, subIdx) =>
                       sub.separator ? (
