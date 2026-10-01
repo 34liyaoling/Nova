@@ -62,7 +62,9 @@ export function TopBar() {
   return (
     <header
       className={cn(
-        'flex h-12 shrink-0 items-stretch border-b border-border-strong bg-background',
+        // 顶栏不画下边界：与左右两侧栏同底色、连成一整块轨道（Mica 可用时即材质），
+        // 窗口顶部才不是一条被切出来的横条。
+        'flex h-12 shrink-0 items-stretch bg-background',
         // Mica 可用时让开系统材质（见 index.css 的 .nova-mica 段）。
         'mica-surface',
         // 主题过渡表面：与根容器、侧栏、正文区一致，让顶栏底色跟着主题一起过渡。
@@ -72,15 +74,14 @@ export function TopBar() {
     >
       {/* ── Left: logo + mode tabs ─────────────────────────────────────── */}
       {/*
-        宽度对齐侧栏，把侧栏那条右边界在顶栏里续上 —— 但只用最轻的 border：这两道线
-        横穿 48px 的标题栏，用 strong 会把顶栏切成三格「表头」。面板分界线的分量应该
-        从内容区才开始，顶栏只做一条淡淡的刻度。
+        宽度对齐侧栏，让 logo 与侧栏内容同一条左轴；但不画分界线 —— 顶栏正是被那些
+        横穿 48px 的竖线切成三格「表头」的。
         用 min-w 而不是 w：macOS 红绿灯让位后内容可能略宽，这时宁可让这一格宽出几
         像素，也不要把 logo 挤断；其余平台内容只有 ~180px，会被 min-w 兜到 250px。
       */}
       <div
         className={cn(
-          'flex min-w-[250px] shrink-0 items-center gap-3 border-r border-border',
+          'flex min-w-[250px] shrink-0 items-center gap-3',
           '[-webkit-app-region:no-drag]',
           // macOS 的红绿灯落在左上角，左侧内容必须让开；其余平台（叠层按钮在右上角）
           // 用常规内边距即可。
@@ -122,12 +123,11 @@ export function TopBar() {
       {/* 右侧整片是拖拽区，留给系统叠层按钮。不要往最右端加可点元素。 */}
       <div className="min-w-0 flex-1" />
 
-      {/* ── Right: 宽度对齐右栏，把右栏那条左边界在顶栏里续上 ──────────── */}
-      {/* 宽度和过渡必须与 PreviewPane 的 aside 完全一致，否则开合动效会错位。
-          描边同左侧，用最轻的 border。 */}
+      {/* ── Right: 宽度对齐右栏（仅占位，不画分界线）──────────────────── */}
+      {/* 宽度和过渡必须与 PreviewPane 的 aside 完全一致，否则开合动效会错位。 */}
       <div
         className={cn(
-          'shrink-0 border-l border-border',
+          'shrink-0',
           'transition-[width] duration-base ease-standard',
           previewOpen ? 'w-[340px]' : 'w-10'
         )}

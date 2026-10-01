@@ -137,10 +137,10 @@ export function Sidebar() {
   ]
 
   return (
-    // 分界线用最轻的 border：侧栏(243)与正文画布(255)之间已经有 12/255 的表面色阶，
-    // 色阶才是主要的分离手段，这条线只是补一条硬边。用 strong 会变成双重强调，
-    // 整块界面就被切成三个硬格子 —— 这正是「分割太明显」的来源。
-    <aside className="mica-surface flex w-[250px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground transition-colors duration-slow ease-standard">
+    // 侧栏不再画右边界、也不再单独铺底色：与顶栏、右栏同底色连成一整块轨道，分离
+    // 交给正文那张圆角画布卡片的描边/投影承担。「轨道色 + 一条竖线」是双重强调，
+    // 正是把界面切成三个硬格子的来源。
+    <aside className="mica-surface flex w-[250px] shrink-0 flex-col text-sidebar-foreground transition-colors duration-slow ease-standard">
       {/* ── Primary navigation ────────────────────────────────────────── */}
       <nav className="space-y-0.5 px-2 pt-2">
         {NAV_ITEMS.map((item) => (

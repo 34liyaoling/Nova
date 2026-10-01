@@ -336,14 +336,14 @@ export const PreviewPane: FC = () => {
   return (
     <aside
       className={cn(
-        // 右栏是「轨道」而非画布：与左栏同色、比正文画布沉一档，三栏才有前后关系。
-        // 分界线同左栏，用最轻的 border —— 色阶负责分离，线只补一条硬边。
-        'flex shrink-0 flex-col border-l border-border bg-sidebar',
+        // 右栏同左栏：与顶栏同底色连成一整块轨道、不画分界线，Mica 可用时一起让开
+        // 材质（此前只有左栏让开、右栏铺实色，两栏观感本就不一致）。
+        'mica-surface flex shrink-0 flex-col',
         'transition-[width] duration-base ease-standard',
         previewOpen ? 'w-[340px]' : 'w-10'
       )}
     >
-      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
+      <div className="flex h-11 shrink-0 items-center gap-1 px-2">
         {!previewOpen ? (
           <button
             type="button"

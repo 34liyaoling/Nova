@@ -244,7 +244,10 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   }))
 
   return (
-    <div className="shrink-0 border-t border-border-strong bg-background px-4 pb-3 pt-2.5">
+    // 底色跟随正文画布（bg-card）：此前铺的是 bg-background，比画布沉一档，在画布
+    // 底部压出一条灰带。分隔线也从 border-strong 降为 border —— 画布内部只需一条
+    // 轻线提示「内容滚到这里为止」。
+    <div className="shrink-0 border-t border-border bg-card px-4 pb-3 pt-2.5">
       <div className="mx-auto max-w-3xl">
         {/* ── Composer container ─────────────────────────────────────────
             输入框是正文画布上唯一「抬起来」的容器：画布是白的，它也白，所以靠

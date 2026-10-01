@@ -62,12 +62,10 @@ function MainApp(): JSX.Element {
     // 主题过渡只加在这四处表面（根容器 / 顶栏 / 侧栏 / 正文区），让明暗切换时底色
     // 一起淡变；不做全站通配过渡 —— 否则按钮悬停反馈也会被拖到 260ms，手感变钝。
     //
-    // 根容器这圈 border 是「最外层容器」的边界：顶栏/侧栏/右栏各自只画朝内的那一
-    // 条线，窗口自身的四条外边缘原本没有任何描边。它只用最轻的 border —— 这圈线
-    // 的职责是「闭合」，不是「分割」，用 strong 会和面板分界线一起把窗口切成九宫格。
-    // 注意必须用 border 而不是 ring-inset：inset 阴影画在元素自身背景层，会被
-    // 顶栏/侧栏那层不透明底色直接盖住。
-    <div className="mica-surface flex h-screen flex-col overflow-hidden border border-border bg-background text-foreground transition-colors duration-slow ease-standard">
+    // 根容器不再画四边描边：窗口四角是系统裁的圆角，而这圈直角线沿方形 DOM 边画到
+    // 角上会被斜切，留下「断线 + 硬角」——去掉后系统圆角才能干净显现。窗口自身的
+    // 边界交给系统，界面内部不再用最外层框线去「闭合」。
+    <div className="mica-surface flex h-screen flex-col overflow-hidden bg-background text-foreground transition-colors duration-slow ease-standard">
       {/* Top Bar */}
       <TopBar />
 
@@ -76,9 +74,10 @@ function MainApp(): JSX.Element {
         {/* Sidebar */}
         <Sidebar />
 
-        {/* Chat View。bg-card 是 Mica 分层的兜底，也是表面梯级的一环：两侧轨道
-            走 sidebar 色、正文画布走 card 色，三栏才不是同一张纸。 */}
-        <main className="flex flex-1 flex-col overflow-hidden bg-card transition-colors duration-slow ease-standard">
+        {/* Chat View。布局从「九宫格」改成「轨道 + 圆角画布」：两侧栏与顶栏同底色、
+            不画分界线，连成一整块轨道（Mica 可用时即材质）；正文是浮在轨道上的一张
+            圆角卡片 —— 靠卡片自身的描边与投影与轨道分开，而不是靠网格线。 */}
+        <main className="m-2 flex flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
           <ChatView />
         </main>
 
