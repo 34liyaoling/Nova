@@ -1,5 +1,6 @@
-import type { FC } from 'react'
+import type { FC, ReactNode } from 'react'
 import { AppWindow, Code2, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
+import { cn } from '@/utils/cn'
 
 /** Quick-start prompts shown in the empty state. Clicking fills the input. */
 const QUICK_STARTS = [
@@ -25,6 +26,19 @@ const QUICK_STARTS = [
   },
 ]
 
+export interface EmptyStateProps {
+  /**
+   * 摆到中部的输入框（新建任务态）。
+   *
+   * 新建任务时输入框就在这组内容里、整体居中；一旦有了会话，它回到画布底部 ——
+   * 那条路径由 ChatView 自己渲染 ChatInput，不走这个槽位。所以「输入框在中间」
+   * 与「输入框在底部」不是同一个组件实例的两种样式，而是两处不同的摆放。
+   */
+  composerSlot?: ReactNode
+  /** 入场渐显：标题 → 说明 → 输入框 → 快捷入口依次错峰出现。只给新建任务态开。 */
+  animate?: boolean
+}
+
 /**
  * 空态 —— 全应用唯一的一处。
  *
@@ -36,28 +50,44 @@ const QUICK_STARTS = [
  * 保留的是这一套：它给出了具体的产品定位与四个可直接起步的入口，
  * 比一句通用引导更接近「第一次使用就能开始」。
  */
-export const EmptyState: FC = () => {
+export const EmptyState: FC<EmptyStateProps> = ({ composerSlot, animate = false }) => {
   // 快捷提示只负责把文案回填进输入框（ChatInput 监听该事件），不直接发送，
   // 让用户还有机会改一改再发。
   const handleQuickStart = (prompt: string) => {
     window.dispatchEvent(new CustomEvent('nova:set-input', { detail: { value: prompt } }))
   }
 
+  // 错峰序号：没有输入框时快捷入口往前挪一档，别空留一段延迟。
+  const stepAt = (n: number) =>
+    animate ? cn('motion-hero-in', n > 1 && `motion-hero-in-${n}`) : undefined
+
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-5 px-6 text-center">
-      <div className="flex items-center gap-3 text-foreground">
+      <div className={cn('flex items-center gap-3 text-foreground', stepAt(1))}>
         <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
           <Code2 className="h-6 w-6" />
         </span>
         <span className="font-serif text-2xl font-semibold">Code with Nova</span>
       </div>
-      <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+      <p
+        className={cn(
+          'max-w-md text-sm leading-relaxed text-muted-foreground',
+          stepAt(2)
+        )}
+      >
         一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，
         交付生产级代码产物。
       </p>
 
+      {composerSlot ? <div className={cn('w-full', stepAt(3))}>{composerSlot}</div> : null}
+
       {/* Quick-start pills */}
-      <div className="flex flex-wrap items-center justify-center gap-2">
+      <div
+        className={cn(
+          'flex flex-wrap items-center justify-center gap-2',
+          stepAt(composerSlot ? 4 : 3)
+        )}
+      >
         {QUICK_STARTS.map((item) => (
           <button
             key={item.label}

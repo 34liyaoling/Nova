@@ -25,6 +25,13 @@ import { Dropdown, showToast } from '@/components/ui'
 
 export interface ChatInputProps {
   conversationId: number
+  /**
+   * docked（默认）：常驻在正文画布底部的输入条。
+   * centered：新建任务空态下由 EmptyState 摆到页面中部的输入框 —— 去掉底部条的
+   * 内边距与底色，宽度交给外层约束，其余（圆角描边、工具条、选项行）完全一致，
+   * 保证「同一个输入框」在两处只是摆放不同。
+   */
+  variant?: 'docked' | 'centered'
 }
 
 const MIN_HEIGHT = 44
@@ -41,7 +48,7 @@ const ACCESS_OPTIONS = [
 const PLACEHOLDER =
   '帮你编写代码、调试 Bug、优化性能等开发工作，交付生产级代码产物。'
 
-export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
+export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docked' }) => {
   const isStreaming = useChatStore((s) => s.isStreaming)
   const streamingStatus = useChatStore((s) => s.streamingStatus)
   const sendMessage = useChatStore((s) => s.sendMessage)
@@ -243,12 +250,17 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       ) : undefined,
   }))
 
+  const centered = variant === 'centered'
+
   return (
     // 底色跟随正文画布（bg-card）：此前铺的是 bg-background，比画布沉一档，在画布
     // 底部压出一条灰带。这里也不画上边界横线 —— 输入框本体的圆角描边 + 投影已足以
     // 把自己从画布里抬起来，再加一条横线只是凭空多一道分割。
-    <div className="shrink-0 bg-card px-4 pb-3 pt-2.5">
-      <div className="mx-auto max-w-3xl">
+    //
+    // centered 变体下这一层只剩宽度约束：位置由 EmptyState 决定，底部条的内边距与
+    // 底色都不需要。
+    <div className={centered ? 'w-full' : 'shrink-0 bg-card px-4 pb-3 pt-2.5'}>
+      <div className="mx-auto w-full max-w-3xl">
         {/* ── Composer container ─────────────────────────────────────────
             输入框是正文画布上唯一「抬起来」的容器：画布是白的，它也白，所以靠
             加重的描边 + 投影与画布分开；聚焦时投影再加一档，让当前焦点所在有物理感。 */}

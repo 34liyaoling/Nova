@@ -55,10 +55,12 @@ export const ChatView: FC = () => {
   if (!hasConversation) {
     return (
       <div className="flex h-full flex-col">
-        <EmptyState />
-
-        {/* Input is still shown so the user can start typing immediately */}
-        <ChatInput conversationId={conversationId} />
+        {/* 新建任务：标题、输入框、快捷入口作为一整组居中，输入框落在页面中部，
+            并依次渐显入场。一旦有了会话，输入框由下面的分支回到画布底部。 */}
+        <EmptyState
+          animate
+          composerSlot={<ChatInput conversationId={conversationId} variant="centered" />}
+        />
       </div>
     )
   }
