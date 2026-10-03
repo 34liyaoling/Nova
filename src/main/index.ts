@@ -155,6 +155,18 @@ function applyTitleBarOverlay(win: BrowserWindow): void {
   win.setTitleBarOverlay({ height: TITLEBAR_HEIGHT, ...overlayPalette() })
 }
 
+/**
+ * 开发环境的窗口 / 任务栏图标。
+ *
+ * 打包产物不需要它：Windows 上图标由 electron-builder 从 build/icon.png 生成并
+ * 内嵌进 exe，系统直接读 exe 资源；只有 `electron-vite dev` 跑的是 electron.exe，
+ * 用的是 Electron 默认图标，才需要在这里显式指定。
+ *
+ * 路径取 app.getAppPath()（dev 下即项目根），build/ 是 buildResources 目录、
+ * 不会被打进 asar，因此只在 dev 分支引用。
+ */
+const DEV_ICON = join(app.getAppPath(), 'build', 'icon.png')
+
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
     width: 1280,
@@ -162,6 +174,7 @@ function createWindow(): void {
     title: 'Nova - AI Assistant',
     show: false,
     autoHideMenuBar: true,
+    ...(is.dev ? { icon: DEV_ICON } : {}),
     // 窗口底：Mica 可用时交给系统材质，同时保留一层不透明的主题帧色。
     //
     // 这层帧色不是为了兜「材质丢失」—— 那是 Electron 33 的 electron#45456（最大化后

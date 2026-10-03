@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react'
-import { Code2, Sparkles } from 'lucide-react'
+import { Code2 } from 'lucide-react'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useChatStore } from '@/stores/chatStore'
 import { showToast } from '@/components/ui'
@@ -88,12 +88,7 @@ export function TopBar() {
           isMac ? TRAFFIC_LIGHT_GUTTER : 'px-3'
         )}
       >
-        <div className="flex items-center gap-1.5">
-          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <Sparkles className="h-3.5 w-3.5" />
-          </span>
-          <span className="text-sm font-semibold text-foreground">Nova</span>
-        </div>
+        <span className="text-sm font-semibold text-foreground">Nova</span>
 
         {/* Mode tabs */}
         <nav className="flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
