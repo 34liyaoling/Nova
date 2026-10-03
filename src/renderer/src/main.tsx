@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
+import { ErrorBoundary, showToast } from './components/ui'
 import { DEFAULTS, STORAGE_KEYS } from './utils/constants'
 import './index.css'
 
@@ -28,8 +29,32 @@ if (window.nova?.mica) {
   root.classList.add('nova-mica')
 }
 
+// 全局异步异常兜底。ErrorBoundary 只能接住「渲染期间」的同步异常，事件回调与
+// 未处理的 Promise rejection 逃逸在外 —— 不提示的话，用户只会看到「点了没反应」。
+// 同一句提示在短时间内只弹一次，避免报错刷屏时叠出一整列 Toast。
+const ASYNC_ERROR_MESSAGE = '发生了未预期的错误，请重试；若持续出现请反馈。'
+const recentAsyncErrorAt = new Map<string, number>()
+function notifyAsyncError(): void {
+  const now = Date.now()
+  if (now - (recentAsyncErrorAt.get(ASYNC_ERROR_MESSAGE) ?? 0) < 3000) return
+  recentAsyncErrorAt.set(ASYNC_ERROR_MESSAGE, now)
+  showToast('error', ASYNC_ERROR_MESSAGE)
+}
+
+window.addEventListener('unhandledrejection', (e) => {
+  console.error('[unhandledrejection]', e.reason)
+  notifyAsyncError()
+})
+
+window.addEventListener('error', (e) => {
+  console.error('[window.error]', e.error ?? e.message)
+  notifyAsyncError()
+})
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 )
