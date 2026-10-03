@@ -122,8 +122,8 @@ function CheckpointRow({
       )}
     >
       {/* Icon */}
-      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted">
-        <Icon className="h-4 w-4 text-muted-foreground" />
+      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md">
+        <Icon className="h-4 w-4 text-foreground" />
       </div>
 
       {/* Content */}
@@ -419,8 +419,8 @@ export function CheckpointList({
           <div className="flex items-start gap-3">
             {/* 中性图标：回溯是非破坏性的（原对话完整保留、还能切回原分支），
                 用黄色警告三角会把可逆操作说成危险操作，与下方「原对话内容会保留」自相矛盾。 */}
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted">
-              <IconCheckpointFork className="h-5 w-5 text-muted-foreground" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full">
+              <IconCheckpointFork className="h-5 w-5 text-foreground" />
             </div>
             <div className="flex-1">
               <p className="text-sm text-foreground">

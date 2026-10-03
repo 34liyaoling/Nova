@@ -27,8 +27,8 @@ const formatTime = (iso: string): string => {
 const UserMessage: FC<{ message: Message }> = ({ message }) => (
   <div className="flex flex-col items-end gap-1 fade-in">
     <div className="flex items-start gap-2.5">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-        <User className="h-3.5 w-3.5" />
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+        <User className="h-3.5 w-3.5 text-foreground" />
       </div>
       <div
         className={cn(
@@ -118,8 +118,8 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
     return (
       <div className="flex flex-col gap-1 fade-in">
         <div className="flex items-start gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent-foreground">
-            <Cpu className="h-3.5 w-3.5" />
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+            <Cpu className="h-3.5 w-3.5 text-foreground" />
           </div>
           <div className="flex items-center gap-2 pt-2">
             <span className="text-xs text-muted-foreground">
@@ -138,8 +138,8 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   return (
     <div className="flex flex-col gap-1 fade-in">
       <div className="flex items-start gap-2.5">
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent-foreground">
-          <Cpu className="h-3.5 w-3.5" />
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+          <Cpu className="h-3.5 w-3.5 text-foreground" />
         </div>
         <div className="min-w-0 flex-1 pt-0.5">
           {!isStreaming && (durationMs != null || collapsible) ? (
@@ -201,8 +201,8 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
 
   return (
     <div className="flex items-start gap-2.5 fade-in">
-      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent-foreground">
-        <IconToolGeneric className="h-3.5 w-3.5" />
+      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+        <IconToolGeneric className="h-3.5 w-3.5 text-foreground" />
       </div>
       <div className="min-w-0 flex-1 rounded-lg border border-accent/40 bg-accent/20 shadow-elevation-1">
         <button

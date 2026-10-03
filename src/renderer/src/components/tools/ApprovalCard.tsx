@@ -135,8 +135,8 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
             className={cn(
               'flex h-7 w-7 shrink-0 items-center justify-center rounded-full',
               settled.approved
-                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                : 'bg-muted text-muted-foreground'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-muted-foreground'
             )}
           >
             {settled.approved ? (
@@ -172,8 +172,8 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
     return (
       <div className="fade-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-1">
         <div className="flex items-start gap-2.5">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-            <Clock className="h-4 w-4" />
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+            <Clock className="h-4 w-4 text-foreground" />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">

@@ -33,10 +33,10 @@ export interface TimelineStepProps {
 }
 
 const toneClasses: Record<NonNullable<TimelineStepProps['tone']>, string> = {
-  default: 'bg-border text-muted-foreground',
-  primary: 'bg-primary/10 text-primary',
-  success: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-  error: 'bg-red-500/10 text-red-600 dark:text-red-400',
+  default: 'text-muted-foreground',
+  primary: 'text-foreground',
+  success: 'text-emerald-600 dark:text-emerald-400',
+  error: 'text-red-600 dark:text-red-400',
 }
 
 function StepNode({

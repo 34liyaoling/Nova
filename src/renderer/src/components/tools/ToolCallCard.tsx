@@ -252,8 +252,8 @@ export function ToolCallCard({
           className={cn(
             'flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors duration-base ease-standard',
             status === 'error'
-              ? 'bg-red-500/10 text-red-500'
-              : 'bg-muted text-muted-foreground'
+              ? 'text-red-500'
+              : 'text-muted-foreground'
           )}
         >
           <Icon className="h-3.5 w-3.5" />

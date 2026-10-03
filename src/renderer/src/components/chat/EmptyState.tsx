@@ -64,8 +64,8 @@ export const EmptyState: FC<EmptyStateProps> = ({ composerSlot, animate = false 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-5 px-6 text-center">
       <div className={cn('flex items-center gap-3 text-foreground', stepAt(1))}>
-        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-          <Code2 className="h-6 w-6" />
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl">
+          <Code2 className="h-6 w-6 text-foreground" />
         </span>
         <span className="font-serif text-2xl font-semibold">Code with Nova</span>
       </div>

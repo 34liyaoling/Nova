@@ -39,11 +39,11 @@ function AgentStepRow({
   if (step.kind === 'thinking') {
     return (
       <div className="flex gap-2">
-        <span className="mt-1.5 shrink-0 rounded-full bg-primary/10 p-1 text-primary">
+        <span className="mt-1.5 shrink-0 rounded-full p-1">
           {isStreaming ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
+            <Loader2 className="h-3 w-3 animate-spin text-foreground" />
           ) : (
-            <Brain className="h-3 w-3" />
+            <Brain className="h-3 w-3 text-foreground" />
           )}
         </span>
         <div className="min-w-0 flex-1">
@@ -62,8 +62,8 @@ function AgentStepRow({
             'mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full',
             'transition-colors duration-base ease-standard',
             step.success
-              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-              : 'bg-red-500/10 text-red-600 dark:text-red-400'
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-red-600 dark:text-red-400'
           )}
         >
           {step.success ? (
@@ -118,11 +118,11 @@ function Avatar({ node }: { node: AgentRuntimeNode }) {
     )
   }
   return (
-    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
       {avatar && !/^(https?:|\/)/.test(avatar) ? (
         <span className="text-xs leading-none">{avatar}</span>
       ) : (
-        <Bot className="h-3.5 w-3.5" />
+        <Bot className="h-3.5 w-3.5 text-foreground" />
       )}
     </div>
   )

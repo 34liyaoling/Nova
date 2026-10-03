@@ -182,11 +182,11 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   return (
     <div className="flex flex-col gap-1 fade-in">
       <div className="flex items-start gap-2.5">
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent-foreground">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
           {running ? (
-            <span className="h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+            <span className="h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
           ) : (
-            <Cpu className="h-3.5 w-3.5" />
+            <Cpu className="h-3.5 w-3.5 text-foreground" />
           )}
         </div>
         <div className="min-w-0 flex-1 pt-0.5">
