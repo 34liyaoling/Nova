@@ -85,6 +85,13 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** 判断错误是否由 AbortSignal 中断引起（超时或手动取消）。不同运行时 name 为
+ *  `AbortError` 或 `TimeoutError`，这里统一识别。 */
+function isAbortError(err: unknown): boolean {
+  const name = (err as { name?: unknown } | null)?.name
+  return name === 'AbortError' || name === 'TimeoutError'
+}
+
 // ---------------------------------------------------------------------------
 // Core fetch wrapper
 // ---------------------------------------------------------------------------
@@ -98,6 +105,9 @@ export interface ApiFetchOptions extends RequestInit {
    *  hung backend call can never leave the UI stuck (e.g. approval submit). */
   timeoutMs?: number
 }
+
+/** 未显式指定 timeoutMs 时的默认请求超时。避免卡死的后端调用让 UI 无限挂起。传 0 可禁用。 */
+const DEFAULT_TIMEOUT_MS = 30000
 
 /**
  * Wraps `fetch` with credentials, JSON content-type, and automatic
@@ -115,6 +125,9 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { skipRefresh, textResponse, timeoutMs, headers: customHeaders, ...rest } = options
 
+  // 未显式指定 timeoutMs 时套用默认超时；显式传 0 表示禁用超时（沿用 rest.signal）。
+  const effectiveTimeoutMs = timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : timeoutMs
+
   const baseHeaders = new Headers(customHeaders)
   if (!baseHeaders.has('Content-Type') && rest.body) {
     baseHeaders.set('Content-Type', 'application/json')
@@ -125,13 +138,30 @@ export async function apiFetch<T>(
     const headers = new Headers(baseHeaders)
     const accessToken = await getAccessToken()
     if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-    const signal = timeoutMs
-      ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(rest.signal ? [rest.signal] : [])])
-      : rest.signal
+    const signal =
+      effectiveTimeoutMs > 0
+        ? AbortSignal.any([
+            AbortSignal.timeout(effectiveTimeoutMs),
+            ...(rest.signal ? [rest.signal] : [])
+          ])
+        : rest.signal
     return fetch(path, { ...rest, signal, headers })
   }
 
-  let response = await executeFetch()
+  // 把 fetch 的 abort 区分成「超时」与「调用方主动取消」：
+  // 调用方 signal 已 aborted → 原样抛出；否则视为超时 → 转换成可读的 ApiRequestError。
+  const runFetch = async (): Promise<Response> => {
+    try {
+      return await executeFetch()
+    } catch (err) {
+      if (isAbortError(err) && !rest.signal?.aborted) {
+        throw new ApiRequestError(0, '请求超时，请稍后重试')
+      }
+      throw err
+    }
+  }
+
+  let response = await runFetch()
 
   // ---- 401 / 403 handling: refresh once, then retry ---------------------
   // The backend inconsistently returns 401 for auth endpoints and 403 for
@@ -144,7 +174,7 @@ export async function apiFetch<T>(
     const newToken = await doRefresh()
     if (newToken !== null) {
       // Retry the original request with the refreshed cookie
-      response = await executeFetch()
+      response = await runFetch()
       if (response.status === 401 || response.status === 403) {
         // Still unauthorized after refresh — no more retries (prevent loops)
         dispatchAuthLogout(true)

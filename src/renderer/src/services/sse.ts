@@ -3,6 +3,10 @@ import { doRefresh, dispatchAuthLogout } from '@/services/api'
 import { getAccessToken } from '@/services/tokenStore'
 import type { SSEEvent, SendMessageRequest } from '@shared/types'
 
+/** SSE 空闲超时：连续这么久没收到任何字节（含服务端 comment 心跳）即判定连接已死。
+ *  必须大于服务端心跳间隔（15s），留出余量。 */
+const SSE_IDLE_TIMEOUT_MS = 45000
+
 // ---------------------------------------------------------------------------
 // Callback type — all optional, called as events arrive over the stream
 // ---------------------------------------------------------------------------
@@ -208,6 +212,20 @@ export async function streamSSE(
   // 什么都不做，调用方会永远停在 waiting 态（气泡一直转圈、审批卡一直「等待中」、
   // 计时停不下来）。所以这里包一层，记录是否真的收到过终态事件。
   let sawTerminal = false
+
+  // 空闲看门狗：后端把 SSE 容器超时设为 0（无上限），一旦 TCP 半开或服务端静默卡住，
+  // reader.read() 会永远挂起，sawTerminal 兜底永不触发，UI 永久停在「等待中」。
+  // 这里以「收到任意字节（含 :keepalive comment 心跳）即重置」为活跃信号，超时则取消 reader。
+  let idleAborted = false
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  const armIdleTimer = (): void => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      idleAborted = true
+      reader.cancel().catch((): void => {})
+    }, SSE_IDLE_TIMEOUT_MS)
+  }
+
   const dispatch: SSECallbacks = {
     ...callbacks,
     onDone: (summary) => {
@@ -227,6 +245,9 @@ export async function streamSSE(
   signal?.addEventListener('abort', onAbort)
 
   try {
+    // 进入循环前先起计时，防止服务端建连后彻底静默。
+    armIdleTimer()
+
     while (true) {
       let chunk: { done: boolean; value?: Uint8Array }
       try {
@@ -236,6 +257,9 @@ export async function streamSSE(
         if (isAbortError(err)) return
         throw err
       }
+
+      // 收到任意字节即重置空闲计时（含服务端 :keepalive comment 心跳帧）。
+      armIdleTimer()
 
       const { done, value } = chunk
       if (done || !value) break
@@ -265,13 +289,17 @@ export async function streamSSE(
     sawTerminal = true
     callbacks.onError?.(err instanceof Error ? err.message : 'Stream interrupted')
   } finally {
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
     signal?.removeEventListener('abort', onAbort)
     reader.releaseLock()
   }
 
   // 正常读到流结束却没有终态事件 = 连接被中途关闭（最常见的成因就是服务端 async 超时）。
   // 用户主动中断（signal.aborted）不算异常，交由 cancelStream 自己收尾。
-  if (!sawTerminal && !signal?.aborted) {
+  // 空闲超时优先上报更具体的错误；否则回落到原有兜底。
+  if (idleAborted) {
+    callbacks.onError?.('连接空闲超时，已中断（服务器长时间无响应）')
+  } else if (!sawTerminal && !signal?.aborted) {
     callbacks.onError?.('连接被中断，未收到结束信号')
   }
 }
