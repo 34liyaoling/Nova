@@ -162,13 +162,12 @@ function createWindow(): void {
     title: 'Nova - AI Assistant',
     show: false,
     autoHideMenuBar: true,
-    // 窗口底：Mica 可用时交给系统材质，同时**保留一层不透明的主题底色兜底**。
+    // 窗口底：Mica 可用时交给系统材质，同时保留一层不透明的主题帧色。
     //
-    // 为什么 Mica 时也要给 `backgroundColor`：Electron 33 存在已知 bug
-    // （electron#45456，官方在 34/35 才修复）—— Windows 上带 backgroundMaterial 的
-    // 窗口一旦最大化就会丢失材质效果。材质一丢，渲染层刻意让开的那些透明区域
-    // （body / TopBar / Sidebar）背后就没有任何底色，合成结果是纯黑，且退出最大化
-    // 也不会自行恢复。有了这层不透明帧色，最差也只是退化成主题底色，不会出现黑块。
+    // 这层帧色不是为了兜「材质丢失」—— 那是 Electron 33 的 electron#45456（最大化后
+    // 丢失 backgroundMaterial，使渲染层刻意让开的透明区域合成为纯黑），34 起上游已修复，
+    // 本项目也已升到 44。保留它是为了**启动瞬间不白闪**：窗口在材质生效、页面首帧画出
+    // 之前就已存在，那段空档露出的正是它。
     //
     // 帧色走 COLORREF、没有 alpha 位，所以必须是与 --background 同源的不透明色。
     backgroundColor: windowBackground(),
@@ -216,22 +215,15 @@ function createWindow(): void {
   // 因此窗口重建时要重新上一次色。
   applyTitleBarOverlay(mainWindow)
 
-  // 最大化 / 还原 / 全屏切换时重新下发一次材质与叠层配色。
+  // 刻意**不**监听 maximize / unmaximize / restore / enter-full-screen / leave-full-screen。
   //
-  // 起因同上：Electron 33 的 backgroundMaterial 在最大化后会丢失（#45456）。
-  // 这里在状态变化的每个时机都重新应用一次，尽量把材质救回来；即便救不回，
-  // 窗口构造里的 backgroundColor 也已兜住，不会出现黑块。
-  const reapplyChrome = (): void => {
-    if (MICA_ENABLED && typeof mainWindow.setBackgroundMaterial === 'function') {
-      mainWindow.setBackgroundMaterial('mica')
-    }
-    applyTitleBarOverlay(mainWindow)
-  }
-  mainWindow.on('maximize', reapplyChrome)
-  mainWindow.on('unmaximize', reapplyChrome)
-  mainWindow.on('restore', reapplyChrome)
-  mainWindow.on('enter-full-screen', reapplyChrome)
-  mainWindow.on('leave-full-screen', reapplyChrome)
+  // 此前这里有个 reapplyChrome，在窗口状态变化时重发一次 Mica 材质与叠层配色 —— 那是给
+  // Electron 33 的 electron#45456（最大化后丢失 backgroundMaterial）打的补丁。本项目已升到
+  // 44，该 bug 由上游修复；而叠层配色只跟主题走、与窗口状态无关，所以状态变化时不再需要任何
+  // 重下发（主题变化由下面的 nativeTheme 'updated' 覆盖）。
+  //
+  // 若日后出现「退出全屏后右上角原生按钮底色与主题不一致」，说明系统确实会重置 WCO 颜色，
+  // 那时再把 applyTitleBarOverlay 挂到这几个事件上即可。
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
     // 协议白名单：仅允许 http/https/mailto 交由系统打开，其余协议一律拒绝，
@@ -326,8 +318,8 @@ app.whenReady().then(async () => {
   // 统一在这里把叠层重新上色。
   nativeTheme.on('updated', () => {
     for (const win of BrowserWindow.getAllWindows()) {
-      // 兜底帧色必须跟着主题走：材质丢失时露出的正是它，不同步会出现
-      // 「深色界面 + 浅色兜底」的错配。
+      // 帧色必须跟着主题走：它在启动空档与窗口缩放重绘的瞬间可见，不同步会出现
+      // 「深色界面 + 浅色帧色」的错配。
       if (typeof win.setBackgroundColor === 'function') {
         win.setBackgroundColor(windowBackground())
       }

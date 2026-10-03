@@ -16,7 +16,7 @@ export interface CollapseProps {
  *
  * 折叠态下内容仍留在 DOM 里（动画需要它存在），所以给它加 inert：一次性挡掉键盘
  * Tab 聚焦、选中复制与屏幕阅读器读到 —— 单靠 opacity: 0 这三样都挡不住。
- * Chromium 102+ 支持 inert（Electron 33 = Chromium 130，安全）。
+ * Chromium 102+ 支持 inert（Electron 44 = Chromium 152，安全）。
  *
  * children 必须落在 .motion-collapse 的直接子元素内：那一层才带 overflow: hidden 与
  * min-height: 0，是真正被裁切、被撑开的一格。
