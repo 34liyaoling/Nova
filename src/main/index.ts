@@ -9,7 +9,7 @@ import {
   net
 } from 'electron'
 import { appendFile } from 'fs/promises'
-import { join, normalize } from 'path'
+import { join, normalize, relative, isAbsolute } from 'path'
 import { tmpdir, release } from 'os'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -305,7 +305,9 @@ app.whenReady().then(async () => {
     if (path === '/' || path === '') path = '/index.html'
     // 防路径穿越：normalize 后必须仍位于构建产物目录内
     const filePath = normalize(join(RENDERER_ROOT, normalize(path)))
-    if (!filePath.startsWith(RENDERER_ROOT)) {
+    // 用 path.relative 判断，而非 startsWith —— 后者会误放行 renderer-evil 这类同前缀兄弟目录
+    const rel = relative(RENDERER_ROOT, filePath)
+    if (rel.startsWith('..') || isAbsolute(rel)) {
       return new Response('Forbidden', { status: 403 })
     }
     return net.fetch(pathToFileURL(filePath).toString())
