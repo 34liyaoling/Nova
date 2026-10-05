@@ -187,6 +187,33 @@ export interface SendMessageRequest {
     toolCallId: string
   }>
   activeFiles?: ActiveFile[]
+  /** 本次可用的技能元数据（客户端扫描本地技能目录后携带，已按启用状态与同名去重过滤）。 */
+  skills?: SkillMeta[]
+  /** 用户显式 /name 调用时指定的技能名，可空。 */
+  forcedSkill?: string
+}
+
+// ==================== Agent Skills Types ====================
+
+/** 技能档位：global = 全局技能（对所有项目生效），local = 局部技能（仅对该项目生效）。 */
+export type SkillScope = 'global' | 'local'
+
+/** 技能元数据（L1 渐进披露，随聊天请求上传）。 */
+export interface SkillMeta {
+  name: string
+  description: string
+}
+
+/** 客户端扫描到的技能完整信息（含所在档位与磁盘目录）。 */
+export interface SkillInfo extends SkillMeta {
+  scope: SkillScope
+  dir: string
+}
+
+/** 技能管理操作（新建/保存/删除）的结果。 */
+export interface SkillOpResult {
+  ok: boolean
+  error?: string
 }
 
 export interface ToolResultRequest {
@@ -295,9 +322,12 @@ export interface FileChangeSummary {
 
 // 可编辑的模型参数
 export interface ModelParams {
-  temperature?: number
+  // 传 null 表示「清空该项覆盖、回退默认」
+  temperature?: number | null
   max_tokens?: number | null
-  top_p?: number
+  top_p?: number | null
+  // 服务端装配的输入预算（per-model，per-user），不发往上游
+  max_context_tokens?: number | null
 }
 
 export interface ModelInfo {
@@ -312,6 +342,16 @@ export interface ModelInfo {
   editable: string[]
   // 当前用户是否改过这个模型的参数
   overridden: boolean
+  // 模型官方上下文窗口（物理值，只读参考）
+  context_window: number
+  // 厂商官方最大输出（物理天花板）
+  max_output_tokens: number
+  // 默认输出（不含用户覆盖：网关默认 → 全局兜底）
+  default_output: number
+  // 最大输出上限（厂商上限 ∩ 窗口 − 已存输入预算）
+  max_tokens_limit: number
+  // 输入预算上限（窗口 − 生效输出）
+  max_context_tokens_limit: number
 }
 
 export interface ModelsResponse {

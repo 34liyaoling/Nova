@@ -7,6 +7,8 @@ import { ToastContainer } from '@/components/ui'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useSkillStore } from '@/stores/skillStore'
+import { useChatStore } from '@/stores/chatStore'
 
 function MainApp(): JSX.Element {
   const loadSystems = useWorkspaceStore((s) => s.loadSystems)
@@ -16,6 +18,7 @@ function MainApp(): JSX.Element {
   const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
   const { loadConversations, reset: resetConversations } = useConversationStore()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  const projectPath = useWorkspaceStore((s) => s.projectPath)
 
   // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
   // 会话/模型数据 —— 现在未登录也停在主界面，不清空就会把它们暴露在界面上。
@@ -26,6 +29,9 @@ function MainApp(): JSX.Element {
     if (!isAuthenticated) {
       resetConversations()
       resetWorkspace()
+      // 每个会话的运行态同样属于上一个账号，一并清空，避免登出后侧栏仍显示
+      // 上一个账号残留的「运行中」标记。
+      useChatStore.getState().resetAllRuns()
       return
     }
     loadSystems()
@@ -39,6 +45,13 @@ function MainApp(): JSX.Element {
     resetConversations,
     resetWorkspace,
   ])
+
+  // 技能扫描：登录后扫一次本地技能目录（服务端不存储技能，纯本地发现）。
+  // 项目根变化时重扫，以把该项目下的局部技能纳入（局部覆盖同名全局）。
+  useEffect(() => {
+    if (!isAuthenticated) return
+    void useSkillStore.getState().scan(projectPath || null)
+  }, [isAuthenticated, projectPath])
 
   // Re-sync persisted sandbox state to the main process on startup, so the
   // path-scope checks use the last chosen project root before any user action.

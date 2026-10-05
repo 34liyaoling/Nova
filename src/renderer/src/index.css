@@ -291,7 +291,7 @@
   }
 
   /* ────────────────────────────────────────────────────────────────────────
-     空态渐显：新建任务后，「Code with Nova」标题先淡入，说明、输入框、快捷入口
+     空态渐显：新建任务后，「Start Design」标题先淡入，说明、输入框、快捷入口
      依次错峰跟进。整组同时出现会显得很硬；拉开 70ms 一档之后，视线会先落在标题上。
      ──────────────────────────────────────────────────────────────────────── */
   .motion-hero-in {
@@ -344,73 +344,176 @@
     animation: novaShimmer 1.6s linear infinite;
   }
 
-  /* Markdown prose styling */
+  /* ── AI 正文排版（prose-chat）───────────────────────────────────────────
+     分三层收敛，而不是逐元素拍样式：
+       L1 呼吸层 —— 段落节奏：字号 / 行高 / 段距，首尾去边距
+       L2 标记层 —— 行内强调：inline code / 粗体 / 链接。只动颜色与底纹，
+                    不改行高，否则一行文字会忽高忽低
+       L3 结构层 —— 块级容器：代码块 / 表格 / 引用 / 列表 / 标题。
+                    用「表面色阶 + 间隙 + 圆角」区分层级，不用分割线
+     色值一律引用设计令牌，深浅色自动跟随。
+     ─────────────────────────────────────────────────────────────────────── */
   .prose-chat {
+    /* L1 呼吸层 */
+    font-size: 14px;
     line-height: 1.7;
+    /* 长串（路径 / URL / 连续英文）只在必需时才断行，不撑破容器 */
+    overflow-wrap: break-word;
   }
 
-  .prose-chat pre {
+  /* L1：段落 —— 用 em 相对字号，改字号时节奏自动跟随 */
+  .prose-chat p {
+    margin: 0.7em 0;
+  }
+
+  /* L1：首尾去边距 —— 正文与时间线衔接处不该多出一截空白。
+     只作用于直接子级，避免干扰嵌套结构自身的间距。 */
+  .prose-chat > :first-child { margin-top: 0; }
+  .prose-chat > :last-child { margin-bottom: 0; }
+
+  /* L2：行内 code —— chip 形态，与整段代码块区分。
+     垂直 padding 用 em 且极小，保证不撑高行框、不破坏齐整的行距。 */
+  .prose-chat code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.86em;
+    padding: 0.12em 0.38em;
+    border-radius: 4px;
     background: rgb(var(--muted));
-    border: 1px solid rgb(var(--border));
-    border-radius: 8px;
-    padding: 14px 16px;
-    overflow-x: auto;
-    margin: 12px 0;
+    border: 1px solid rgb(var(--border) / 0.7);
+  }
+
+  /* L2：代码块内的 code 不套 chip —— 外观由外层 .code-block 负责 */
+  .prose-chat pre code {
+    padding: 0;
+    border: 0;
+    background: transparent;
     font-size: 13px;
   }
 
-  .prose-chat code {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 0.9em;
-  }
+  /* L2：加粗只提字重，不加色、不加底 */
+  .prose-chat strong { font-weight: 600; }
 
-  .prose-chat p {
-    margin: 8px 0;
-  }
-
-  .prose-chat ul, .prose-chat ol {
-    margin: 8px 0;
-    padding-left: 24px;
-  }
-
-  .prose-chat li {
-    margin: 4px 0;
-  }
-
-  .prose-chat h1, .prose-chat h2, .prose-chat h3 {
-    font-weight: 600;
-    margin: 16px 0 8px;
-  }
-
-  .prose-chat h1 { font-size: 1.4em; }
-  .prose-chat h2 { font-size: 1.25em; }
-  .prose-chat h3 { font-size: 1.1em; }
-
+  /* L2：链接 —— 主色 + 细下划线，hover 才加重 */
   .prose-chat a {
     color: rgb(var(--accent-foreground));
     text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-thickness: 1px;
+  }
+  .prose-chat a:hover { text-decoration-thickness: 2px; }
+
+  /* L3：代码块 —— 相对正文「下沉」一档的表面。
+     容器（圆角 / 描边 / 背景 / 头部）在这里定义；语言标签与复制按钮由组件填充。 */
+  .prose-chat .code-block {
+    margin: 0.85em 0;
+    border: 1px solid rgb(var(--border));
+    border-radius: 8px;
+    background: rgb(var(--surface-sunken));
+    overflow: hidden;
   }
 
-  .prose-chat blockquote {
-    border-left: 3px solid rgb(var(--accent));
-    padding-left: 12px;
-    margin: 8px 0;
-    opacity: 0.8;
+  .prose-chat .code-block__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 30px;
+    padding: 4px 8px 4px 12px;
+    border-bottom: 1px solid rgb(var(--border));
+  }
+
+  .prose-chat .code-block__lang {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    line-height: 1;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: rgb(var(--muted-foreground));
+  }
+
+  .prose-chat pre {
+    margin: 0;
+    padding: 12px 14px;
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-x: auto;
+  }
+
+  /* L3：表格 —— 横向滚动容器由组件提供，这里只管格子与行分隔 */
+  .prose-chat .table-scroll {
+    margin: 0.85em 0;
+    overflow-x: auto;
   }
 
   .prose-chat table {
     border-collapse: collapse;
-    margin: 12px 0;
     width: 100%;
+    font-size: 0.93em;
   }
 
   .prose-chat th, .prose-chat td {
     border: 1px solid rgb(var(--border));
     padding: 6px 10px;
+    text-align: left;
   }
 
-  .prose-chat th {
+  .prose-chat thead th {
     background: rgb(var(--muted));
+    font-weight: 600;
+  }
+
+  /* L3：引用 —— 左侧色条 + 次级文字色。
+     不用 opacity 压整体：那会把引用里的链接、行内 code 一起变糊。 */
+  .prose-chat blockquote {
+    margin: 0.8em 0;
+    padding: 0.15em 0 0.15em 0.9em;
+    border-left: 3px solid rgb(var(--accent));
+    color: rgb(var(--muted-foreground));
+  }
+  .prose-chat blockquote p { margin: 0.4em 0; }
+
+  /* L3：列表 —— 项间距收紧、marker 弱化 */
+  .prose-chat ul, .prose-chat ol {
+    margin: 0.7em 0;
+    padding-left: 1.5em;
+  }
+  .prose-chat li { margin: 0.25em 0; }
+  .prose-chat li::marker { color: rgb(var(--muted-foreground)); }
+  /* 嵌套列表再收一档，避免多层时整块被撑高 */
+  .prose-chat li > ul, .prose-chat li > ol { margin: 0.25em 0; }
+  /* GFM 任务列表：去掉 marker，勾选框与文字基线对齐 */
+  .prose-chat li.task-list-item {
+    list-style: none;
+    margin-left: -1.35em;
+  }
+  .prose-chat input[type='checkbox'] {
+    margin-right: 0.4em;
+    vertical-align: middle;
+  }
+
+  /* L3：标题 —— 容器宽度有限，靠字重与上间距分级，字号保持克制 */
+  .prose-chat h1, .prose-chat h2, .prose-chat h3, .prose-chat h4 {
+    font-weight: 600;
+    line-height: 1.4;
+    margin: 1.3em 0 0.6em;
+  }
+  .prose-chat h1 { font-size: 1.25em; }
+  .prose-chat h2 { font-size: 1.15em; }
+  .prose-chat h3 { font-size: 1.05em; }
+  .prose-chat h4 { font-size: 1em; }
+
+  /* L3：分隔线 —— 极淡描边，不做整段色块 */
+  .prose-chat hr {
+    margin: 1.2em 0;
+    border: 0;
+    border-top: 1px solid rgb(var(--border));
+  }
+
+  /* L3：图片 —— 不超过正文宽度，圆角与容器一致 */
+  .prose-chat img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
   }
 
   /* Highlight.js dark theme override */

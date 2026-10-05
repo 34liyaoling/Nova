@@ -38,7 +38,8 @@ const TOOL_LABEL_MAP: Record<string, string> = {
   list_directory: '列出目录',
   delete_file: '删除文件',
   search_files: '搜索文件',
-  create_file: '创建文件'
+  create_file: '创建文件',
+  run_skill: '执行技能'
 }
 
 /** 工具名 → 中文动作短语。右栏检视器复用同一份，两处标签不会分叉。 */

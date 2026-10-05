@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
-import type { ToolExecutionResult, FileChangeSummary } from '../shared/types'
+import type {
+  ToolExecutionResult,
+  FileChangeSummary,
+  SkillInfo,
+  SkillOpResult,
+  SkillScope,
+} from '../shared/types'
 
 /** 网页登录的结果：成功 / 失败（带原因） */
 interface WebLoginResult {
@@ -57,6 +63,45 @@ const nova = {
     conversationId?: number
   ): Promise<ToolExecutionResult> =>
     ipcRenderer.invoke('tool:list-directory', path, conversationId),
+
+  // ── Agent Skills（本地技能，绕过项目沙箱；技能目录可能在 home 下） ──────
+  /** 扫描全局 + 局部技能目录，返回合并去重后的技能元数据。 */
+  scanSkills: (projectPath?: string | null): Promise<SkillInfo[]> =>
+    ipcRenderer.invoke('skill:scan', projectPath),
+
+  /** 读取技能正文或附加文件（file 缺省为 SKILL.md），走工具回填链路。 */
+  runSkill: (
+    name: string,
+    file?: string,
+    conversationId?: number,
+    projectPath?: string | null
+  ): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('skill:run', name, file, conversationId, projectPath),
+
+  /** 写回技能 SKILL.md（编辑器保存）。 */
+  writeSkillFile: (
+    name: string,
+    scope: SkillScope,
+    content: string,
+    projectPath?: string | null
+  ): Promise<SkillOpResult> =>
+    ipcRenderer.invoke('skill:write', name, scope, content, projectPath),
+
+  /** 新建技能目录与模板 SKILL.md。 */
+  createSkill: (
+    name: string,
+    description: string,
+    scope: SkillScope,
+    projectPath?: string | null
+  ): Promise<SkillOpResult> =>
+    ipcRenderer.invoke('skill:create', name, description, scope, projectPath),
+
+  /** 删除技能目录（递归）。 */
+  deleteSkill: (
+    name: string,
+    scope: SkillScope,
+    projectPath?: string | null
+  ): Promise<SkillOpResult> => ipcRenderer.invoke('skill:delete', name, scope, projectPath),
 
   selectFolder: (): Promise<{ canceled: boolean; path?: string }> =>
     ipcRenderer.invoke('dialog:select-folder'),

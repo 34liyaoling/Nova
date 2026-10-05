@@ -73,6 +73,15 @@ export interface ConversationState {
   reset: () => void
 }
 
+/**
+ * 刷新代次：并发调用 refreshCurrentMessages 时，只有最新一次的结果允许落地。
+ *
+ * 场景：出错时 onError 触发一次刷新（fire-and-forget），用户紧接着点「继续」又触发一次；
+ * 旧结果晚于新结果返回，若照常整体覆盖，会把更新的状态（含 sendMessage 刚追加的乐观
+ * 用户消息）盖掉。代次守卫让过期结果直接作废，避免这类回退。
+ */
+let refreshCurrentMessagesToken = 0
+
 export const useConversationStore = create<ConversationState>((set, get) => ({
   // ── Initial state ────────────────────────────────────────────────────
   conversations: [],
@@ -169,6 +178,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话隔离）
         fileChanges: null,
       })
+      // 若该会话有后台跑完、尚未落存储的耗时，这里拿到落库消息后补写。
+      void persistRunDuration(id, detail.messages)
       // 顺带拉取该会话已有的文件变更（如有）
       void get().loadFileChanges(id)
     } catch {
@@ -300,10 +311,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const current = get().currentConversation
     if (!current) return
 
+    const token = ++refreshCurrentMessagesToken
     try {
       const detail = await getConversationDetail(current.id, {
         pageSize: DEFAULTS.PAGE_SIZE,
       })
+      // 期间若已有更新的刷新发起，本次结果已过期：丢弃，避免回退到旧状态。
+      if (token !== refreshCurrentMessagesToken) return
       set({
         currentConversation: detail,
         hasOlder: detail.hasOlder,
@@ -329,34 +343,55 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 // ──────────────────────────────────────────────────────────────────────────
 // Global event listener
 //
-// chatStore dispatches `chat:message-complete` when onDone fires.  We use
-// it to trigger a background refresh so the conversation list shows the
-// newly-saved user + assistant messages from the backend, and to refresh the
-// checkpoint list (backtrack 续写会落新档，需要同步更新分支视图).
+// chatStore dispatches `chat:message-complete` when onDone / cancelStream fires,
+// 并带上 `conversationId`。运行态现在按会话隔离，事件也必须按会话路由：
+//  - 事件所属会话正是当前会话 → 刷新消息 / 检查点 / 文件变更；
+//  - 是后台会话（用户已切走）→ 只刷新会话列表（标题/顺序），不打扰当前会话，
+//    也绝不把原会话的落库内容刷新进眼前这个会话。
 // ──────────────────────────────────────────────────────────────────────────
 if (typeof window !== 'undefined') {
-  window.addEventListener('chat:message-complete', () => {
+  window.addEventListener('chat:message-complete', (e) => {
+    const conversationId = (e as CustomEvent<{ conversationId?: number }>).detail
+      ?.conversationId
+    if (conversationId === undefined) return
+
     const store = useConversationStore.getState()
-    void store.refreshCurrentMessages().then(persistRunDuration)
-    const current = store.currentConversation
-    if (current) {
-      void store.loadCheckpoints(current.id)
+    const isActive = store.currentConversation?.id === conversationId
+
+    if (isActive) {
+      // 耗时须在 refreshCurrentMessages 之后写：只有刷新后才能拿到已落库消息的真实 id。
+      void store.refreshCurrentMessages().then(() => {
+        const conv = useConversationStore.getState()
+        const messages =
+          conv.currentConversation?.id === conversationId
+            ? conv.currentConversation.messages
+            : null
+        void persistRunDuration(conversationId, messages)
+      })
+      void store.loadCheckpoints(conversationId)
       // 任务结束：拉取该会话的文件变更（用于渲染「n 个文件已更改」汇总卡）
-      void store.loadFileChanges(current.id)
+      void store.loadFileChanges(conversationId)
+    } else {
+      // 后台会话结束：列表里的标题 / 排序可能已变，刷新列表即可。
+      void store.loadConversations()
     }
   })
 }
 
 /**
- * 把本轮任务耗时写入本地存储（key = 该轮最后一条 assistant 消息 id），供历史渲染
- * 回显「用时 X 秒」。须在 refreshCurrentMessages 之后调用：只有刷新后才能拿到
- * 已落库消息的真实 id。动态 import chatStore 以规避 store 之间的循环依赖。
+ * 把某会话本轮任务的耗时写入本地存储（key = 该轮最后一条 assistant 消息 id），
+ * 供历史渲染回显「用时 X 秒」。耗时由 chatStore 暂存在该会话的 run 上，这里取出
+ * 并清空；没有可用消息（会话未加载）时不清空，留到下次 selectConversation 补写。
+ * 动态 import chatStore 以规避 store 之间的循环依赖。
  */
-async function persistRunDuration(): Promise<void> {
+async function persistRunDuration(
+  conversationId: number,
+  messages: Message[] | null
+): Promise<void> {
+  if (!messages || messages.length === 0) return
   const { useChatStore } = await import('@/stores/chatStore')
-  const durationMs = useChatStore.getState().pendingRunDurationMs
+  const durationMs = useChatStore.getState().takePendingRunDuration(conversationId)
   if (!durationMs) return
-  const messages = useConversationStore.getState().currentConversation?.messages ?? []
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role === 'assistant' && message.content) {
@@ -364,5 +399,4 @@ async function persistRunDuration(): Promise<void> {
       break
     }
   }
-  useChatStore.setState({ pendingRunDurationMs: null })
 }

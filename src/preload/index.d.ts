@@ -1,5 +1,11 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
-import { ToolExecutionResult, FileChangeSummary } from '../shared/types'
+import {
+  ToolExecutionResult,
+  FileChangeSummary,
+  SkillInfo,
+  SkillOpResult,
+  SkillScope,
+} from '../shared/types'
 
 interface NovaAPI {
   isElectron: boolean
@@ -25,6 +31,35 @@ interface NovaAPI {
     conversationId?: number
   ): Promise<ToolExecutionResult>
   listDirectory(path: string, conversationId?: number): Promise<ToolExecutionResult>
+  /** 扫描全局 + 局部技能目录（合并去重，局部覆盖全局）。 */
+  scanSkills(projectPath?: string | null): Promise<SkillInfo[]>
+  /** 读取技能正文或附加文件（file 缺省为 SKILL.md）。 */
+  runSkill(
+    name: string,
+    file?: string,
+    conversationId?: number,
+    projectPath?: string | null
+  ): Promise<ToolExecutionResult>
+  /** 写回技能 SKILL.md。 */
+  writeSkillFile(
+    name: string,
+    scope: SkillScope,
+    content: string,
+    projectPath?: string | null
+  ): Promise<SkillOpResult>
+  /** 新建技能目录与模板 SKILL.md。 */
+  createSkill(
+    name: string,
+    description: string,
+    scope: SkillScope,
+    projectPath?: string | null
+  ): Promise<SkillOpResult>
+  /** 删除技能目录（递归）。 */
+  deleteSkill(
+    name: string,
+    scope: SkillScope,
+    projectPath?: string | null
+  ): Promise<SkillOpResult>
   selectFolder(): Promise<{ canceled: boolean; path?: string }>
   setProjectPath(
     path: string | null

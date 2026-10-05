@@ -5,7 +5,10 @@ import { cn } from '@/utils/cn'
 const sizeClasses = {
   sm: 'max-w-sm',
   md: 'max-w-md',
-  lg: 'max-w-lg'
+  lg: 'max-w-lg',
+  xl: 'max-w-3xl',
+  '2xl': 'max-w-4xl',
+  '3xl': 'max-w-5xl'
 }
 
 /** 退场兜底时长：不把卸载绑死在动画时长上（减少动效偏好下动画只有 0.01ms，

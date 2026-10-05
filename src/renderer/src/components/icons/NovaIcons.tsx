@@ -33,6 +33,25 @@ const Base: FC<SVGProps<SVGSVGElement>> = ({ children, ...rest }) => (
 )
 
 // ──────────────────────────────────────────────────────────────────────────
+// 模式标识
+// ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * Code 模式标识：一对尖括号夹一枚四角星。
+ *
+ * 尖括号给「代码」的语义，居中的四角星是 Nova 的自我记号 —— 比 Lucide 光秃秃的
+ * `<>` 更像一个牌子。四角星用直线起稿而非市面上常见的圆角 AI 闪光，避开通用 AI 味；
+ * 星的内外半径比取 1:2，14px 下镂空仍立得住，不会糊成一坨。
+ */
+export const IconModeCode: NovaIcon = (props) => (
+  <Base {...props}>
+    <path d="M5.6 4 2.6 8l3 4" />
+    <path d="M10.4 4 13.4 8l-3 4" />
+    <path d="M8 5.8 8.78 7.22 10.2 8 8.78 8.78 8 10.2 7.22 8.78 5.8 8 7.22 7.22Z" />
+  </Base>
+)
+
+// ──────────────────────────────────────────────────────────────────────────
 // 工具动作：文件类动作共用一张文档底板，只换底板里的符号
 // ──────────────────────────────────────────────────────────────────────────
 
@@ -121,6 +140,14 @@ export const IconToolGeneric: NovaIcon = (props) => (
   </Base>
 )
 
+/** 执行技能：圆角方章内一枚四角星 —— 「能力徽章」，与文件/终端/目录家族形状区分。 */
+export const IconSkill: NovaIcon = (props) => (
+  <Base {...props}>
+    <rect x="2" y="2" width="12" height="12" rx="3" />
+    <path d="M8 5.1c.36 1.52 1.38 2.54 2.9 2.9-1.52.36-2.54 1.38-2.9 2.9-.36-1.52-1.38-2.54-2.9-2.9 1.52-.36 2.54-1.38 2.9-2.9z" />
+  </Base>
+)
+
 const TOOL_ACTION_ICON: Record<string, NovaIcon> = {
   read_file: IconToolRead,
   write_file: IconToolWrite,
@@ -130,6 +157,7 @@ const TOOL_ACTION_ICON: Record<string, NovaIcon> = {
   run_command: IconToolCommand,
   list_directory: IconToolListDirectory,
   search_files: IconToolSearch,
+  run_skill: IconSkill,
 }
 
 /**

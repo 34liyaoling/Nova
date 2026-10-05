@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { MoreHorizontal, Trash2 } from 'lucide-react'
 import type { Conversation } from '@shared/types'
 import { Dropdown } from '@/components/ui'
+import { useChatStore } from '@/stores/chatStore'
 import { cn } from '@/utils/cn'
 
 export interface ConversationItemProps {
@@ -24,6 +25,12 @@ function ConversationItemComponent({
   onDelete,
   removing = false,
 }: ConversationItemProps) {
+  // 后台运行态：切走之后任务仍在跑，侧栏用一个小点提示「这个会话在忙」，
+  // 否则用户只会看到一个停在旧快照上的会话项，误以为任务已经结束。
+  const runStatus = useChatStore((s) => s.runs[conversation.id]?.status)
+  const running = runStatus === 'streaming' || runStatus === 'awaiting_tool'
+  const waitingApproval = runStatus === 'awaiting_approval'
+
   const menuItems = [
     {
       label: '删除',
@@ -54,6 +61,16 @@ function ConversationItemComponent({
 
       {/* 主标题（单行），更多按钮 hover/选中时显示 */}
       <div className="flex items-center justify-between gap-1.5">
+        {running || waitingApproval ? (
+          <span
+            aria-label={waitingApproval ? '等待授权' : '运行中'}
+            title={waitingApproval ? '等待授权' : '运行中'}
+            className={cn(
+              'h-1.5 w-1.5 shrink-0 animate-pulse rounded-full',
+              waitingApproval ? 'bg-amber-500' : 'bg-primary'
+            )}
+          />
+        ) : null}
         <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug">
           {conversation.title}
         </h3>

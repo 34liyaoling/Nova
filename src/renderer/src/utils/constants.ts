@@ -23,18 +23,22 @@ export const STORAGE_KEYS = {
   SELECTED_WORKSPACE: 'nova_selected_workspace',
   PROJECT_PATH: 'nova_project_path',
   SANDBOX_LEVEL: 'nova_sandbox_level',
-  BACKEND_URL: 'nova_backend_url'
+  BACKEND_URL: 'nova_backend_url',
+  DISABLED_SKILLS: 'nova_disabled_skills'
 } as const
 
 // Default values
 export const DEFAULTS = {
   PAGE_SIZE: 20,
   MODEL: 'deepseek',
-  THEME: 'light' as const
+  THEME: 'light' as const,
+  /** 当前唯一的工作台系统 code，与后端 agent_system.code 对齐。 */
+  SYSTEM_CODE: 'coding'
 } as const
 
-// Built-in tool definitions for the coding workspace
-export const CODING_TOOLS = [
+// 客户端工具定义：由前端持有唯一 schema（执行器即能力），无条件上送给后端。
+// 后端只负责按系统白名单取名字交集，schema/描述一律以此处为准。
+export const CLIENT_TOOLS = [
   {
     type: 'function' as const,
     function: {
@@ -133,6 +137,28 @@ export const CODING_TOOLS = [
           }
         },
         required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'run_skill',
+      description:
+        '加载一个可用技能的正文（L2），或该正文引用的附加文件（L3）。仅在任务与 system prompt 中列出的某个技能相关时才调用；先读取正文再按其中的步骤执行，不要臆测技能内容。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+            description: '技能名，取自「可用技能」清单'
+          },
+          file: {
+            type: 'string',
+            description: '技能目录内的附加文件相对路径（可选；缺省读取该技能的 SKILL.md 正文）'
+          }
+        },
+        required: ['name']
       }
     }
   }

@@ -384,7 +384,8 @@ export const StepTimeline: FC<StepTimelineProps> = ({
             className={isLast ? 'motion-step-in' : undefined}
             {...selectProps}
           >
-            <MarkdownRenderer content={step.content} />
+            {/* 只有末尾那段正在生长的正文才算流式；据此决定是否暂缓代码高亮 */}
+            <MarkdownRenderer content={step.content} streaming={isStreaming && isLast} />
           </TimelineStep>
         )
       })}

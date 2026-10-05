@@ -7,7 +7,7 @@ import type {
   ModelsResponse,
   ToolDefinition,
 } from '@shared/types'
-import { STORAGE_KEYS, DEFAULTS, CODING_TOOLS } from '@/utils/constants'
+import { STORAGE_KEYS, DEFAULTS, CLIENT_TOOLS } from '@/utils/constants'
 
 export type SandboxLevel = 'readonly' | 'standard' | 'full'
 export type Theme = 'light' | 'dark' | 'system'
@@ -25,6 +25,11 @@ export interface WorkspaceState {
 
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
+  /**
+   * 按 id 就地替换单条模型条目（保存 / 恢复默认后刷新，避免全量 loadModels）。
+   * 未命中时不改动列表。
+   */
+  replaceModel: (model: ModelInfo) => void
   setSystem: (code: string) => void
   /**
    * 确保当前会话有可用的工作目录：向主进程申请该会话的有效沙箱根（用户手选根优先，
@@ -43,7 +48,11 @@ export interface WorkspaceState {
   ) => Promise<{ ok: boolean; error?: string }>
   setSandboxLevel: (level: SandboxLevel) => void
   setTheme: (theme: Theme) => void
-  getToolsForCurrentSystem: () => ToolDefinition[]
+  /**
+   * 返回前端持有的全部客户端工具 schema，无条件上送后端。
+   * 哪些工具最终可用由后端按系统白名单决定，前端不再按系统分叉。
+   */
+  getClientTools: () => ToolDefinition[]
   /**
    * 清空从后端拉取的工作区数据（系统列表 / 模型列表），登出或会话过期时调用。
    * 本地偏好（currentSystemCode / selectedModel / theme / sandboxLevel）保留。
@@ -52,8 +61,10 @@ export interface WorkspaceState {
 }
 
 function getInitialSystemCode(): string {
-  if (typeof window === 'undefined') return 'default'
-  return localStorage.getItem(STORAGE_KEYS.SELECTED_WORKSPACE) || 'default'
+  // 兜底必须是真实存在的系统 code：后端已物理删除 chat/analysis/default，只剩 coding。
+  // 若沿用旧的 'default'，在系统列表拉取失败时会以不存在的 mode 发请求且拿不到工具。
+  if (typeof window === 'undefined') return DEFAULTS.SYSTEM_CODE
+  return localStorage.getItem(STORAGE_KEYS.SELECTED_WORKSPACE) || DEFAULTS.SYSTEM_CODE
 }
 
 function getInitialModel(): string {
@@ -172,6 +183,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     localStorage.setItem(STORAGE_KEYS.SELECTED_WORKSPACE, code)
   },
 
+  replaceModel: (model) => {
+    set((state) => ({
+      models: state.models.map((m) => (m.id === model.id ? model : m)),
+    }))
+  },
+
   // 后端 system prompt 的工作目录注入取的是「请求里的 projectPath」而不是会话记录里的
   // （UnifiedStreamService 里 sysCtxReq.setProjectPath(request.getProjectPath())），
   // 所以每次发消息都必须带上，否则提示词会丢掉工作目录。三个发消息入口共用这一处。
@@ -236,11 +253,5 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ theme })
   },
 
-  getToolsForCurrentSystem: (): ToolDefinition[] => {
-    const { currentSystemCode } = get()
-    if (currentSystemCode === 'coding') {
-      return CODING_TOOLS as ToolDefinition[]
-    }
-    return []
-  },
+  getClientTools: (): ToolDefinition[] => CLIENT_TOOLS as ToolDefinition[],
 }))

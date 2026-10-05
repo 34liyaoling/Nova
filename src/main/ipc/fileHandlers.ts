@@ -1075,6 +1075,16 @@ async function handleGetFileChanges(
 // ---------------------------------------------------------------------------
 
 /**
+ * 解析某会话的沙箱根（对外暴露）。技能处理器据此定位会话所属项目，
+ * 复用同一份 userSelectedRoot / sessionRoots 状态，避免出现第二套根解析。
+ */
+export async function resolveProjectRootForConversation(
+  conversationId?: number
+): Promise<string> {
+  return resolveRootForConversation(conversationId)
+}
+
+/**
  * Register all file-system and command IPC handlers on ipcMain.
  * Must be called during app.whenReady(), before the BrowserWindow is created.
  */

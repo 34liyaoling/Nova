@@ -1,5 +1,6 @@
 import type { FC, ReactNode } from 'react'
-import { AppWindow, Code2, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
+import { AppWindow, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
+import { IconModeCode } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 
 /** Quick-start prompts shown in the empty state. Clicking fills the input. */
@@ -43,7 +44,7 @@ export interface EmptyStateProps {
  * 空态 —— 全应用唯一的一处。
  *
  * 无会话（ChatView）与「会话已建立但还没有消息」（MessageList）共用它。
- * 此前这两处各有一套且文案互相冲突：一处是「Code with Nova」+ 快捷入口，
+ * 此前这两处各有一套且文案互相冲突：一处是「Start Design」+ 快捷入口，
  * 另一处是「开始新的对话」+「在下方输入框中输入你的问题」，用户实际看到哪一套
  * 取决于有没有选中会话 —— 同一个空状态两种面孔，是不必要的认知负担。
  *
@@ -65,9 +66,9 @@ export const EmptyState: FC<EmptyStateProps> = ({ composerSlot, animate = false 
     <div className="flex flex-1 flex-col items-center justify-center gap-5 px-6 text-center">
       <div className={cn('flex items-center gap-3 text-foreground', stepAt(1))}>
         <span className="flex h-11 w-11 items-center justify-center rounded-xl">
-          <Code2 className="h-6 w-6 text-foreground" />
+          <IconModeCode className="h-6 w-6 text-foreground" />
         </span>
-        <span className="font-serif text-2xl font-semibold">Code with Nova</span>
+        <span className="font-serif text-2xl font-semibold">Start Design</span>
       </div>
       <p
         className={cn(

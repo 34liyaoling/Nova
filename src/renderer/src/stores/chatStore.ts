@@ -2,14 +2,12 @@ import { create, type StoreApi } from 'zustand'
 import { streamMessage, type SSECallbacks } from '@/services/sse'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useSkillStore } from '@/stores/skillStore'
 import {
   cancelConversation,
   submitToolResult as apiSubmitToolResult,
   submitApproval as apiSubmitApproval,
   backtrack as apiBacktrack,
-  getCheckpoints,
-  getBranches,
-  switchBranch as apiSwitchBranch,
 } from '@/services/conversation'
 import { executeTool } from '@/services/tools'
 import type {
@@ -20,8 +18,7 @@ import type {
   ToolDefinition,
   ActiveFile,
   ToolExecutionResult,
-  BacktrackRequest,
-  Branch
+  BacktrackRequest
 } from '@shared/types'
 
 export type StreamingStatus =
@@ -40,6 +37,8 @@ export interface SendMessageOptions {
   tools?: ToolDefinition[]
   projectPath?: string
   activeFiles?: ActiveFile[]
+  /** 用户显式 /技能名 调用时指定的技能名；后端据此在 system prompt 追加加载指令。 */
+  forcedSkill?: string
 }
 
 /** Outcome of a locally-executed tool call, keyed by toolCallId. */
@@ -137,63 +136,66 @@ export interface InspectedStep extends InspectedStepData {
 }
 
 /**
- * 重试留下的「另一条分支」提示。
+ * 单个会话的**运行态**。
  *
- * 重试走的是非破坏性回溯：后端把 HEAD 移回本轮用户消息、开一条新分支续写，
- * 原来那条失败的回合就此变成兄弟分支 —— 数据没丢，但界面只渲染 HEAD 路径，
- * 于是它凭空消失，用户既看不到失败过程，也无从确认到底有没有落库。
- * 这里记住两侧分支，在用户消息原位挂一条提示，允许来回切看。
+ * 以前这些字段是 chatStore 的顶层单例 —— 一次只能有一个「当前运行中的会话」，
+ * 切走就等于把它从界面上抹掉（后台其实还在跑）。现在按 conversationId 隔离：
+ * 每个会话各自持有一份完整运行态，切会话只是换一个 view，互不影响。
  */
-export interface RetryNotice {
-  conversationId: number
-  /** 被重试的那条用户消息 id：提示条插在它所在回合之后（原失败回合的位置）。 */
-  userMessageId: number
-  /** 重试前 HEAD 所在分支 —— 失败回合的家；null = 主线。 */
-  failedBranchId: number | null
-  failedBranchLabel: string
-  /**
-   * 重试结果所在分支：流结束后回查分支列表才拿得到，未知时为 undefined
-   * （null 是合法值「主线」，不能拿它当未知）。
-   */
-  retryBranchId?: number | null
-  retryBranchLabel?: string
-  /** 当前 HEAD 属于哪一侧，决定提示条文案与按钮指向。 */
-  viewing: 'retry' | 'failed'
-}
-
-export interface ChatState {
-  // ── Current streaming state ──────────────────────────────────────────
+export interface ConversationRun {
   isStreaming: boolean
-  streamingContent: string
   /** Ordered thinking/tool steps as they arrive (single agent turn). */
-  streamingSteps: StreamStep[]
+  steps: StreamStep[]
   /** Executed results of tool calls, keyed by toolCallId (for in-card display). */
-  streamingToolResults: Record<string, ToolExecOutcome>
+  toolResults: Record<string, ToolExecOutcome>
   /** 子代理运行时节点，按 agentInstanceId 扁平存储（供嵌套执行树渲染）。 */
   agentMap: Record<string, AgentRuntimeNode>
-  streamingStatus: StreamingStatus
-  /** Error message when streamingStatus === 'error' */
+  status: StreamingStatus
+  /** Error message when status === 'error' */
   error: string | null
   /** 本轮任务开始时间戳，用于「用时 X 秒」计时；非流式时为 null。 */
   runStartedAt: number | null
   /** 本轮耗时（毫秒），待会话刷新拿到消息 id 后写入存储再清空。 */
   pendingRunDurationMs: number | null
-
-  // ── Pending approval (waiting for user decision) ─────────────────────
+  /** Pending approval (waiting for user decision) */
   pendingApproval: SSEEvent | null
   /** 审批超时被后端自动拒绝（agent_approval_expired）：原位提示，不再静默消失。 */
   approvalExpired: boolean
-
-  // ── Abort controller for cancellation ────────────────────────────────
+  /** Abort controller for cancellation */
   abortController: AbortController | null
+}
 
-  // ── Right-pane step inspector (G8) ───────────────────────────────────
+/** 无运行态时的占位对象。必须是模块级常量：每次新建对象会让 selector 永远「变了」。 */
+export const EMPTY_RUN: ConversationRun = {
+  isStreaming: false,
+  steps: [],
+  toolResults: {},
+  agentMap: {},
+  status: 'idle',
+  error: null,
+  runStartedAt: null,
+  pendingRunDurationMs: null,
+  pendingApproval: null,
+  approvalExpired: false,
+  abortController: null,
+}
+
+export interface ChatState {
+  // ── Per-conversation run state ───────────────────────────────────────
+  /** 按 conversationId 隔离的运行态；缺失即视为 EMPTY_RUN（空闲）。 */
+  runs: Record<number, ConversationRun>
+
+  // ── Right-pane step inspector (G8) —— 属于「当前正在看的会话」的视图态 ──
   /** 右栏检视器跟随的步骤；null = 未选中，右栏回落为产物汇总。 */
   inspectedStep: InspectedStep | null
   /** 右栏是否展开。点击步骤时会自动展开，避免「点了没反应」。 */
   previewOpen: boolean
 
   // ── Actions ──────────────────────────────────────────────────────────
+  /**
+   * 发送一条用户消息。`conversationId <= 0` 表示当前没有会话（空态首次发送）：
+   * 由 store 兜底创建会话，视图层不必先建会话再发送。创建失败会 reject。
+   */
   sendMessage: (
     conversationId: number,
     content: string,
@@ -213,20 +215,8 @@ export interface ChatState {
 
   cancelStream: (conversationId: number) => Promise<void>
 
-  /** 中断后「继续」：以一条「继续」用户消息接着生成。 */
+  /** 中断/出错后「继续」：以一条「继续」用户消息接着生成。 */
   continueLastTurn: (conversationId: number) => Promise<void>
-
-  /** 出错后「重试」：回溯到本轮用户消息的检查点重新生成（非破坏性）。 */
-  retryLastTurn: (conversationId: number) => Promise<void>
-
-  /** 重试后留下的分支提示（失败回合被换成兄弟分支）；null = 没有。见 RetryNotice。 */
-  retryNotice: RetryNotice | null
-
-  /** 在「重试结果」与「原失败回合」两侧分支间来回切看（纯 HEAD 切换，不删数据）。 */
-  toggleRetryBranch: () => Promise<void>
-
-  /** 收起分支提示。 */
-  dismissRetryNotice: () => void
 
   submitToolResult: (
     conversationId: number,
@@ -242,8 +232,20 @@ export interface ChatState {
     data?: string
   ) => Promise<void>
 
-  /** Reset all streaming-related fields to their initial values. */
-  resetStreaming: () => void
+  /** 重置某个会话的运行态（切分支 / 重发前用）。 */
+  resetRun: (conversationId: number) => void
+
+  /** 清空全部会话运行态（登出 / 会话过期）。 */
+  resetAllRuns: () => void
+
+  /**
+   * 取出并清空某会话待写的耗时（毫秒）；无则返回 null。
+   * 供 conversationStore 在刷新 / 重载拿到落库消息后写入 localStorage。
+   */
+  takePendingRunDuration: (conversationId: number) => number | null
+
+  /** 清空右栏选中项（切换会话时调用：选中项不再属于眼前这条路径）。 */
+  clearInspectedStep: () => void
 
   /**
    * 选中右栏检视器跟随的步骤（null = 回到产物汇总）。
@@ -258,6 +260,79 @@ export interface ChatState {
 // ──────────────────────────────────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────────────────────────────────
+
+/** 单字段 patch 或基于当前 run 的派生 patch。 */
+type RunPatch =
+  | Partial<ConversationRun>
+  | ((run: ConversationRun) => Partial<ConversationRun>)
+
+/** 按 conversationId 做一次不可变更新，返回可直接交给 zustand set 的 partial。 */
+function withRun(
+  state: ChatState,
+  conversationId: number,
+  patch: RunPatch
+): Partial<ChatState> {
+  const run = state.runs[conversationId] ?? EMPTY_RUN
+  const delta = typeof patch === 'function' ? patch(run) : patch
+  return {
+    runs: { ...state.runs, [conversationId]: { ...run, ...delta } },
+  }
+}
+
+/**
+ * 出错收尾的状态补丁：定格 error 态、收起审批卡、按 runStartedAt 结算耗时。
+ *
+ * 抽成一处，是让 `onError` 与 `sendMessage` 的兜底 catch 共用同一口径 ——
+ * 这两条路都会落到 error 态，若各写各的，少暂存耗时、少清审批卡之类的差异迟早显形。
+ */
+function errorRunPatch(run: ConversationRun): Partial<ConversationRun> {
+  return {
+    isStreaming: false,
+    status: 'error',
+    abortController: null,
+    // 连接断了，后端侧那张未决的授权卡永远不会再有结果：必须一并收起，
+    // 否则「出错了」和一张永远等不到的「等待中」卡片会同时挂在对话末尾。
+    pendingApproval: null,
+    // 计时收尾（与 onDone 一致）：中断回合也能回显「用时 X 秒」。
+    runStartedAt: null,
+    pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
+  }
+}
+
+/**
+ * 通知会话层刷新消息 / 检查点 / 文件变更。
+ *
+ * 出错时尤其关键：后端在发 error 之前已把半成品落库为 interrupted，靠这次刷新
+ * 把它带回消息列表 —— 否则用户点「继续」触发 sendMessage 重置流式状态后，
+ * 原内容会从界面上消失。
+ */
+function notifyMessageComplete(conversationId: number): void {
+  window.dispatchEvent(
+    new CustomEvent('chat:message-complete', { detail: { conversationId } })
+  )
+}
+
+/**
+ * 首条消息前创建会话 —— 「只有用户第一次发送消息才创建会话」由 store 统一保证。
+ *
+ * 视图层（ChatInput）传 `conversationId <= 0` 即走到这里，自己不再调用 createConversation。
+ * 创建失败向上抛，由调用方决定如何提示；此时尚未写入任何运行态，不会留下卡住的「生成中」。
+ */
+async function createConversationForFirstMessage(
+  options?: SendMessageOptions
+): Promise<number> {
+  const conversationStore = useConversationStore.getState()
+  const conversation = await conversationStore.createConversation({
+    title: '新对话',
+    model: options?.model,
+    // 建会话时带上手选文件夹（后端按它做空会话复用归组）；本轮实际的 projectPath
+    // 由 ensureSessionWorkspace 解析，可能落在按会话分配的目录上。
+    projectPath: options?.projectPath,
+  })
+  // 立刻选中：currentConversation 是乐观消息与流式渲染的落点，不能停在空态。
+  await conversationStore.selectConversation(conversation.id)
+  return conversation.id
+}
 
 /**
  * Parse the `arguments` field from an SSEEvent.  The field may be a JSON
@@ -296,8 +371,8 @@ function buildToolResultData(
 // Reusable SSE callback factory
 //
 // sendMessage 与 backtrackStream 共用同一套流式渲染回调：正文 / 思考 / 工具卡片
-// （含前端真实执行）/ 审批 / 子代理 scoped 事件。抽取为工厂以便两处复用，
-// 行为与原先 sendMessage 内联实现保持一致。
+// （含前端真实执行）/ 审批 / 子代理 scoped 事件。所有写入都按 conversationId
+// 落到 `runs[conversationId]`，因此多个会话可以并行运行而互不串味。
 // ──────────────────────────────────────────────────────────────────────────
 
 function createStreamCallbacks(
@@ -305,10 +380,14 @@ function createStreamCallbacks(
   set: StoreApi<ChatState>['setState'],
   get: StoreApi<ChatState>['getState']
 ): SSECallbacks {
+  const patch = (p: RunPatch): void => {
+    set((state) => withRun(state, conversationId, p))
+  }
+
   return {
     onContent: (chunk: string) => {
-      set((state) => {
-        const steps = [...state.streamingSteps]
+      patch((run) => {
+        const steps = [...run.steps]
         const last = steps[steps.length - 1]
         if (last && last.kind === 'text') {
           // Continue the in-progress text block.
@@ -320,13 +399,13 @@ function createStreamCallbacks(
           // Start a new text block (first one, or after tool/thinking).
           steps.push({ kind: 'text', content: chunk })
         }
-        return { streamingSteps: steps }
+        return { steps }
       })
     },
 
     onReasoning: (chunk: string) => {
-      set((state) => {
-        const steps = [...state.streamingSteps]
+      patch((run) => {
+        const steps = [...run.steps]
         const last = steps[steps.length - 1]
         if (last && last.kind === 'thinking') {
           // Continue the in-progress thinking block.
@@ -338,14 +417,14 @@ function createStreamCallbacks(
           // Start a new thinking block (first one, or after a tool/text call).
           steps.push({ kind: 'thinking', content: chunk })
         }
-        return { streamingSteps: steps }
+        return { steps }
       })
     },
 
     onToolCalls: async (event: SSEEvent) => {
-      set((state) => ({
-        streamingSteps: [...state.streamingSteps, { kind: 'tool', event }],
-        streamingStatus: 'awaiting_tool',
+      patch((run) => ({
+        steps: [...run.steps, { kind: 'tool', event }],
+        status: 'awaiting_tool',
       }))
 
       if (!event.toolCallId || !event.toolName) return
@@ -371,9 +450,9 @@ function createStreamCallbacks(
       const data = buildToolResultData(success, result, caughtError)
 
       // Record the outcome so the streaming card can show it in-place.
-      set((state) => ({
-        streamingToolResults: {
-          ...state.streamingToolResults,
+      patch((run) => ({
+        toolResults: {
+          ...run.toolResults,
           [event.toolCallId as string]: {
             content:
               typeof data === 'string'
@@ -392,11 +471,11 @@ function createStreamCallbacks(
           data
         )
       } catch {
-        const controller = get().abortController
+        const controller = get().runs[conversationId]?.abortController
         controller?.abort()
-        set({
+        patch({
           isStreaming: false,
-          streamingStatus: 'error',
+          status: 'error',
           error: 'Failed to submit tool result to the server',
           abortController: null,
         })
@@ -404,10 +483,10 @@ function createStreamCallbacks(
     },
 
     onApproval: (event: SSEEvent) => {
-      set({
+      patch({
         pendingApproval: event,
         approvalExpired: false,
-        streamingStatus: 'awaiting_approval',
+        status: 'awaiting_approval',
       })
     },
 
@@ -416,14 +495,15 @@ function createStreamCallbacks(
     // 否则用户点击后被静默吞掉、完全不知道发生过什么。
     onApprovalExpired: () => {
       set((state) => {
-        if (!state.pendingApproval) return state
-        return {
+        const run = state.runs[conversationId]
+        if (!run?.pendingApproval) return state
+        return withRun(state, conversationId, {
           pendingApproval: null,
           approvalExpired: true,
           // 只在回合仍然存活时恢复生成态：这条通知可能晚于 done / cancelled 到达，
           // 无条件写回会把已终结的回合复活成「生成中…」（详见 submitToolResult）。
-          ...(state.isStreaming ? { streamingStatus: 'streaming' as const } : {}),
-        }
+          ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+        })
       })
     },
 
@@ -442,8 +522,8 @@ function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       if (!instanceId) return
       set((state) => {
-        const existing = state.agentMap[instanceId]
-        if (existing) return state
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        if (run.agentMap[instanceId]) return state
         const node: AgentRuntimeNode = {
           instanceId,
           parentId: event.agentParentId ?? null,
@@ -454,7 +534,9 @@ function createStreamCallbacks(
           status: 'queued',
           steps: [],
         }
-        return { agentMap: { ...state.agentMap, [instanceId]: node } }
+        return withRun(state, conversationId, {
+          agentMap: { ...run.agentMap, [instanceId]: node },
+        })
       })
     },
 
@@ -473,8 +555,9 @@ function createStreamCallbacks(
         steps: [],
       }
       set((state) => {
-        let agentMap = { ...state.agentMap, [instanceId]: node }
-        let streamingSteps = state.streamingSteps
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        let agentMap = { ...run.agentMap, [instanceId]: node }
+        let steps = run.steps
         if (parentId) {
           // 内嵌子代理：把标记挂到父级节点的步进里，由父卡片递归渲染
           const parentNode = agentMap[parentId]
@@ -489,9 +572,9 @@ function createStreamCallbacks(
           }
         } else {
           // 顶层子代理：标记出现在主管（全局）叙事序中
-          streamingSteps = [...state.streamingSteps, { kind: 'agent', instanceId }]
+          steps = [...run.steps, { kind: 'agent', instanceId }]
         }
-        return { agentMap, streamingSteps }
+        return withRun(state, conversationId, { agentMap, steps })
       })
     },
 
@@ -500,18 +583,21 @@ function createStreamCallbacks(
       const content = event.content ?? ''
       if (!instanceId || !content) return
       set((state) => {
-        const node = state.agentMap[instanceId]
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        const node = run.agentMap[instanceId]
         if (!node) return state
         const steps = node.steps.length
           ? [...node.steps]
-          : [{ kind: 'text', content: '' }] as AgentViewStep[]
+          : ([{ kind: 'text', content: '' }] as AgentViewStep[])
         const last = steps[steps.length - 1]
         if (last.kind === 'text') {
           steps[steps.length - 1] = { kind: 'text', content: last.content + content }
         } else {
           steps.push({ kind: 'text', content })
         }
-        return { agentMap: { ...state.agentMap, [instanceId]: { ...node, steps } } }
+        return withRun(state, conversationId, {
+          agentMap: { ...run.agentMap, [instanceId]: { ...node, steps } },
+        })
       })
     },
 
@@ -520,18 +606,21 @@ function createStreamCallbacks(
       const content = event.content ?? ''
       if (!instanceId || !content) return
       set((state) => {
-        const node = state.agentMap[instanceId]
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        const node = run.agentMap[instanceId]
         if (!node) return state
         const steps = node.steps.length
           ? [...node.steps]
-          : [{ kind: 'thinking', content: '' }] as AgentViewStep[]
+          : ([{ kind: 'thinking', content: '' }] as AgentViewStep[])
         const last = steps[steps.length - 1]
         if (last.kind === 'thinking') {
           steps[steps.length - 1] = { kind: 'thinking', content: last.content + content }
         } else {
           steps.push({ kind: 'thinking', content })
         }
-        return { agentMap: { ...state.agentMap, [instanceId]: { ...node, steps } } }
+        return withRun(state, conversationId, {
+          agentMap: { ...run.agentMap, [instanceId]: { ...node, steps } },
+        })
       })
     },
 
@@ -539,7 +628,8 @@ function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       if (!instanceId) return
       set((state) => {
-        const node = state.agentMap[instanceId]
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        const node = run.agentMap[instanceId]
         if (!node) return state
         const steps: AgentViewStep[] = [
           ...node.steps,
@@ -550,18 +640,18 @@ function createStreamCallbacks(
             summary: event.summary,
           },
         ]
-        return {
+        return withRun(state, conversationId, {
           agentMap: {
-            ...state.agentMap,
+            ...run.agentMap,
             [instanceId]: { ...node, steps },
           },
-        }
+        })
       })
     },
 
     // 子代理前端工具真实执行（阶段2）：带 agentPath 的 tool_calls 除渲染卡片外，
     // 执行本机工具并提交结果。复用主管的 submitToolResult（后端按 toolCallId 定位子代理，
-    // 提交 body 无需 agentPath）。不改变全局 streamingStatus。
+    // 提交 body 无需 agentPath）。不改变该会话的 status。
     onAgentToolExecute: async (event: SSEEvent) => {
       if (!event.toolCallId || !event.toolName) return
 
@@ -601,14 +691,15 @@ function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       if (!instanceId) return
       set((state) => {
-        const node = state.agentMap[instanceId]
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        const node = run.agentMap[instanceId]
         if (!node) return state
-        return {
+        return withRun(state, conversationId, {
           agentMap: {
-            ...state.agentMap,
+            ...run.agentMap,
             [instanceId]: { ...node, status: 'done', summary: event.summary },
           },
-        }
+        })
       })
     },
 
@@ -620,7 +711,8 @@ function createStreamCallbacks(
       const msg = event.message ?? '子代理执行失败'
       const failStep: AgentViewStep = { kind: 'text', content: `[出错] ${msg}` }
       set((state) => {
-        const node = state.agentMap[instanceId]
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        const node = run.agentMap[instanceId]
         if (!node) {
           // agent_start 之前的派发失败：垫一个错误节点，并标注在主管叙事序中
           const errNode: AgentRuntimeNode = {
@@ -635,10 +727,10 @@ function createStreamCallbacks(
             steps: [failStep],
           }
           let agentMap: Record<string, AgentRuntimeNode> = {
-            ...state.agentMap,
+            ...run.agentMap,
             [instanceId]: errNode,
           }
-          let streamingSteps = state.streamingSteps
+          let steps = run.steps
           if (parentId) {
             const parentNode = agentMap[parentId]
             if (parentNode) {
@@ -651,60 +743,52 @@ function createStreamCallbacks(
               }
             }
           } else {
-            streamingSteps = [...state.streamingSteps, { kind: 'agent', instanceId }]
+            steps = [...run.steps, { kind: 'agent', instanceId }]
           }
-          return { agentMap, streamingSteps }
+          return withRun(state, conversationId, { agentMap, steps })
         }
-        return {
+        return withRun(state, conversationId, {
           agentMap: {
-            ...state.agentMap,
+            ...run.agentMap,
             [instanceId]: { ...node, status: 'error', summary: msg, steps: [...node.steps, failStep] },
           },
-        }
+        })
       })
     },
 
     onDone: () => {
-      set((state) => ({
+      patch((run) => ({
         isStreaming: false,
-        streamingStatus: 'done',
+        status: 'done',
         abortController: null,
         // 计时收尾：耗时先暂存，待会话刷新拿到该轮最后一条 assistant 的 id 再落存储
         runStartedAt: null,
-        pendingRunDurationMs: state.runStartedAt ? Date.now() - state.runStartedAt : null,
+        pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
       }))
-      window.dispatchEvent(new CustomEvent('chat:message-complete'))
+      notifyMessageComplete(conversationId)
     },
 
     onError: (message: string) => {
-      set({
-        isStreaming: false,
-        streamingStatus: 'error',
-        error: message,
-        abortController: null,
-        // 连接断了，后端侧那张未决的授权卡永远不会再有结果：必须一并收起，
-        // 否则「出错了」和一张永远等不到的「等待中」卡片会同时挂在对话末尾。
-        pendingApproval: null,
-      })
+      patch((run) => ({ ...errorRunPatch(run), error: message }))
+      // 出错前已产出的半成品由后端落库为 interrupted，这里拉取回来作为普通消息保留，
+      // 否则用户点「继续」触发 sendMessage 重置流式状态后，原内容会从界面上消失。
+      notifyMessageComplete(conversationId)
     },
   }
 }
 
+/**
+ * 「继续」使用的续写指令。刻意就是一条普通用户消息：它会进入历史、可编辑可撤回，
+ * 中断的内容因此始终留在对话里，不需要任何隐藏的重试通道。
+ *
+ * 已知且可接受的形态：若上一轮无任何产出（后端不落空气泡的中断消息），
+ * 续写请求的上下文里会出现连续两条 user 消息，模型可正常处理。
+ */
+const CONTINUE_PROMPT = '继续'
+
 export const useChatStore = create<ChatState>((set, get) => ({
   // ── Initial state ─────────────────────────────────────────────────────
-  isStreaming: false,
-  streamingContent: '',
-  streamingSteps: [],
-  streamingToolResults: {},
-  agentMap: {},
-  streamingStatus: 'idle',
-  error: null,
-  runStartedAt: null,
-  pendingRunDurationMs: null,
-  pendingApproval: null,
-  approvalExpired: false,
-  retryNotice: null,
-  abortController: null,
+  runs: {},
   inspectedStep: null,
   previewOpen: true,
 
@@ -712,22 +796,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // sendMessage
   // ──────────────────────────────────────────────────────────────────────
   sendMessage: async (conversationId, content, options) => {
-    // 1. Reset streaming state for the new message
+    // 0. 没有会话（空态首次发送）时在此创建 —— 「首次发送才建会话」的保证落在 store。
+    //    创建失败直接抛出：此时还没写运行态，调用方接到 reject 去提示即可。
+    const id =
+      conversationId > 0
+        ? conversationId
+        : await createConversationForFirstMessage(options)
+
+    // 0b. 解析本会话的有效工作目录（幂等申请/复用）。后端 system prompt 的工作目录注入
+    //     取的是请求里的 projectPath 而非会话记录，所以每次发消息都要带上，统一在这里算。
+    const effectiveProjectPath =
+      (await useWorkspaceStore.getState().ensureSessionWorkspace(id)) ??
+      options?.projectPath
+
+    // 1. Reset this conversation's run state for the new message
     const abortController = new AbortController()
-    set({
-      isStreaming: true,
-      streamingContent: '',
-      streamingSteps: [],
-      streamingToolResults: {},
-      agentMap: {},
-      pendingApproval: null,
-      approvalExpired: false,
-      streamingStatus: 'streaming',
-      error: null,
-      abortController,
-      runStartedAt: Date.now(),
-      pendingRunDurationMs: null,
-    })
+    set((state) =>
+      withRun(state, id, {
+        isStreaming: true,
+        steps: [],
+        toolResults: {},
+        agentMap: {},
+        pendingApproval: null,
+        approvalExpired: false,
+        status: 'streaming',
+        error: null,
+        abortController,
+        runStartedAt: Date.now(),
+        pendingRunDurationMs: null,
+      })
+    )
 
     // 1b. Optimistically show the user message immediately
     useConversationStore
@@ -741,44 +839,46 @@ export const useChatStore = create<ChatState>((set, get) => ({
       })
 
     // 2. Build the request body
+    // 技能元数据随本轮请求上传（客户端扫描本地技能目录，服务端不存储）；
+    // 停用技能已在此被过滤掉。
     const body: SendMessageRequest = {
       content,
       mode: options?.mode,
       model: options?.model,
       tools: options?.tools,
-      projectPath: options?.projectPath,
+      projectPath: effectiveProjectPath,
       sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
       activeFiles: options?.activeFiles,
+      skills: useSkillStore.getState().enabledSkills(),
+      forcedSkill: options?.forcedSkill,
     }
 
     // 3. Build SSE callbacks via the shared factory (sendMessage / backtrackStream 共用)
-    const callbacks = createStreamCallbacks(conversationId, set, get)
+    const callbacks = createStreamCallbacks(id, set, get)
 
     // 4. Start the SSE stream
     try {
-      await streamMessage(
-        conversationId,
-        body,
-        callbacks,
-        abortController.signal
-      )
+      await streamMessage(id, body, callbacks, abortController.signal)
     } catch (error) {
       // If the stream throws without having called onError/onDone
-      const state = get()
-      if (state.streamingStatus !== 'done' && state.streamingStatus !== 'error') {
+      const run = get().runs[id]
+      if (run?.status !== 'done' && run?.status !== 'error') {
         const message =
           error instanceof Error ? error.message : 'Stream connection failed'
-        set({
-          isStreaming: false,
-          streamingStatus: 'error',
-          error: message,
-          abortController: null,
+        set((state) => {
+          const current = state.runs[id] ?? EMPTY_RUN
+          return withRun(state, id, {
+            ...errorRunPatch(current),
+            error: message,
+          })
         })
+        // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
+        notifyMessageComplete(id)
       }
     } finally {
       // Ensure abortController is cleared even if an unexpected error slips through
-      if (get().abortController === abortController) {
-        set({ abortController: null })
+      if (get().runs[id]?.abortController === abortController) {
+        set((state) => withRun(state, id, { abortController: null }))
       }
     }
   },
@@ -792,22 +892,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // 统一触发消息与检查点刷新。
   // ──────────────────────────────────────────────────────────────────────
   backtrackStream: async (conversationId, checkpointId, options) => {
-    // 1. Reset streaming state (same as sendMessage, minus the optimistic user message)
+    // 1. Reset this conversation's run state (same as sendMessage, minus the optimistic user message)
     const abortController = new AbortController()
-    set({
-      isStreaming: true,
-      streamingContent: '',
-      streamingSteps: [],
-      streamingToolResults: {},
-      agentMap: {},
-      pendingApproval: null,
-      approvalExpired: false,
-      streamingStatus: 'streaming',
-      error: null,
-      abortController,
-      runStartedAt: Date.now(),
-      pendingRunDurationMs: null,
-    })
+    set((state) =>
+      withRun(state, conversationId, {
+        isStreaming: true,
+        steps: [],
+        toolResults: {},
+        agentMap: {},
+        pendingApproval: null,
+        approvalExpired: false,
+        status: 'streaming',
+        error: null,
+        abortController,
+        runStartedAt: Date.now(),
+        pendingRunDurationMs: null,
+      })
+    )
 
     // 2. Build the request body
     const body: BacktrackRequest = {
@@ -825,21 +926,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await apiBacktrack(conversationId, body, callbacks, abortController.signal)
     } catch (error) {
       // If the stream throws without having called onError/onDone
-      const state = get()
-      if (state.streamingStatus !== 'done' && state.streamingStatus !== 'error') {
+      const run = get().runs[conversationId]
+      if (run?.status !== 'done' && run?.status !== 'error') {
         const message =
           error instanceof Error ? error.message : 'Stream connection failed'
-        set({
-          isStreaming: false,
-          streamingStatus: 'error',
-          error: message,
-          abortController: null,
+        set((state) => {
+          const current = state.runs[conversationId] ?? EMPTY_RUN
+          return withRun(state, conversationId, {
+            ...errorRunPatch(current),
+            error: message,
+          })
         })
+        // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
+        notifyMessageComplete(conversationId)
       }
     } finally {
       // Ensure abortController is cleared even if an unexpected error slips through
-      if (get().abortController === abortController) {
-        set({ abortController: null })
+      if (get().runs[conversationId]?.abortController === abortController) {
+        set((state) => withRun(state, conversationId, { abortController: null }))
       }
     }
   },
@@ -848,7 +952,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // cancelStream
   // ──────────────────────────────────────────────────────────────────────
   cancelStream: async (conversationId) => {
-    const { abortController, runStartedAt } = get()
+    const run = get().runs[conversationId]
+    const abortController = run?.abortController
+    const runStartedAt = run?.runStartedAt ?? null
 
     // Abort the SSE connection client-side
     abortController?.abort()
@@ -863,162 +969,47 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 与 onDone 同一套终态策略：置为 'cancelled' 而非 'idle' 让流式气泡定格。
     // 归 idle 会把 liveTurnActive 变 false、气泡整体消失；而后端虽已把半成品以
     // interrupted 落库，前端此刻尚未刷新，于是整轮内容在界面上凭空消失。
-    // 刻意不清 streamingSteps / streamingToolResults / agentMap：中断前的执行过程
-    // 必须留在界面上。已落库的 interrupted 副本继续被 liveTurnActive 遮蔽，不重复渲染。
-    set({
-      isStreaming: false,
-      streamingStatus: 'cancelled',
-      abortController: null,
-      pendingApproval: null,
-      runStartedAt: null,
-      pendingRunDurationMs: runStartedAt ? Date.now() - runStartedAt : null,
-    })
+    // 刻意不清 steps / toolResults / agentMap：中断前的执行过程必须留在界面上。
+    set((state) =>
+      withRun(state, conversationId, {
+        isStreaming: false,
+        status: 'cancelled',
+        abortController: null,
+        pendingApproval: null,
+        runStartedAt: null,
+        pendingRunDurationMs: runStartedAt ? Date.now() - runStartedAt : null,
+      })
+    )
 
     // 拉取已落库的 interrupted 消息、检查点与文件变更，并记录本轮耗时。
-    window.dispatchEvent(new CustomEvent('chat:message-complete'))
+    notifyMessageComplete(conversationId)
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // continueLastTurn / retryLastTurn —— 中断与失败后的行内恢复入口
+  // continueLastTurn —— 中断 / 出错后的行内恢复入口
   // ──────────────────────────────────────────────────────────────────────
 
   /**
-   * 中断后「继续」：把「继续」作为一条正常用户消息发出。
-   * 中断的半成品已在上一轮上下文里，模型会自然接着写。过程对用户透明
-   * （消息出现在对话流中，可编辑撤回），且不依赖任何后端新接口。
+   * 中断或出错后「继续」：把「继续」作为一条正常用户消息发出。
+   * 中断的半成品已在上一轮上下文里（后端中断/出错时都会落库），模型会自然接着写。
+   * 过程对用户透明（消息出现在对话流中，可编辑撤回），且不依赖任何后端新接口。
    *
-   * 走的是 sendMessage，所以必须自己带上 projectPath：后端 system prompt 的工作目录
-   * 注入取的是请求里的 projectPath，绕开 ChatInput 时这条链不能断。
+   * 工作目录的解析已收进 sendMessage（会话存在时它会自己调 ensureSessionWorkspace），
+   * 这里不必再算 projectPath。也正因绕开了 ChatInput，本轮不带 activeFiles / forcedSkill。
    */
   continueLastTurn: async (conversationId) => {
-    const projectPath = await useWorkspaceStore
-      .getState()
-      .ensureSessionWorkspace(conversationId)
+    // 先坐实「上一轮中断的半成品」已进本地消息列表再发。出错时的刷新是 fire-and-forget，
+    // 用户手快会在这里形成竞态：sendMessage 清空 steps 后气泡一度空白，而中断消息还没被
+    // 刷新回来，内容会闪一下消失。这里显式等一次刷新把它补齐（并发刷新的过期结果由
+    // conversationStore 的代次守卫丢弃，不会反过来盖掉这次的结果）。
+    await useConversationStore.getState().refreshCurrentMessages()
     const ws = useWorkspaceStore.getState()
-    await get().sendMessage(conversationId, '继续', {
+    await get().sendMessage(conversationId, CONTINUE_PROMPT, {
       mode: ws.currentSystemCode,
       model: ws.selectedModel,
-      tools: ws.getToolsForCurrentSystem(),
-      projectPath,
+      tools: ws.getClientTools(),
     })
   },
-
-  /**
-   * 出错后「重试」：回溯到本轮用户消息对应的检查点重新生成。
-   *
-   * 后端没有 regenerate 接口，但未完成的一轮会以 interrupted 落库，且存在
-   * user_message 类型的检查点。backtrack 是既有的非破坏性回溯：把 HEAD 移回该
-   * 用户消息、开一条新分支继续生成，原对话完整保留——因此重试不会重复追加用户消息。
-   *
-   * 必须先 refreshCurrentMessages：出错时列表里那条用户消息可能还是负 id 的乐观
-   * 副本，只有刷新后才拿得到真实 messageId 去匹配检查点。
-   */
-  retryLastTurn: async (conversationId) => {
-    await useConversationStore.getState().refreshCurrentMessages()
-
-    const messages =
-      useConversationStore.getState().currentConversation?.messages ?? []
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user')
-    if (!lastUser || lastUser.id <= 0) {
-      throw new Error('找不到可重试的用户消息')
-    }
-
-    const checkpoints = await getCheckpoints(conversationId)
-    const target = [...checkpoints]
-      .reverse()
-      .find(
-        (cp) =>
-          cp.checkpointType === 'user_message' &&
-          cp.messageId === lastUser.id &&
-          cp.recoverable !== false
-      )
-    if (!target) {
-      throw new Error('本轮没有可回溯的检查点，无法重试')
-    }
-
-    // 重试前先记下 HEAD 所在分支：回溯会把 HEAD 移走，那条失败回合随即从界面上
-    // 消失（数据仍在库里，只是落在兄弟分支上）。拿不到分支列表不阻断重试本身 ——
-    // 顶多少一条提示，不能因为提示拿不到就不给重试。
-    let failedBranch: Branch | null = null
-    try {
-      failedBranch = (await getBranches(conversationId)).find((b) => b.isActive) ?? null
-    } catch {
-      failedBranch = null
-    }
-
-    if (failedBranch) {
-      set({
-        retryNotice: {
-          conversationId,
-          userMessageId: lastUser.id,
-          failedBranchId: failedBranch.branchId,
-          failedBranchLabel: failedBranch.label,
-          viewing: 'retry',
-        },
-      })
-    }
-
-    const ws = useWorkspaceStore.getState()
-    await get().backtrackStream(conversationId, target.id, {
-      mode: ws.currentSystemCode,
-      tools: ws.getToolsForCurrentSystem(),
-    })
-
-    // 流结束后新分支已是 HEAD，回查分支列表补齐「重试结果」侧的 id 与名字，
-    // 提示条才能在两侧之间来回切。仍拿不到就保持未知，按钮单向可用。
-    if (!get().retryNotice) return
-    try {
-      const active = (await getBranches(conversationId)).find((b) => b.isActive)
-      if (!active) return
-      set((state) =>
-        state.retryNotice
-          ? {
-              retryNotice: {
-                ...state.retryNotice,
-                retryBranchId: active.branchId,
-                retryBranchLabel: active.label,
-              },
-            }
-          : state
-      )
-    } catch {
-      // 回查失败不影响重试结果本身，只是暂时回不去
-    }
-  },
-
-  // ──────────────────────────────────────────────────────────────────────
-  // toggleRetryBranch / dismissRetryNotice
-  //
-  // 纯 HEAD 切换：后端不生成、不增删消息、不改记忆，只移动活动叶并重建缓存前缀。
-  // 切走之后当前会话的流式回合（属于另一分支）必须整体丢弃，否则定格的重试结果
-  // 会盖在刚切回来的失败回合上面 —— 这正是「重试后失败回合消失」的翻版。
-  // ──────────────────────────────────────────────────────────────────────
-  toggleRetryBranch: async () => {
-    const notice = get().retryNotice
-    // 流式期间不切：生成中的回合会被连根拔掉，用户看到的是半截内容凭空换血
-    if (!notice || get().isStreaming) return
-
-    const toFailed = notice.viewing === 'retry'
-    if (!toFailed && notice.retryBranchId === undefined) return
-    const targetBranchId = toFailed ? notice.failedBranchId : notice.retryBranchId ?? null
-
-    await apiSwitchBranch(notice.conversationId, targetBranchId)
-
-    get().resetStreaming()
-    set((state) => ({
-      retryNotice: state.retryNotice
-        ? { ...state.retryNotice, viewing: toFailed ? 'failed' : 'retry' }
-        : null,
-    }))
-
-    const conv = useConversationStore.getState()
-    await conv.refreshCurrentMessages()
-    await conv.loadCheckpoints(notice.conversationId)
-    // 文件变更汇总同样绑定在刚才那条分支的任务上，切走后要重新拉
-    void conv.loadFileChanges(notice.conversationId)
-  },
-
-  dismissRetryNotice: () => set({ retryNotice: null }),
 
   // ──────────────────────────────────────────────────────────────────────
   // submitToolResult
@@ -1046,7 +1037,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // cancelled **之后**才 resolve；无条件写回会「复活」已终结的回合 —— 此时
       // isStreaming 已是 false，气泡却一直显示「生成中…」并继续走计时，而停止按钮只认
       // isStreaming，于是用户既没有停止入口，也不知道这一轮其实早就结束了。
-      set((state) => (state.isStreaming ? { streamingStatus: 'streaming' } : state))
+      set((state) => {
+        const run = state.runs[conversationId]
+        if (!run?.isStreaming) return state
+        return withRun(state, conversationId, { status: 'streaming' })
+      })
     }
   },
 
@@ -1064,34 +1059,38 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 仅在提交成功后收起卡片：失败时保留入口让用户重试，
     // 否则后端仍在等待而前端已无任何可操作入口。
     // 状态写回同样受「回合存活」约束（详见 submitToolResult）。
-    set((state) => ({
-      pendingApproval: null,
-      approvalExpired: false,
-      ...(state.isStreaming ? { streamingStatus: 'streaming' as const } : {}),
-    }))
+    set((state) => {
+      const run = state.runs[conversationId] ?? EMPTY_RUN
+      return withRun(state, conversationId, {
+        pendingApproval: null,
+        approvalExpired: false,
+        ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+      })
+    })
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // resetStreaming
+  // resetRun / resetAllRuns / clearInspectedStep
   // ──────────────────────────────────────────────────────────────────────
-  resetStreaming: () => {
-    set({
-      isStreaming: false,
-      streamingContent: '',
-      streamingSteps: [],
-      streamingToolResults: {},
-      agentMap: {},
-      pendingApproval: null,
-      approvalExpired: false,
-      streamingStatus: 'idle',
-      error: null,
-      abortController: null,
-      // 切会话 / 切分支都意味着「选中的步骤不再属于眼前这条路径」，必须一并丢弃。
-      inspectedStep: null,
-      // 分支提示同理：属于上一个会话或另一条分支（切分支时会重新写入新的那份）。
-      retryNotice: null,
-    })
+  resetRun: (conversationId) =>
+    set((state) => {
+      if (!(conversationId in state.runs)) return state
+      const runs = { ...state.runs }
+      delete runs[conversationId]
+      return { runs }
+    }),
+
+  resetAllRuns: () => set({ runs: {} }),
+
+  takePendingRunDuration: (conversationId) => {
+    const ms = get().runs[conversationId]?.pendingRunDurationMs ?? null
+    if (ms != null) {
+      set((state) => withRun(state, conversationId, { pendingRunDurationMs: null }))
+    }
+    return ms
   },
+
+  clearInspectedStep: () => set({ inspectedStep: null }),
 
   // ──────────────────────────────────────────────────────────────────────
   // inspectStep / setPreviewOpen / togglePreview —— 右栏步骤检视器
@@ -1103,3 +1102,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   togglePreview: () => set((state) => ({ previewOpen: !state.previewOpen })),
 }))
+
+/**
+ * 订阅指定会话的运行态。无运行时返回模块级 `EMPTY_RUN` 常量 ——
+ * 引用稳定，不会因为「每次新建空对象」把订阅者拖进无限重渲染。
+ */
+export function useRun(conversationId: number): ConversationRun {
+  return useChatStore((s) => s.runs[conversationId] ?? EMPTY_RUN)
+}

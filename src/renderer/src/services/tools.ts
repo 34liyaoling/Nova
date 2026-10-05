@@ -1,36 +1,9 @@
-import { CODING_TOOLS } from '@/utils/constants'
-import type { ToolDefinition, ToolExecutionResult } from '@shared/types'
+import type { ToolExecutionResult } from '@shared/types'
 
 // Note: `window.nova` is typed globally by src/preload/index.d.ts
 // (interface NovaAPI). The preload exposes it via contextBridge when
 // running inside Electron. In web mode it is undefined at runtime, so
 // we use optional chaining (`window.nova?.isElectron`) to guard access.
-
-// ---------------------------------------------------------------------------
-// Built-in tool definitions
-// ---------------------------------------------------------------------------
-
-/**
- * The built-in coding tools available to the LLM (read_file, write_file,
- * edit_file, run_command, list_directory).
- */
-export const BUILT_IN_TOOLS: ToolDefinition[] = CODING_TOOLS as ToolDefinition[]
-
-/**
- * Returns the tool definitions appropriate for the given workspace mode.
- * Currently all modes expose the same coding toolset, but this function
- * allows future expansion (e.g. a "research" mode with web tools).
- */
-export function getToolsForMode(mode?: string): ToolDefinition[] {
-  switch (mode) {
-    case 'coding':
-    case 'code':
-    case undefined:
-      return BUILT_IN_TOOLS
-    default:
-      return BUILT_IN_TOOLS
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Tool execution
@@ -81,6 +54,12 @@ export async function executeTool(
         )
       case 'list_directory':
         return await window.nova.listDirectory(pathArg() ?? '', conversationId)
+      case 'run_skill':
+        return await window.nova.runSkill(
+          (args?.name as string) ?? '',
+          (args?.file as string) ?? undefined,
+          conversationId
+        )
       default:
         return { success: false, error: `Unknown tool: ${toolName}` }
     }

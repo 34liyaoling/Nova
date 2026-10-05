@@ -11,6 +11,8 @@ import { cn } from '@/utils/cn'
 import { useConversationStore } from '@/stores/conversationStore'
 import {
   useChatStore,
+  useRun,
+  type AgentRuntimeNode,
   type InspectedStep,
   type InspectedStepData,
   type InspectedToolInfo,
@@ -248,9 +250,10 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
   )
 }
 
-const InspectorBody: FC<{ view: InspectedStepData }> = ({ view }) => {
-  const agentMap = useChatStore((s) => s.agentMap)
-
+const InspectorBody: FC<{
+  view: InspectedStepData
+  agentMap: Record<string, AgentRuntimeNode>
+}> = ({ view, agentMap }) => {
   if (view.kind === 'tool') {
     return view.tool ? <ToolInspector tool={view.tool} /> : <NoData />
   }
@@ -305,8 +308,10 @@ export const PreviewPane: FC = () => {
   const previewOpen = useChatStore((s) => s.previewOpen)
   const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
-  const streamingSteps = useChatStore((s) => s.streamingSteps)
-  const streamingToolResults = useChatStore((s) => s.streamingToolResults)
+  const conversationId = currentConversation?.id ?? 0
+  const run = useRun(conversationId)
+  const streamingSteps = run.steps
+  const streamingToolResults = run.toolResults
 
   // 注意：空数组兜底不能写进 selector —— 每次返回新引用会让 store 订阅永远「变了」。
   const messages = currentConversation?.messages ?? EMPTY_MESSAGES
@@ -426,7 +431,7 @@ export const PreviewPane: FC = () => {
                 </p>
               </div>
             ) : view ? (
-              <InspectorBody view={view} />
+              <InspectorBody view={view} agentMap={run.agentMap} />
             ) : (
               <ArtifactSummary messages={messages} />
             )}

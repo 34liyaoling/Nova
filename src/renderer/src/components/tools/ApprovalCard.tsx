@@ -7,7 +7,7 @@ import {
   IconStatusSuccess,
   IconStatusError,
 } from '@/components/icons/NovaIcons'
-import { useChatStore } from '@/stores/chatStore'
+import { useChatStore, useRun } from '@/stores/chatStore'
 import { DANGEROUS_TOOLS } from '@/utils/constants'
 import { cn } from '@/utils/cn'
 
@@ -27,6 +27,7 @@ const TOOL_ACTION_MAP: Record<string, string> = {
   create_file: '创建文件',
   read_file: '读取文件',
   list_directory: '浏览目录',
+  run_skill: '执行技能',
 }
 
 const ARG_KEY_LABELS: Record<string, string> = {
@@ -36,6 +37,8 @@ const ARG_KEY_LABELS: Record<string, string> = {
   oldText: '原文本',
   newText: '新文本',
   cwd: '工作目录',
+  name: '技能名',
+  file: '附加文件',
 }
 
 interface FormattedArg {
@@ -85,8 +88,9 @@ function ActionIcon({ toolName }: { toolName?: string }) {
 // ──────────────────────────────────────────────────────────────────────────
 
 export function ApprovalCard({ conversationId }: ApprovalCardProps) {
-  const pendingApproval = useChatStore((s) => s.pendingApproval)
-  const approvalExpired = useChatStore((s) => s.approvalExpired)
+  const run = useRun(conversationId)
+  const pendingApproval = run.pendingApproval
+  const approvalExpired = run.approvalExpired
   const submitApproval = useChatStore((s) => s.submitApproval)
   const [submitting, setSubmitting] = useState(false)
   // 提交成功后 store 会立刻清掉 pendingApproval，卡片若跟着消失，用户点完「允许」

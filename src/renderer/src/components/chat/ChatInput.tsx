@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -17,10 +18,11 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
-import { useChatStore } from '@/stores/chatStore'
+import { useChatStore, useRun } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useSkillStore } from '@/stores/skillStore'
 import { Dropdown, showToast } from '@/components/ui'
 
 export interface ChatInputProps {
@@ -49,8 +51,10 @@ const PLACEHOLDER =
   '帮你编写代码、调试 Bug、优化性能等开发工作，交付生产级代码产物。'
 
 export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docked' }) => {
-  const isStreaming = useChatStore((s) => s.isStreaming)
-  const streamingStatus = useChatStore((s) => s.streamingStatus)
+  // 忙不忙只看「当前这个会话」的运行态：别的会话在后台跑，不该禁用这里的输入框。
+  const run = useRun(conversationId)
+  const isStreaming = run.isStreaming
+  const streamingStatus = run.status
   const sendMessage = useChatStore((s) => s.sendMessage)
   const cancelStream = useChatStore((s) => s.cancelStream)
 
@@ -62,21 +66,23 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   const sandboxLevel = useWorkspaceStore((s) => s.sandboxLevel)
   const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
-  const ensureSessionWorkspace = useWorkspaceStore((s) => s.ensureSessionWorkspace)
-  const getToolsForCurrentSystem = useWorkspaceStore(
-    (s) => s.getToolsForCurrentSystem
-  )
+  const getClientTools = useWorkspaceStore((s) => s.getClientTools)
 
-  const createConversation = useConversationStore((s) => s.createConversation)
-  const selectConversation = useConversationStore((s) => s.selectConversation)
   const startNewConversation = useConversationStore(
     (s) => s.startNewConversation
   )
   const loadConversations = useConversationStore((s) => s.loadConversations)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
+  // 斜杠菜单的数据源：已扫描到的技能 + 启停黑名单（与 skillStore 的键口径一致）。
+  const skills = useSkillStore((s) => s.skills)
+  const disabledSkills = useSkillStore((s) => s.disabled)
+
   const [value, setValue] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // 斜杠菜单高亮项 / 是否被 Esc 主动收起。
+  const [slashIndex, setSlashIndex] = useState(0)
+  const [slashDismissed, setSlashDismissed] = useState(false)
 
   // 输入框被占用的原因分两类，提示语必须对应不同：
   //  - 未登录：根本没有会话可发（后端一律 401），提示去左下角登录；
@@ -104,6 +110,38 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
       : PLACEHOLDER
 
   const currentModel = models.find((m) => m.id === selectedModel)
+
+  // ── 斜杠建议菜单 ────────────────────────────────────────────────────────
+  // 只在输入「/ + 命令片段」时出现；一旦带上空格（开始写任务）就不再匹配，菜单自然收起。
+  const slashQuery = /^\/([a-zA-Z0-9-]*)$/.exec(value)?.[1]
+  const slashItems = useMemo(() => {
+    if (slashQuery === undefined) return []
+    const q = slashQuery.toLowerCase()
+    return skills
+      .filter((s) => !disabledSkills.includes(`${s.scope}:${s.name}`))
+      .filter((s) => s.name.toLowerCase().includes(q))
+      .slice(0, 8)
+  }, [slashQuery, skills, disabledSkills])
+
+  const slashOpen =
+    !isInputDisabled && !slashDismissed && slashQuery !== undefined && slashItems.length > 0
+
+  // 命令片段变化时重置高亮与 Esc 收起态（Esc 只作用于当前这串输入）。
+  useEffect(() => {
+    setSlashDismissed(false)
+    setSlashIndex(0)
+  }, [slashQuery])
+
+  // 候选数变化后把高亮夹回合法范围（过滤后可能变短）。
+  useEffect(() => {
+    setSlashIndex((i) => (i >= slashItems.length ? 0 : i))
+  }, [slashItems.length])
+
+  // 选中候选项：补全为 `/技能名 `，把焦点交还输入框继续写任务。
+  const selectSlashSkill = useCallback((name: string) => {
+    setValue(`/${name} `)
+    requestAnimationFrame(() => textareaRef.current?.focus())
+  }, [])
 
   // ── Listen for quick-start prompts from the empty state ───────────────
   useEffect(() => {
@@ -134,8 +172,22 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
 
   // ── Send handler ────────────────────────────────────────────────────────
   const handleSend = useCallback(async () => {
-    const content = value.trim()
-    if (!content || isInputDisabled) return
+    const raw = value.trim()
+    if (!raw || isInputDisabled) return
+
+    // `/技能名 [任务]` 显式调用：命中已启用技能时剥离前缀，并以 forcedSkill 通知后端
+    // （正文仍由模型调用 run_skill 加载，保持加载通道统一、过程可见）。未命中则原样发送。
+    let content = raw
+    let forcedSkill: string | undefined
+    const slash = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(raw)
+    if (slash) {
+      const skillStore = useSkillStore.getState()
+      const skill = skillStore.skills.find((s) => s.name === slash[1])
+      if (skill && skillStore.isEnabled(skill)) {
+        forcedSkill = skill.name
+        content = (slash[2] ?? '').trim() || skill.name
+      }
+    }
 
     setValue('')
     requestAnimationFrame(() => {
@@ -146,33 +198,20 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     const options = {
       mode: currentSystemCode,
       model: selectedModel,
-      tools: getToolsForCurrentSystem(),
+      tools: getClientTools(),
       projectPath: projectPath || undefined,
+      forcedSkill,
     }
 
-    // No conversation yet (e.g. the empty state input): create one first.
-    if (conversationId <= 0) {
-      try {
-        const conversation = await createConversation({
-          title: '新对话',
-          model: selectedModel,
-          projectPath: projectPath || undefined,
-        })
-        await selectConversation(conversation.id)
-        const effectiveProjectPath = await ensureSessionWorkspace(conversation.id)
-        await sendMessage(conversation.id, content, { ...options, projectPath: effectiveProjectPath })
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : '创建对话失败，请重试'
-        showToast('error', message)
-        console.error('[ChatInput] createConversation failed:', err)
-      }
-      return
+    // 会话是否存在交给 store 判断：没有会话时 sendMessage 会在落库首条消息前创建。
+    // 这里只需要发消息，并接住创建/发送阶段的失败（流式过程中的错误不走 reject）。
+    try {
+      await sendMessage(conversationId, content, options)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '发送失败，请重试'
+      showToast('error', message)
+      console.error('[ChatInput] sendMessage failed:', err)
     }
-
-    // 已存在会话：按会话 id 申请/复用工作目录（幂等），作为本轮的 projectPath 下发。
-    const effectiveProjectPath = await ensureSessionWorkspace(conversationId)
-    void sendMessage(conversationId, content, { ...options, projectPath: effectiveProjectPath })
   }, [
     value,
     isInputDisabled,
@@ -180,11 +219,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     conversationId,
     currentSystemCode,
     selectedModel,
-    getToolsForCurrentSystem,
+    getClientTools,
     projectPath,
-    createConversation,
-    selectConversation,
-    ensureSessionWorkspace,
   ])
 
   // ── Stop handler ───────────────────────────────────────────────────────
@@ -225,15 +261,40 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     void setProjectPath('', { syncToMain: true })
   }, [setProjectPath])
 
-  // ── Keyboard handler: Enter to send, Shift+Enter for newline ──────────
+  // ── Keyboard handler ──────────────────────────────────────────────────
+  // 斜杠菜单打开时先接管方向键 / Enter / Tab / Esc；否则 Enter 发送、Shift+Enter 换行。
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (slashOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          setSlashIndex((i) => (i + 1) % slashItems.length)
+          return
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length)
+          return
+        }
+        if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          const pick = slashItems[slashIndex] ?? slashItems[0]
+          if (pick) selectSlashSkill(pick.name)
+          return
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          setSlashDismissed(true)
+          return
+        }
+      }
+
       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
         e.preventDefault()
         void handleSend()
       }
     },
-    [handleSend]
+    [handleSend, slashOpen, slashItems, slashIndex, selectSlashSkill]
   )
 
   const modelItems = models.map((m) => ({
@@ -266,10 +327,45 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
             加重的描边 + 投影与画布分开；聚焦时投影再加一档，让当前焦点所在有物理感。 */}
         <div
           className={cn(
-            'rounded-2xl border border-border-strong bg-card p-2 shadow-elevation-2 transition-all',
+            'relative rounded-2xl border border-border-strong bg-card p-2 shadow-elevation-2 transition-all',
             'focus-within:border-primary/60 focus-within:shadow-elevation-3'
           )}
         >
+          {/* 斜杠建议菜单：贴在输入框上方，候选为「已启用技能 ∩ 当前片段」。 */}
+          {slashOpen && (
+            <div
+              role="listbox"
+              aria-label="可用技能"
+              className="motion-pop-in absolute bottom-full left-0 right-0 z-50 mb-1 max-h-64 origin-bottom-left overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-elevation-3"
+            >
+              {slashItems.map((s, i) => (
+                <button
+                  key={`${s.scope}:${s.name}`}
+                  type="button"
+                  role="option"
+                  aria-selected={i === slashIndex}
+                  onMouseEnter={() => setSlashIndex(i)}
+                  onMouseDown={(e) => {
+                    // 阻止默认抢焦点，让补全后焦点留在输入框里继续写任务。
+                    e.preventDefault()
+                    selectSlashSkill(s.name)
+                  }}
+                  className={cn(
+                    'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left transition-colors duration-fast ease-standard',
+                    i === slashIndex
+                      ? 'bg-accent text-accent-foreground'
+                      : 'text-foreground hover:bg-accent hover:text-accent-foreground'
+                  )}
+                >
+                  <span className="shrink-0 font-mono text-[13px] font-medium">/{s.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
+                    {s.description || '—'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             value={value}

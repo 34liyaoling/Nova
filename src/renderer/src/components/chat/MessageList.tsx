@@ -1,18 +1,17 @@
 import {
-  Fragment,
   type FC,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
-import { ArrowDown, Loader2, MessageSquare, X } from 'lucide-react'
+import { ArrowDown, MessageSquare } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { useConversationStore } from '@/stores/conversationStore'
-import { useChatStore, type RetryNotice } from '@/stores/chatStore'
-import { Spinner, showToast } from '@/components/ui'
-import { IconCheckpointFork } from '@/components/icons/NovaIcons'
+import { useChatStore, useRun } from '@/stores/chatStore'
+import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
 import { EmptyState } from './EmptyState'
@@ -26,74 +25,16 @@ export interface MessageListProps {
   conversationId: number
 }
 
-/**
- * 重试后的分支提示条 —— 挂在被重试的那条用户消息下方，也就是原失败回合原先占的位置。
- *
- * 失败回合没有丢：重试开的是新分支，界面只渲染当前 HEAD 那条路径，兄弟分支上的
- * 失败过程就「凭空消失」了。这里把它的去向说清楚，并给一个来回切的入口 ——
- * 想核对失败原因时能切回去，想看重试结果时再切回来。
- */
-const RetryNoticeBar: FC<{ notice: RetryNotice }> = ({ notice }) => {
-  const isStreaming = useChatStore((s) => s.isStreaming)
-  const toggleRetryBranch = useChatStore((s) => s.toggleRetryBranch)
-  const dismissRetryNotice = useChatStore((s) => s.dismissRetryNotice)
-  const [switching, setSwitching] = useState(false)
-
-  const viewingFailed = notice.viewing === 'failed'
-  // 「回到重试结果」要知道对面那条分支的 id；流刚结束时尚未回查到，此时只能单向切
-  const canSwitch = viewingFailed ? notice.retryBranchId !== undefined : true
-
-  const handleSwitch = useCallback(async () => {
-    setSwitching(true)
-    try {
-      await toggleRetryBranch()
-    } catch {
-      showToast('error', '切换分支失败，请重试')
-    } finally {
-      setSwitching(false)
-    }
-  }, [toggleRetryBranch])
-
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-xs">
-      <span className="flex items-center gap-1.5 text-muted-foreground">
-        <IconCheckpointFork className="h-3.5 w-3.5 shrink-0" />
-        {viewingFailed
-          ? `正在查看原失败回合，重试结果保留在「${notice.retryBranchLabel ?? '另一分支'}」`
-          : `重试前的失败回合已存进「${notice.failedBranchLabel}」，没有丢失`}
-      </span>
-      <button
-        type="button"
-        onClick={() => void handleSwitch()}
-        disabled={switching || isStreaming || !canSwitch}
-        className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
-      >
-        {switching ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-        {viewingFailed ? '回到重试结果' : '查看原失败回合'}
-      </button>
-      <button
-        type="button"
-        onClick={dismissRetryNotice}
-        aria-label="收起分支提示"
-        className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-fast ease-standard hover:bg-accent/50 hover:text-foreground"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  )
-}
-
 export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
   const isLoadingOlder = useConversationStore((s) => s.isLoadingOlder)
   const hasOlder = useConversationStore((s) => s.hasOlder)
   const loadOlderMessages = useConversationStore((s) => s.loadOlderMessages)
 
-  const isStreaming = useChatStore((s) => s.isStreaming)
-  const streamingSteps = useChatStore((s) => s.streamingSteps)
-  const streamingStatus = useChatStore((s) => s.streamingStatus)
-  // 重试留下的分支提示（有则挂在对应那条用户消息下方，见 RetryNoticeBar）
-  const retryNotice = useChatStore((s) => s.retryNotice)
+  const run = useRun(conversationId)
+  const isStreaming = run.isStreaming
+  const streamingSteps = run.steps
+  const streamingStatus = run.status
 
   // 文件变更汇总（第 3 步）：任务结束后由 store 拉取，渲染在消息流末尾。
   const fileChanges = useConversationStore((s) => s.fileChanges)
@@ -102,6 +43,8 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const topSentinelRef = useRef<HTMLDivElement | null>(null)
+  // 上滑加载历史前的 scrollHeight，用于前插内容后补回高度差（见下方 useLayoutEffect）。
+  const prevScrollHeightRef = useRef<number | null>(null)
 
   // Track whether the user is near the bottom so we only auto-scroll
   // when they're following the conversation.
@@ -137,14 +80,15 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     return lastUserIdx >= 0 ? items.slice(0, lastUserIdx + 1) : []
   }, [items, liveTurnActive])
 
-  // When switching to a different conversation, drop any leftover live-turn
-  // state from the previous one so the newly selected conversation renders its
-  // persisted runs correctly (and the old streaming steps aren't shown).
-  const resetStreaming = useChatStore((s) => s.resetStreaming)
+  // 切换会话只清「视图态」（右栏选中项 + 滚动标志）：运行态已按会话隔离，
+  // 不能再像以前那样 resetStreaming —— 那会把后台仍在跑的那一轮整个清掉。
+  const clearInspectedStep = useChatStore((s) => s.clearInspectedStep)
   useEffect(() => {
-    resetStreaming()
+    clearInspectedStep()
     setHasNewWhileAway(false)
     isNearBottomRef.current = true
+    // 切会话时丢弃上一个会话遗留的滚动补偿基准，避免误锚到新会话。
+    prevScrollHeightRef.current = null
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId])
 
@@ -177,6 +121,32 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     }
   }, [messages.length, streamingSteps, isStreaming])
 
+  // ── 历史前插时的滚动锚定 ────────────────────────────────────────────────
+  // 加载更早的消息是在**顶部前插**内容：scrollTop 不变、上方却长高了，视口于是被
+  // 「顶」下去，表现为刚加载完就跳到新一批消息的顶部，读者原本在看的那条消息被冲走。
+  // 这里在触发加载前记下 scrollHeight，DOM 提交后再把高度差补回 scrollTop，
+  // 让视觉位置钉在原来那条消息上。
+  //
+  // 只在读者已离开底部时锚定：贴底时应当继续跟随到最新消息，不该被前插内容钉住。
+  const triggerLoadOlder = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    prevScrollHeightRef.current = el.scrollHeight
+    void loadOlderMessages()
+  }, [loadOlderMessages])
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    const prev = prevScrollHeightRef.current
+    if (!el || prev == null) return
+    prevScrollHeightRef.current = null
+    if (isNearBottomRef.current) return
+    const delta = el.scrollHeight - prev
+    if (delta > 0) {
+      el.scrollTop += delta
+    }
+  }, [messages.length])
+
   // ── Scroll handler to track proximity to bottom and trigger load-older ─
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
@@ -208,7 +178,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
       (entries) => {
         const entry = entries[0]
         if (entry.isIntersecting && hasOlder && !isLoadingOlder) {
-          void loadOlderMessages()
+          triggerLoadOlder()
         }
       },
       {
@@ -222,7 +192,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     return () => {
       observer.disconnect()
     }
-  }, [hasOlder, isLoadingOlder, loadOlderMessages])
+  }, [hasOlder, isLoadingOlder, triggerLoadOlder])
 
   // ── Empty state ────────────────────────────────────────────────────────
   // 与「未选中会话」共用同一个空态组件：空状态只该有一种面孔。此前这里另有一套
@@ -262,15 +232,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
           {displayItems.map((item) =>
             item.kind === 'user' ? (
-              <Fragment key={item.message.id}>
-                <MessageBubble message={item.message} />
-                {/* 重试提示条就挂在被重试的那条用户消息下方，即原失败回合原先的位置 */}
-                {retryNotice &&
-                retryNotice.conversationId === conversationId &&
-                retryNotice.userMessageId === item.message.id ? (
-                  <RetryNoticeBar notice={retryNotice} />
-                ) : null}
-              </Fragment>
+              <MessageBubble key={item.message.id} message={item.message} />
             ) : (
               <AgentRunBubble
                 key={`run-${item.runKey}`}

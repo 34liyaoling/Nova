@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react'
-import {
-  AlertTriangle,
-  Bot,
-  Cpu,
-  Loader2,
-  Play,
-  RotateCcw,
-} from 'lucide-react'
-import { useChatStore, type StreamingStatus } from '@/stores/chatStore'
+import { AlertTriangle, Bot, Cpu, Loader2, Play } from 'lucide-react'
+import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { showToast } from '@/components/ui'
 import { cn } from '@/utils/cn'
@@ -79,17 +72,16 @@ function useElapsedMs(active: boolean, startedAt: number | null): number | null 
 }
 
 export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) => {
-  const isStreaming = useChatStore((s) => s.isStreaming)
-  const streamingSteps = useChatStore((s) => s.streamingSteps)
-  const streamingToolResults = useChatStore((s) => s.streamingToolResults)
-  const agentMap = useChatStore((s) => s.agentMap)
-  const streamingStatus = useChatStore((s) => s.streamingStatus)
-  const error = useChatStore((s) => s.error)
-  const runStartedAt = useChatStore((s) => s.runStartedAt)
+  const run = useRun(conversationId)
+  const isStreaming = run.isStreaming
+  const streamingSteps = run.steps
+  const streamingToolResults = run.toolResults
+  const agentMap = run.agentMap
+  const streamingStatus = run.status
+  const error = run.error
+  const runStartedAt = run.runStartedAt
   const continueLastTurn = useChatStore((s) => s.continueLastTurn)
-  const retryLastTurn = useChatStore((s) => s.retryLastTurn)
 
-  const [retrying, setRetrying] = useState(false)
   const [continuing, setContinuing] = useState(false)
 
   const steps = useMemo(
@@ -154,21 +146,6 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
       setContinuing(false)
     }
   }, [continueLastTurn, conversationId])
-
-  const handleRetry = useCallback(async () => {
-    if (conversationId <= 0) return
-    setRetrying(true)
-    try {
-      await retryLastTurn(conversationId)
-    } catch (err) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : '重试失败，请稍后再试'
-      )
-    } finally {
-      setRetrying(false)
-    }
-  }, [retryLastTurn, conversationId])
 
   const config = statusConfig[streamingStatus]
   const failed = streamingStatus === 'error'
@@ -268,7 +245,9 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
             </div>
           ) : null}
 
-          {/* 出错：错误信息与重试入口同在一行，动作落在用户视线已经所在处 */}
+          {/* 出错：错误信息与续作入口同在一行，动作落在用户视线已经所在处。
+              这里不再是「重试」——重试会把原回合挪去兄弟分支、界面上直接消失；
+              「继续」是追加一条用户消息接着上次写，已产出的半成品始终留在对话里。 */}
           {failed && error ? (
             <div className="mt-1 flex flex-wrap items-center gap-2">
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-red-500">
@@ -276,12 +255,12 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
                 <span className="min-w-0 break-words">{error}</span>
               </span>
               <RecoveryButton
-                onClick={() => void handleRetry()}
-                disabled={retrying}
-                loading={retrying}
-                icon={<RotateCcw className="h-3 w-3" />}
+                onClick={() => void handleContinue()}
+                disabled={continuing}
+                loading={continuing}
+                icon={<Play className="h-3 w-3" />}
               >
-                重试
+                继续
               </RecoveryButton>
             </div>
           ) : null}

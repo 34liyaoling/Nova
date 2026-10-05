@@ -8,13 +8,17 @@ import {
   UserRound,
   LogIn,
   LogOut,
+  Settings,
 } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/components/ui'
+import { IconModeCode } from '@/components/icons/NovaIcons'
 import { AuthDialog } from '@/components/auth/AuthDialog'
+import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { ConversationList } from './ConversationList'
+import { DEFAULTS } from '@/utils/constants'
 import { cn } from '@/utils/cn'
 
 interface NavItem {
@@ -34,19 +38,24 @@ const NAV_ITEMS: NavItem[] = [
  * Left sidebar — Trae-style navigation panel (250px wide).
  *
  * Structure:
- *   1. Primary nav (新建任务)
- *   2. "任务列表" section header (with + action) + search
- *   3. Scrollable conversation list
- *   4. Footer with user info (avatar + name)
+ *   1. Code mode tab (从顶栏挪来，置于最顶上)
+ *   2. Primary nav (新建任务)
+ *   3. "任务列表" section header (with + action) + search
+ *   4. Scrollable conversation list
+ *   5. Footer with user info (avatar + name)
  */
 export function Sidebar() {
   const { startNewConversation } = useConversationStore()
   const { user, logout } = useAuthStore()
   const theme = useWorkspaceStore((s) => s.theme)
   const setTheme = useWorkspaceStore((s) => s.setTheme)
+  const systems = useWorkspaceStore((s) => s.systems)
+  const setSystem = useWorkspaceStore((s) => s.setSystem)
 
   // 登录弹窗：未登录时的入口在这里，登录页本身已从整页改为弹窗。
   const [authOpen, setAuthOpen] = useState(false)
+  // 设置弹窗：用户菜单里的「设置」入口打开。
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   // 会话过期（后端令牌失效、刷新也救不回来）时自动弹出登录框，省得用户自己找入口。
   // 注意只监听 `auth:session-expired`：主动点「退出登录」不会发这个事件，
@@ -67,6 +76,16 @@ export function Sidebar() {
       return
     }
     showToast('info', '该功能开发中，敬请期待')
+  }
+
+  // 目前只剩 Code 一个模式：页签恒为选中态，点击即切到对应工作区（未就绪时给提示）。
+  const handleSwitchMode = () => {
+    const target = systems.find((s) => s.code === DEFAULTS.SYSTEM_CODE)
+    if (!target) {
+      showToast('info', '当前没有可用的「Code」工作区')
+      return
+    }
+    setSystem(target.code)
   }
 
   const userInitials = user?.username
@@ -123,6 +142,12 @@ export function Sidebar() {
         },
     { separator: true, label: '', onClick: noop },
     themeItem,
+    {
+      // 设置入口：与主题同级，未登录也可打开（面板会给空态提示，不报错）。
+      label: '设置',
+      icon: <Settings className="h-4 w-4" />,
+      onClick: () => setSettingsOpen(true),
+    },
     ...(user
       ? ([
           { separator: true, label: '', onClick: noop },
@@ -141,6 +166,24 @@ export function Sidebar() {
     // 交给正文那张圆角画布卡片的描边/投影承担。「轨道色 + 一条竖线」是双重强调，
     // 正是把界面切成三个硬格子的来源。
     <aside className="mica-surface flex w-[250px] shrink-0 flex-col text-sidebar-foreground transition-colors duration-slow ease-standard">
+      {/* ── Mode tab ──────────────────────────────────────────────────── */}
+      {/* 从顶栏搬来的模式页签。只剩 Code 一个模式，故轨道里就它一枚、恒为选中。 */}
+      <div className="px-2 pt-2">
+        <nav className="inline-flex items-center rounded-lg bg-muted p-0.5">
+          <button
+            type="button"
+            onClick={handleSwitchMode}
+            className={cn(
+              'flex items-center gap-1.5 rounded-md bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-elevation-1',
+              'transition-colors duration-fast ease-standard'
+            )}
+          >
+            <IconModeCode className="h-3.5 w-3.5" />
+            Code
+          </button>
+        </nav>
+      </div>
+
       {/* ── Primary navigation ────────────────────────────────────────── */}
       <nav className="space-y-0.5 px-2 pt-2">
         {NAV_ITEMS.map((item) => (
@@ -149,8 +192,8 @@ export function Sidebar() {
             type="button"
             onClick={() => handleNavClick(item)}
             className={cn(
-              'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium',
-              'text-sidebar-foreground transition-colors duration-fast ease-standard hover:bg-sidebar-accent/80'
+              'flex w-full items-center gap-2 rounded-lg border border-border bg-muted/60 px-2.5 py-2 text-left text-[13px] font-medium',
+              'text-sidebar-foreground transition-colors duration-fast ease-standard hover:bg-muted'
             )}
           >
             <span className="text-muted-foreground">{item.icon}</span>
@@ -202,6 +245,9 @@ export function Sidebar() {
 
         {/* 登录/注册弹窗：未登录时的登录入口，以及会话过期时自动弹出。 */}
         <AuthDialog isOpen={authOpen} onClose={() => setAuthOpen(false)} />
+
+        {/* 设置弹窗：模型参数等。 */}
+        <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
       </div>
     </aside>
   )

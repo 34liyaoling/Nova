@@ -6,7 +6,7 @@ import { apiGet, apiPost, apiPut, apiDelete } from './api'
  * Agent System（工作台）接口，对应后端 AgentSystemController。
  *
  * `getSystems` 正在被使用（workspaceStore.loadSystems → 决定当前工作台，
- * 进而影响 getToolsForCurrentSystem 与 system prompt）。
+ * 进而影响 system prompt 与后端工具白名单）。
  *
  * 下面 4 个写接口对应当前仍然存活的后端端点，但前端尚无工作区管理界面调用，
  * 处于「已实现、未接线」状态 —— 接入管理界面时直接复用，不要改写成第二份实现。
