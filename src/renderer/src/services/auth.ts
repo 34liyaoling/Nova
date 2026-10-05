@@ -1,11 +1,5 @@
 import { API_BASE_URL } from '@/utils/constants'
-import type {
-  UserInfo,
-  LoginRequest,
-  RegisterRequest,
-  SendCodeRequest,
-  RefreshRequest
-} from '@shared/types'
+import type { UserInfo, LoginRequest, RefreshRequest } from '@shared/types'
 import { apiPost, apiGet } from './api'
 import { setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
 
@@ -15,20 +9,6 @@ import { setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
 async function persistTokens(user: UserInfo): Promise<void> {
   if (user.accessToken) await setAccessToken(user.accessToken)
   if (user.refreshToken) await setRefreshToken(user.refreshToken)
-}
-
-/**
- * POST /api/auth/register
- * On success, saves accessToken + refreshToken to the secure token store.
- */
-export async function register(body: RegisterRequest): Promise<UserInfo> {
-  const user = await apiPost<UserInfo>(
-    `${API_BASE_URL}/auth/register`,
-    body,
-    { skipRefresh: true }
-  )
-  await persistTokens(user)
-  return user
 }
 
 /**
@@ -80,18 +60,6 @@ export async function logout(refreshToken?: string): Promise<void> {
     { skipRefresh: true }
   )
   await clearTokens()
-}
-
-/**
- * POST /api/auth/send-code
- * Returns a plain-text confirmation message (not JSON).
- */
-export async function sendCode(body: SendCodeRequest): Promise<string> {
-  return apiPost<string>(
-    `${API_BASE_URL}/auth/send-code`,
-    body,
-    { textResponse: true, skipRefresh: true }
-  )
 }
 
 /**

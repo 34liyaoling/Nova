@@ -133,6 +133,11 @@ const nova = {
   // startWebLogin 只表示"浏览器已打开"；真正的成功/失败/超时走 onWebLoginResult。
   startWebLogin: (): Promise<WebLoginResult> => ipcRenderer.invoke('auth:web-login/start'),
 
+  // 官网注册：打开系统浏览器去官网注册页。注册完成后用户回 Nova 登录，
+  // 这里不等待回调，返回值只表示"浏览器已打开"。
+  openWebRegister: (): Promise<WebLoginResult> =>
+    ipcRenderer.invoke('auth:web-register/open'),
+
   onWebLoginResult: (cb: (result: WebLoginResult) => void): (() => void) => {
     const listener = (_e: IpcRendererEvent, result: WebLoginResult): void => cb(result)
     ipcRenderer.on('web-login:result', listener)

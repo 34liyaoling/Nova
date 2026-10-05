@@ -17,22 +17,6 @@ export interface LoginRequest {
   password: string
 }
 
-export interface RegisterRequest {
-  username: string
-  password: string
-  email?: string
-  phone?: string
-  verifyCode: string
-  verifyType: 'email' | 'phone'
-  gender?: 'male' | 'female' | 'other'
-  age?: number
-}
-
-export interface SendCodeRequest {
-  target: string
-  type: 'email' | 'phone'
-}
-
 export interface RefreshRequest {
   refreshToken: string
 }

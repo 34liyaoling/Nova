@@ -1,6 +1,6 @@
 import { create } from 'zustand'
-import { checkAuth, login, register, logout } from '@/services/auth'
-import type { UserInfo, LoginRequest, RegisterRequest } from '@shared/types'
+import { checkAuth, login, logout } from '@/services/auth'
+import type { UserInfo, LoginRequest } from '@shared/types'
 import { getRefreshToken, clearTokens } from '@/services/tokenStore'
 
 export interface AuthState {
@@ -11,7 +11,6 @@ export interface AuthState {
 
   checkSession: () => Promise<boolean>
   login: (account: string, password: string) => Promise<boolean>
-  register: (req: RegisterRequest) => Promise<boolean>
   logout: () => Promise<void>
   clearError: () => void
 }
@@ -55,19 +54,6 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       const req: LoginRequest = { account, password }
       const user = await login(req)
-      set({ user, isAuthenticated: true, isLoading: false })
-      return true
-    } catch (error) {
-      const message = extractErrorMessage(error)
-      set({ isLoading: false, error: message })
-      return false
-    }
-  },
-
-  register: async (req: RegisterRequest): Promise<boolean> => {
-    set({ isLoading: true, error: null })
-    try {
-      const user = await register(req)
       set({ user, isAuthenticated: true, isLoading: false })
       return true
     } catch (error) {

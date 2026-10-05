@@ -1,11 +1,12 @@
 // API Configuration
 // 认证走 Bearer token（Authorization 头），无需 cookie/同源，生产直连云端。
 // Development 由 Vite 代理 /api → VITE_BACKEND_URL 指向的后端。
-// Production 直接用 VITE_BACKEND_URL（构建期注入），留空则回退默认 https 云端地址。
+// Production 直接用 VITE_BACKEND_URL（构建期注入），留空则回退共享默认域名。
 // 生产默认走 HTTPS，避免明文 http 回退；如需自定义后端，在 .env.production 里设
 // VITE_BACKEND_URL=https://<域名或IP>:<端口> 并重新打包即可。
-const DEFAULT_BACKEND = 'https://www.thenova.fun'
-const BACKEND_HOST = (import.meta.env.VITE_BACKEND_URL as string | undefined) || DEFAULT_BACKEND
+import { DEFAULT_BACKEND_ORIGIN } from '@shared/backend'
+
+const BACKEND_HOST = (import.meta.env.VITE_BACKEND_URL as string | undefined) || DEFAULT_BACKEND_ORIGIN
 export const API_BASE_URL = import.meta.env.DEV ? '/api' : `${BACKEND_HOST.replace(/\/$/, '')}/api`
 
 // 网页登录（Web Login）开关。
@@ -166,13 +167,6 @@ export const CLIENT_TOOLS = [
 
 // Tools that require user approval
 export const DANGEROUS_TOOLS = ['delete_file', 'run_command', 'write_file', 'edit_file']
-
-// Password validation
-export const PASSWORD_RULES = {
-  minLength: 8,
-  maxLength: 100,
-  pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#^()_\-+=\[\]{}|;:'",.<>?/`~])[A-Za-z\d@$!%*?&#^()_\-+=\[\]{}|;:'",.<>?/`~]+$/
-}
 
 // Routes
 export const ROUTES = {

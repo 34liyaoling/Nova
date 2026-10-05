@@ -1,11 +1,11 @@
 import { useState, useCallback, type FormEvent } from 'react'
-import { User, Lock, Eye, EyeOff, LogIn } from 'lucide-react'
+import { User, Lock, Eye, EyeOff, LogIn, ExternalLink } from 'lucide-react'
 import { Button, Input } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
 
 interface LoginFormProps {
-  /** Switch to the register tab */
-  onSwitchToRegister: () => void
+  /** 打开官网注册页（系统浏览器） */
+  onOpenRegister: () => void
   /** Switch to the forgot-password view */
   onSwitchToForgot?: () => void
 }
@@ -18,7 +18,7 @@ interface LoginFormProps {
  * `isAuthenticated` to `true`, which causes `AuthGate` to render the
  * main application automatically — no navigation is needed here.
  */
-export function LoginForm({ onSwitchToRegister, onSwitchToForgot }: LoginFormProps) {
+export function LoginForm({ onOpenRegister, onSwitchToForgot }: LoginFormProps) {
   const login = useAuthStore((s) => s.login)
   const isLoading = useAuthStore((s) => s.isLoading)
   const error = useAuthStore((s) => s.error)
@@ -110,10 +110,11 @@ export function LoginForm({ onSwitchToRegister, onSwitchToForgot }: LoginFormPro
         还没有账号？{' '}
         <button
           type="button"
-          onClick={onSwitchToRegister}
-          className="font-medium text-foreground underline-offset-4 transition-colors hover:underline"
+          onClick={onOpenRegister}
+          className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 transition-colors hover:underline"
         >
-          注册
+          去官网注册
+          <ExternalLink className="h-3.5 w-3.5" />
         </button>
       </p>
 

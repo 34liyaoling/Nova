@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { createServer, type Server } from 'http'
 import { randomBytes } from 'crypto'
 import { saveTokens } from './tokenStore'
+import { DEFAULT_BACKEND_ORIGIN } from '../shared/backend'
 
 /**
  * 网页登录（Web Login）—— 桌面端侧实现。
@@ -25,15 +26,33 @@ import { saveTokens } from './tokenStore'
  *  - ticket 由后端保证一次性 + 120 秒，桌面端拿到即用、用完即弃。
  */
 
+/**
+ * 后端 / 官网域名 —— 与渲染层同源。
+ * 生产由构建期 `VITE_BACKEND_URL`（.env.production）注入，缺省回退共享默认值；
+ * 换域名只需改 .env.production，这里与 CSP、渲染层都会自动跟随。
+ */
+const BACKEND_ORIGIN = (
+  (import.meta.env.VITE_BACKEND_URL as string | undefined) || DEFAULT_BACKEND_ORIGIN
+).replace(/\/$/, '')
+
 /** 官网登录页地址。官网尚未上线，该功能由渲染层开关控制（默认关闭）。 */
-const OFFICIAL_LOGIN_URL = 'https://www.thenova.fun/login'
+const OFFICIAL_LOGIN_URL = `${BACKEND_ORIGIN}/login`
 
 /**
  * 主进程直连的后端地址。
  * 渲染层在 dev 下走 Vite 代理（'/api'），主进程拿不到那层代理，必须直连，
- * 所以这里按「是否打包」切换，与 .env 的 VITE_BACKEND_URL / 生产域名保持一致。
+ * 所以这里按「是否打包」切换，与渲染层的 VITE_BACKEND_URL / 生产域名保持一致。
  */
-const BACKEND_BASE = app.isPackaged ? 'https://www.thenova.fun' : 'http://localhost:8080'
+const BACKEND_BASE = app.isPackaged ? BACKEND_ORIGIN : 'http://localhost:8080'
+
+/**
+ * 注册入口：桌面端固定打开后端这个跳板地址，由后端 302 到真正的官网注册页。
+ *
+ * 注册页在哪个域名，只由后端的 `app.register.page-url` 决定 —— 官网将来换域名，
+ * 改后端一个环境变量即可，已发布的桌面端无需重新打包。
+ * 用 BACKEND_BASE 而非写死官网域名，dev 下自然打到本地后端。
+ */
+const REGISTER_ENTRY = `${BACKEND_BASE}/api/auth/register-entry`
 
 /** 等待回调的上限。后端票据只有 120 秒，这里留点余量即可。 */
 const WAIT_TIMEOUT_MS = 3 * 60 * 1000
@@ -197,8 +216,24 @@ export async function startWebLogin(): Promise<WebLoginResult> {
 }
 
 /**
+ * 打开系统浏览器去官网注册。
+ *
+ * 注册全流程在官网完成，桌面端不再做应用内注册。注册成功后用户回到 Nova，
+ * 用应用内的登录表单登录（或走网页登录）。这里只负责把浏览器打开，不等待回调。
+ */
+export async function openWebRegister(): Promise<WebLoginResult> {
+  try {
+    await shell.openExternal(REGISTER_ENTRY)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
  * 注册网页登录 IPC。必须在 app ready 之后调用。
  */
 export function registerWebLoginHandlers(): void {
   ipcMain.handle('auth:web-login/start', () => startWebLogin())
+  ipcMain.handle('auth:web-register/open', () => openWebRegister())
 }
