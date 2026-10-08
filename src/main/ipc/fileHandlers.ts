@@ -4,18 +4,24 @@ import {
   mkdir,
   readdir,
   stat,
-  realpath
+  realpath,
+  open
 } from 'fs/promises'
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
 import {
   exec,
   type ExecException,
-  type ExecOptionsWithStringEncoding,
+  type ExecOptionsWithBufferEncoding,
   type ChildProcess
 } from 'child_process'
-import type { ToolExecutionResult, FileChangeSummary } from '../../shared/types'
+import type {
+  ToolExecutionResult,
+  FileChangeSummary,
+  AttachmentFile,
+  SelectFilesResult
+} from '../../shared/types'
 
 /** Default timeout for shell command execution (30 seconds). */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
@@ -29,6 +35,53 @@ const MAX_COMMAND_BUFFER = 10 * 1024 * 1024
 
 /** 单会话改动追踪的文件条数上限，超出丢弃最早记录。 */
 const MAX_FILES_PER_CONVERSATION = 200
+
+/** 单个附件读取的字节上限（超出按前缀截断），避免把大文件灌进上下文。 */
+const MAX_ATTACHMENT_BYTES = 256 * 1024
+
+/** 一次最多附加的文件数量。 */
+const MAX_ATTACHMENT_FILES = 10
+
+/** 常见扩展名 → 代码围栏语言标识（未命中回退 text）。 */
+const EXT_LANGUAGE: Record<string, string> = {
+  '.ts': 'typescript',
+  '.tsx': 'tsx',
+  '.js': 'javascript',
+  '.jsx': 'jsx',
+  '.mjs': 'javascript',
+  '.cjs': 'javascript',
+  '.py': 'python',
+  '.java': 'java',
+  '.go': 'go',
+  '.rs': 'rust',
+  '.c': 'c',
+  '.h': 'c',
+  '.cpp': 'cpp',
+  '.hpp': 'cpp',
+  '.cs': 'csharp',
+  '.rb': 'ruby',
+  '.php': 'php',
+  '.kt': 'kotlin',
+  '.swift': 'swift',
+  '.json': 'json',
+  '.yaml': 'yaml',
+  '.yml': 'yaml',
+  '.toml': 'toml',
+  '.ini': 'ini',
+  '.md': 'markdown',
+  '.html': 'html',
+  '.css': 'css',
+  '.scss': 'scss',
+  '.less': 'less',
+  '.sql': 'sql',
+  '.sh': 'bash',
+  '.bat': 'batch',
+  '.ps1': 'powershell',
+  '.xml': 'xml',
+  '.txt': 'text',
+  '.log': 'text',
+  '.csv': 'text'
+}
 
 /**
  * 主进程硬校验：拒绝明显破坏性的系统命令，防止被渲染页或提示注入诱导执行。
@@ -120,6 +173,7 @@ export const IPC_CHANNELS = {
   RUN_COMMAND: 'tool:run-command',
   LIST_DIRECTORY: 'tool:list-directory',
   SELECT_FOLDER: 'dialog:select-folder',
+  SELECT_FILES: 'dialog:select-files',
   SET_PROJECT: 'sandbox:set-project',
   SET_PERMISSION: 'sandbox:set-permission',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
@@ -612,6 +666,75 @@ async function handleSelectFolder(
   return { canceled: false, path: result.filePaths[0] }
 }
 
+/**
+ * 读取单个附件：按字节上限读前缀，做二进制探测，再按 UTF-8→GBK 解码。
+ * 不走沙箱校验——文件由用户在系统对话框里显式点选，属用户主动授权。
+ */
+async function readAttachment(
+  absPath: string
+): Promise<{ content: string; truncated: boolean; language: string; size: number }> {
+  const st = await stat(absPath)
+  if (!st.isFile()) throw new Error('不是普通文件')
+
+  const readLen = Math.min(st.size, MAX_ATTACHMENT_BYTES)
+  const fh = await open(absPath, 'r')
+  let buf: Buffer
+  try {
+    buf = Buffer.alloc(readLen)
+    await fh.read(buf, 0, readLen, 0)
+  } finally {
+    await fh.close()
+  }
+  if (buf.includes(0)) throw new Error('二进制文件，暂不支持')
+
+  const truncated = st.size > MAX_ATTACHMENT_BYTES
+  return {
+    content: decodeOutput(buf, truncated),
+    truncated,
+    language: EXT_LANGUAGE[extname(absPath).toLowerCase()] ?? 'text',
+    size: st.size
+  }
+}
+
+/**
+ * 弹出系统选文件框（可多选），读取选中文件内容返回给渲染层。
+ * 仅文本类文件可附加；二进制、超数量、读取失败的文件进入 skipped 明细，不中断其余文件。
+ */
+async function handleSelectFiles(
+  event: Electron.IpcMainInvokeEvent
+): Promise<SelectFilesResult> {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  const opts: Electron.OpenDialogOptions = {
+    title: '选择要附加的文件',
+    properties: ['openFile', 'multiSelections']
+  }
+  const result = win
+    ? await dialog.showOpenDialog(win, opts)
+    : await dialog.showOpenDialog(opts)
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true, files: [], skipped: [] }
+  }
+
+  const files: AttachmentFile[] = []
+  const skipped: { name: string; reason: string }[] = []
+  const nameOf = (p: string): string => p.split(/[\\/]/).pop() ?? p
+
+  for (const p of result.filePaths.slice(0, MAX_ATTACHMENT_FILES)) {
+    try {
+      const { content, truncated, language, size } = await readAttachment(p)
+      files.push({ name: nameOf(p), path: p, language, content, size, truncated })
+    } catch (e) {
+      skipped.push({ name: nameOf(p), reason: e instanceof Error ? e.message : '读取失败' })
+    }
+  }
+  if (result.filePaths.length > MAX_ATTACHMENT_FILES) {
+    for (const p of result.filePaths.slice(MAX_ATTACHMENT_FILES)) {
+      skipped.push({ name: nameOf(p), reason: `一次最多附加 ${MAX_ATTACHMENT_FILES} 个文件` })
+    }
+  }
+  return { canceled: false, files, skipped }
+}
+
 async function handleSetProject(
   _event: Electron.IpcMainInvokeEvent,
   path: string | null
@@ -817,6 +940,41 @@ function killProcessTree(child: ChildProcess): void {
 }
 
 /**
+ * 解码子进程 / 文件内容的原始字节：优先严格 UTF-8，失败则回退 GBK。
+ *
+ * 根因：中文 Windows 控制台默认按本机代码页（GBK/936）输出，而 Node 默认按 UTF-8 解码，
+ * 二者错位会把中文变成「锟斤拷」式乱码。命令已前置 `chcp 65001` 让多数工具改按 UTF-8 输出，
+ * 但仍有个别工具固定按 GBK 输出，这里用「严格 UTF-8 → GBK」探测兜底。
+ * Electron 主进程自带完整 ICU，`TextDecoder('gbk')` 可直接使用。
+ *
+ * @param truncated 该字节流是「按字节截断的前缀」时为 true。此时若严格 UTF-8 失败，
+ *   会先尝试去掉尾部 1~3 字节再判定：能严格解码则说明只是多字节字符被切半（仍是 UTF-8），
+ *   用非严格解码收尾；否则才按 GBK 处理，避免把被截断的 UTF-8 文件误判成 GBK 而整篇乱码。
+ */
+function decodeOutput(buf: Buffer | undefined, truncated = false): string {
+  if (!buf || buf.length === 0) return ''
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch {
+    if (truncated) {
+      for (let trim = 1; trim <= 3 && trim < buf.length; trim++) {
+        try {
+          new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, buf.length - trim))
+          return new TextDecoder('utf-8').decode(buf)
+        } catch {
+          // 继续尝试更短的尾部裁剪
+        }
+      }
+    }
+    try {
+      return new TextDecoder('gbk').decode(buf)
+    } catch {
+      return buf.toString('utf-8')
+    }
+  }
+}
+
+/**
  * Execute a shell command with a timeout. Resolves (never rejects) with
  * stdout, stderr, and exitCode. On timeout the whole process tree is killed
  * and exitCode is null with a note appended to stderr.
@@ -831,32 +989,39 @@ function execWithTimeout(
     let timedOut = false
     let timer: NodeJS.Timeout | undefined
 
+    // Windows：前置 `chcp 65001` 把当前 cmd 会话的输出码页切到 UTF-8，避免中文输出乱码；
+    // 输出仍按原始 Buffer 收集，交由 decodeOutput 做编码探测，兼容个别固定 GBK 输出的工具。
+    // 另设 PYTHONIOENCODING=utf-8，让 Python 类命令也用 UTF-8 输出（不覆盖用户既有设置）。
+    const effectiveCommand =
+      process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command
+
     // exec 会把选项透传给 spawn，`detached` 在运行时生效（Node 的类型里未声明），
     // 非 Windows 上让子进程自成进程组，超时才能整组结束。
     const execOpts = {
       cwd,
       maxBuffer: MAX_COMMAND_BUFFER,
-      detached: process.platform !== 'win32'
-    } as ExecOptionsWithStringEncoding & { detached: boolean }
+      encoding: 'buffer',
+      detached: process.platform !== 'win32',
+      env: { ...process.env, PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8' }
+    } as ExecOptionsWithBufferEncoding & { detached: boolean }
 
     const child = exec(
-      command,
+      effectiveCommand,
       execOpts,
-      (error: ExecException | null, stdout: string, stderr: string) => {
+      (error: ExecException | null, stdout: Buffer, stderr: Buffer) => {
         if (settled) return
         settled = true
         if (timer) clearTimeout(timer)
+        const out = decodeOutput(stdout)
+        let err = decodeOutput(stderr)
         if (error) {
           // error.code can be a number (exit code) or a string (signal name)
           const exitCode = typeof error.code === 'number' ? error.code : null
-          const timeoutNote = timedOut
-            ? '\n[Process terminated: timeout]'
-            : error.killed
-              ? '\n[Process terminated: signal]'
-              : ''
-          resolve({ stdout, stderr: stderr + timeoutNote, exitCode })
+          if (timedOut) err += '\n[Process terminated: timeout]'
+          else if (error.killed) err += '\n[Process terminated: signal]'
+          resolve({ stdout: out, stderr: err, exitCode })
         } else {
-          resolve({ stdout, stderr, exitCode: 0 })
+          resolve({ stdout: out, stderr: err, exitCode: 0 })
         }
       }
     )
@@ -1163,6 +1328,7 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.LIST_DIRECTORY, handleListDirectory)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES, handleGetFileChanges)
   ipcMain.handle(IPC_CHANNELS.SELECT_FOLDER, handleSelectFolder)
+  ipcMain.handle(IPC_CHANNELS.SELECT_FILES, handleSelectFiles)
   ipcMain.handle(IPC_CHANNELS.SET_PROJECT, handleSetProject)
   ipcMain.handle(IPC_CHANNELS.SET_PERMISSION, handleSetPermission)
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
