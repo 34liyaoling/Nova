@@ -9,6 +9,7 @@ import type {
   McpToolInfo,
   McpCallResult,
   McpStatusInfo,
+  SelectFilesResult,
 } from '../shared/types'
 
 /** 网页登录的结果：成功 / 失败（带原因） */
@@ -108,6 +109,9 @@ const nova = {
 
   selectFolder: (): Promise<{ canceled: boolean; path?: string }> =>
     ipcRenderer.invoke('dialog:select-folder'),
+
+  // 选择要附加的文本/代码文件：主进程读内容后回传（二进制/超大文件被跳过）。
+  selectFiles: (): Promise<SelectFilesResult> => ipcRenderer.invoke('dialog:select-files'),
 
   setProjectPath: (
     path: string | null

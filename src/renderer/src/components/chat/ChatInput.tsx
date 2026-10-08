@@ -16,8 +16,10 @@ import {
   Mic,
   ChevronDown,
   X,
+  Paperclip,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
+import type { ActiveFile, AttachmentFile } from '@shared/types'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -50,6 +52,9 @@ const ACCESS_OPTIONS = [
 const PLACEHOLDER =
   '帮你编写代码、调试 Bug、优化性能等开发工作，交付生产级代码产物。'
 
+/** 一次最多附加的文件数（与主进程上限保持一致）。 */
+const MAX_ATTACHMENTS = 10
+
 export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docked' }) => {
   // 忙不忙只看「当前这个会话」的运行态：别的会话在后台跑，不该禁用这里的输入框。
   const run = useRun(conversationId)
@@ -79,6 +84,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   const disabledSkills = useSkillStore((s) => s.disabled)
 
   const [value, setValue] = useState('')
+  // 已附加的文本/代码文件（随本条消息上传，发送后清空）。
+  const [attachments, setAttachments] = useState<AttachmentFile[]>([])
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   // 斜杠菜单高亮项 / 是否被 Esc 主动收起。
   const [slashIndex, setSlashIndex] = useState(0)
@@ -93,7 +100,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     streamingStatus === 'awaiting_tool'
   const isInputDisabled = isBusy || !isAuthenticated
   const showStop = isStreaming
-  const canSend = value.trim().length > 0 && !isInputDisabled
+  // 有文字或有附件都可发送（只附带文件、不写文字也允许）。
+  const canSend = (value.trim().length > 0 || attachments.length > 0) && !isInputDisabled
 
   // 占用输入框的原因不同，提示必须不同：把「等你授权」写成「正在生成」会让用户
   // 以为系统在忙、从而干等一个其实在等他自己的状态。
@@ -173,7 +181,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   // ── Send handler ────────────────────────────────────────────────────────
   const handleSend = useCallback(async () => {
     const raw = value.trim()
-    if (!raw || isInputDisabled) return
+    if (isInputDisabled) return
+    if (!raw && attachments.length === 0) return
 
     // `/技能名 [任务]` 显式调用：命中已启用技能时剥离前缀，并以 forcedSkill 通知后端
     // （正文仍由模型调用 run_skill 加载，保持加载通道统一、过程可见）。未命中则原样发送。
@@ -195,18 +204,30 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
       if (el) el.style.height = `${MIN_HEIGHT}px`
     })
 
+    // 附件转成后端的 activeFiles（作为「当前打开的文件」上下文注入）；只附文件不写字时
+    // 给一句默认引导，避免发送空消息。
+    const activeFiles: ActiveFile[] = attachments.map((a) => ({
+      path: a.path,
+      language: a.language,
+      content: a.content,
+    }))
+    const finalContent = content || (activeFiles.length > 0 ? '请参考我附加的文件。' : '')
+
     const options = {
       mode: currentSystemCode,
       model: selectedModel,
       tools: getClientTools(),
       projectPath: projectPath || undefined,
       forcedSkill,
+      activeFiles: activeFiles.length > 0 ? activeFiles : undefined,
     }
 
     // 会话是否存在交给 store 判断：没有会话时 sendMessage 会在落库首条消息前创建。
     // 这里只需要发消息，并接住创建/发送阶段的失败（流式过程中的错误不走 reject）。
     try {
-      await sendMessage(conversationId, content, options)
+      await sendMessage(conversationId, finalContent, options)
+      // 发送成功后再清空附件，失败则保留以便重试。
+      setAttachments([])
     } catch (err) {
       const message = err instanceof Error ? err.message : '发送失败，请重试'
       showToast('error', message)
@@ -214,6 +235,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     }
   }, [
     value,
+    attachments,
     isInputDisabled,
     sendMessage,
     conversationId,
@@ -260,6 +282,40 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   const handleClearFolder = useCallback(() => {
     void setProjectPath('', { syncToMain: true })
   }, [setProjectPath])
+
+  // ── Attachments（文本/代码文件）────────────────────────────────────────
+  // 打开系统选文件框，主进程读取内容后回传；去重合并、按上限截断，跳过项给出提示。
+  const handleAddAttachments = useCallback(async () => {
+    if (!window.nova?.isElectron) {
+      showToast('info', '仅桌面端支持添加附件')
+      return
+    }
+    try {
+      const result = await window.nova.selectFiles()
+      if (result.canceled) return
+      if (result.files.length > 0) {
+        setAttachments((prev) => {
+          const merged = [...prev]
+          for (const f of result.files) {
+            if (!merged.some((m) => m.path === f.path)) merged.push(f)
+          }
+          return merged.slice(0, MAX_ATTACHMENTS)
+        })
+      }
+      if (result.skipped.length > 0) {
+        const detail = result.skipped.map((s) => `${s.name}（${s.reason}）`).join('；')
+        showToast('info', `已跳过 ${result.skipped.length} 个文件：${detail}`)
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      showToast('error', `添加附件失败：${detail}`)
+      console.error('[ChatInput] selectFiles error:', err)
+    }
+  }, [])
+
+  const handleRemoveAttachment = useCallback((path: string) => {
+    setAttachments((prev) => prev.filter((a) => a.path !== path))
+  }, [])
 
   // ── Keyboard handler ──────────────────────────────────────────────────
   // 斜杠菜单打开时先接管方向键 / Enter / Tab / Esc；否则 Enter 发送、Shift+Enter 换行。
@@ -366,6 +422,33 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
             </div>
           )}
 
+          {/* 附件 chips：显示已附加的文件名，可逐个移除；超限截断的给出标记。 */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-1 pb-1 pt-0.5">
+              {attachments.map((a) => (
+                <span
+                  key={a.path}
+                  className="flex max-w-[220px] items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-foreground"
+                  title={`${a.path}${a.truncated ? '（内容超限，已截断）' : ''}`}
+                >
+                  <Paperclip className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{a.name}</span>
+                  {a.truncated && (
+                    <span className="shrink-0 text-muted-foreground">已截断</span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`移除附件 ${a.name}`}
+                    onClick={() => handleRemoveAttachment(a.path)}
+                    className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             value={value}
@@ -390,8 +473,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
               <button
                 type="button"
                 aria-label="添加附件"
-                onClick={() => showToast('info', '附件功能开发中')}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                onClick={() => void handleAddAttachments()}
+                disabled={isInputDisabled}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Plus className="h-4 w-4" />
               </button>

@@ -144,6 +144,35 @@ export interface ActiveFile {
   content: string
 }
 
+// ==================== 附件（Attachment） ====================
+//
+// 用户在输入框选择本地文本/代码文件，主进程读取其内容后随消息上传，
+// 由后端作为「当前打开的文件」上下文注入。仅支持文本类文件（二进制会被跳过）。
+
+/** 一个成功读取的附件。 */
+export interface AttachmentFile {
+  /** 文件名（不含路径），用于展示。 */
+  name: string
+  /** 绝对路径。 */
+  path: string
+  /** 代码围栏语言标识（按扩展名推断，未命中为 text）。 */
+  language: string
+  /** 文件文本内容（超限时已截断）。 */
+  content: string
+  /** 原始文件字节数。 */
+  size: number
+  /** 是否因超过读取上限被截断。 */
+  truncated: boolean
+}
+
+/** 选文件对话框的结果。 */
+export interface SelectFilesResult {
+  canceled: boolean
+  files: AttachmentFile[]
+  /** 被跳过的文件及原因（二进制/过大/超数量等），供前端提示。 */
+  skipped: { name: string; reason: string }[]
+}
+
 export interface ToolDefinition {
   type: 'function'
   function: {
