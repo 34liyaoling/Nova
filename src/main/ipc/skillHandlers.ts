@@ -18,7 +18,7 @@ import { resolveProjectRootForConversation } from './fileHandlers'
 //   局部技能：<项目根>/.nova/skills/<skill-name>/SKILL.md  （仅对该项目生效，可提交 git）
 // 同名冲突时局部技能覆盖全局技能。
 //
-// 这些操作刻意不走 fileHandlers 的 enforceSandbox：技能目录可能落在项目根之外
+// 这些操作刻意不走 fileHandlers 的 authorize：技能目录可能落在项目根之外
 // （全局技能在 home 下），会被项目沙箱拦截。这里改用「技能根之内」的自有校验。
 // ──────────────────────────────────────────────────────────────────────────
 

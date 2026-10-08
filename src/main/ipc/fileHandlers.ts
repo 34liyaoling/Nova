@@ -33,7 +33,7 @@ const MAX_FILES_PER_CONVERSATION = 200
 /**
  * 主进程硬校验：拒绝明显破坏性的系统命令，防止被渲染页或提示注入诱导执行。
  * 只拦截整条命令里的高危系统操作，不误伤 `rm`、`git`、`npm run format` 等常规开发命令。
- * 命中任一规则即抛错，命令不会被执行。作为 enforceSandbox（限 cwd）之外的兜底。
+ * 命中任一规则即抛错，命令不会被执行。作为 authorize（限 cwd）之外的兜底。
  */
 function assertCommandSafe(command: string): void {
   // 关机/重启/断电：容忍 `sudo` 前缀、可执行文件全路径与 `.exe` 后缀。
@@ -134,13 +134,22 @@ export const IPC_CHANNELS = {
  * Permission levels for the AI sandbox.
  * - readonly:  only read files inside the project root; writes / commands blocked
  * - standard:  read/write inside the project root; commands restricted to root
- * - full:      may escape the project root, but escaping writes/commands require
- *              an explicit confirmation dialog
+ * - full:      may escape the project root; the first escaping op in a session
+ *              shows an explicit confirmation, and once approved that grant is
+ *              remembered for the rest of the session (re-armed on level change)
  */
 export type SandboxPermission = 'readonly' | 'standard' | 'full'
 
 /// Which operations touch the filesystem outside a pure read.
 type OpKind = 'read' | 'write' | 'command'
+
+/** 交给 `authorize` 的一次路径范围检查（单文件操作 1 条；命令可多条）。 */
+interface ScopeCheck {
+  target: string
+  kind: OpKind
+  /** 越界被拒时的错误文案（缺省用 checkPathInScope 的 error）。 */
+  denyMessage?: string
+}
 
 /**
  * 用户手选的项目根（选择文件夹 / set-project 设置）。为空时按会话分配默认目录。
@@ -150,7 +159,26 @@ type OpKind = 'read' | 'write' | 'command'
 let userSelectedRoot: string | null = null
 /** conversationId → 该会话的自动工作目录（仅在未手选根时使用）。 */
 const sessionRoots = new Map<number, string>()
-let currentPermission: SandboxPermission = 'standard'
+
+/**
+ * 本地沙箱授权策略：档位与「越界已授权」状态的唯一归属。
+ * `escapeGranted` 在 full 档首次越界确认通过后置真，本会话后续越界静默放行；
+ * 切换档位或更换工作目录即复位——不给新范围继承旧的一次性授权。
+ */
+const sandboxPolicy = {
+  permission: 'standard' as SandboxPermission,
+  escapeGranted: false,
+  /** 切档位：变了才复位授权（同档位重发不清，避免误清热重载时的授权）。 */
+  setPermission(level: SandboxPermission): void {
+    if (level === this.permission) return
+    this.permission = level
+    this.escapeGranted = false
+  },
+  /** 工作目录变更后重新起算授权。 */
+  resetGrant(): void {
+    this.escapeGranted = false
+  }
+}
 
 // ── 文件改动追踪（任务结束显示"n 个文件已更改"+diff） ───────────────────────
 // conversationId → (绝对路径 → {修改前, 修改后, 记录时的沙箱根})。只追踪显式写入
@@ -247,7 +275,7 @@ function normalizeForCompare(p: string): string {
 
 /**
  * Resolve a tool-supplied path against the sandbox root so that relative
- * paths are rooted at the project (matching how enforceSandbox validates).
+ * paths are rooted at the project (matching how authorize validates).
  * This fixes the "validates against projectRoot but reads from process cwd"
  * mismatch: both the scope check and the actual FS read now use the same path.
  * Returns the original absolute path unchanged; relative paths get resolved
@@ -413,64 +441,80 @@ async function validateUserRoot(
 }
 
 /**
- * Enforce the sandbox for a given operation and return the resolved safe path
- * that the caller should actually use for the filesystem operation.
- * Throws when the operation is rejected (readonly blocks writes/commands;
- * path is out of scope; full permission escapes require an on-screen
- * confirmation).
+ * 唯一的授权决策入口：所有文件 / 命令操作都必须经此判定。
+ * 传入一组待检路径（单文件操作 1 条；run_command 为 cwd + 命令串里的越界路径），
+ * 返回与输入同序、已完成符号链接解析的安全路径，调用方以它为准做实际读写。
+ * 越界时按档位处理：
+ *  - readonly：范围内读放行；读之外的任何操作、或越界读，一律抛错。
+ *  - standard：任何越界一律抛错（范围内读写/命令照常）。
+ *  - full：范围内静默放行；越界时本会话已授权则静默放行，否则弹一次确认，
+ *          同意后记住（会话级），拒绝则抛错。
  */
-async function enforceSandbox(
+async function authorize(
   root: string,
-  targetPath: string | undefined,
-  kind: OpKind,
+  checks: ScopeCheck[],
   window: BrowserWindow | null
-): Promise<string> {
-  if (!targetPath) return root
+): Promise<string[]> {
+  const perm = sandboxPolicy.permission
 
-  // readonly level: reading inside the root is fine; anything else is blocked.
-  if (currentPermission === 'readonly') {
-    if (kind === 'read') {
-      const res = await checkPathInScope(root, targetPath, 'read')
-      if (res.error) throw new Error(res.error)
-      return res.safePath
-    }
+  // readonly：read 之外的任何操作（无论是否在范围内）一律拒绝。
+  if (perm === 'readonly' && checks.some((c) => c.kind !== 'read')) {
     throw new Error(
       '当前为「只读」权限，AI 不能修改文件或执行命令。请到输入框底部升级权限。'
     )
   }
 
-  // standard level: everything must stay inside the project root.
-  if (currentPermission === 'standard') {
-    const res = await checkPathInScope(root, targetPath, kind)
-    if (res.error) throw new Error(res.error)
-    return res.safePath
+  const results = await Promise.all(
+    checks.map((c) => checkPathInScope(root, c.target, c.kind))
+  )
+  const violations = results
+    .map((res, i) => ({ res, check: checks[i] }))
+    .filter((v) => v.res.error !== null)
+
+  if (violations.length === 0) return results.map((r) => r.safePath)
+
+  // readonly 走到这里必然是「越界读」；standard 则是任意越界。
+  if (perm === 'readonly' || perm === 'standard') {
+    const v = violations[0]
+    throw new Error(v.check.denyMessage ?? v.res.error ?? '文件超出沙箱范围')
   }
 
-  // full level: if the target is inside the root, allow silently; if it
-  // escapes, ask the user to confirm before proceeding.
-  const res = await checkPathInScope(root, targetPath, kind)
-  if (!res.error) return res.safePath
-  const confirmed = await confirmEscape(window, kind, targetPath)
-  if (!confirmed) {
-    throw new Error('用户取消了越界操作：' + targetPath)
+  // full：越界需显式授权；本会话已授权则直接放行。
+  if (!sandboxPolicy.escapeGranted) {
+    const confirmed = await confirmEscape(
+      window,
+      violations.map((v) => ({ kind: v.check.kind, target: v.check.target }))
+    )
+    if (!confirmed) {
+      throw new Error('用户取消了越界操作：' + violations[0].check.target)
+    }
+    sandboxPolicy.escapeGranted = true
   }
-  return res.safePath
+  return results.map((r) => r.safePath)
 }
 
-/** Show a confirmation dialog when a "full" permission op escapes the root. */
+/**
+ * Show a confirmation dialog when a "full" permission op escapes the root.
+ * 一次可列出多条越界目标；同意后由调用方记住授权（本会话不再询问）。
+ */
 async function confirmEscape(
   window: BrowserWindow | null,
-  kind: OpKind,
-  target: string
+  violations: { kind: OpKind; target: string }[]
 ): Promise<boolean> {
-  const label = kind === 'write' ? '写入文件' : kind === 'command' ? '执行命令' : '读取文件'
+  const detail = violations
+    .map((v) => {
+      const label =
+        v.kind === 'write' ? '写入文件' : v.kind === 'command' ? '执行命令' : '读取文件'
+      return `${label}：${v.target}`
+    })
+    .join('\n')
   const win = window ?? BrowserWindow.getFocusedWindow()
   const opts: Electron.MessageBoxOptions = {
     type: 'warning',
     title: '越界操作确认',
-    message: `「完全访问」模式下 AI 请求${label}`,
-    detail: target,
-    buttons: ['允许', '拒绝'],
+    message: '「完全访问」模式下 AI 请求访问工作目录之外',
+    detail,
+    buttons: ['允许（本会话不再询问）', '拒绝'],
     defaultId: 1,
     cancelId: 1
   }
@@ -575,6 +619,7 @@ async function handleSetProject(
   // 清空路径：直接解绑用户手选根，退回按会话分配。
   if (!path || !path.trim()) {
     userSelectedRoot = null
+    sandboxPolicy.resetGrant()
     return { ok: true, projectPath: null }
   }
   const res = await validateUserRoot(path)
@@ -583,6 +628,8 @@ async function handleSetProject(
     return { ok: false, projectPath: userSelectedRoot, error: res.error }
   }
   userSelectedRoot = res.root
+  // 换了工作目录：旧的越界授权不再适用，重新起算。
+  sandboxPolicy.resetGrant()
   return { ok: true, projectPath: userSelectedRoot }
 }
 
@@ -591,9 +638,9 @@ function handleSetPermission(
   level: SandboxPermission
 ): { ok: boolean; permission: SandboxPermission } {
   if (level === 'readonly' || level === 'standard' || level === 'full') {
-    currentPermission = level
+    sandboxPolicy.setPermission(level)
   }
-  return { ok: true, permission: currentPermission }
+  return { ok: true, permission: sandboxPolicy.permission }
 }
 
 // ---------------------------------------------------------------------------
@@ -642,10 +689,9 @@ async function handleReadFile(
 
     const root = await resolveRootForConversation(conversationId)
     const absPath = resolveInProject(root, filePath)
-    const safePath = await enforceSandbox(
+    const [safePath] = await authorize(
       root,
-      absPath,
-      'read',
+      [{ target: absPath, kind: 'read' }],
       BrowserWindow.fromWebContents(event.sender)
     )
 
@@ -672,10 +718,9 @@ async function handleWriteFile(
 
     const root = await resolveRootForConversation(conversationId)
     const absPath = resolveInProject(root, filePath)
-    const safePath = await enforceSandbox(
+    const [safePath] = await authorize(
       root,
-      absPath,
-      'write',
+      [{ target: absPath, kind: 'write' }],
       BrowserWindow.fromWebContents(event.sender)
     )
 
@@ -722,10 +767,9 @@ async function handleEditFile(
 
     const root = await resolveRootForConversation(conversationId)
     const absPath = resolveInProject(root, filePath)
-    const safePath = await enforceSandbox(
+    const [safePath] = await authorize(
       root,
-      absPath,
-      'write',
+      [{ target: absPath, kind: 'write' }],
       BrowserWindow.fromWebContents(event.sender)
     )
 
@@ -845,24 +889,24 @@ async function handleRunCommand(
     // 避免"按根校验、却按 process.cwd() 执行"的不一致。
     const rawCwd =
       cwd && cwd.trim() ? (isAbsolute(cwd) ? cwd : resolve(root, cwd)) : root
-    // 先判定 cwd 本身是否越界：full 模式下越界 cwd 已经弹过确认，命令串就不必
-    // 再按越界 cwd 解析相对路径重复拦截（否则会连弹两次）。
-    const cwdOutside = (await checkPathInScope(root, rawCwd, 'command')).error !== null
-    const effectiveCwd = await enforceSandbox(root, rawCwd, 'command', window)
+    const cwdCheck = await checkPathInScope(root, rawCwd, 'command')
 
-    // 命令串里的路径也要受沙箱约束（cwd 合规不代表命令内容不越界）。
-    // readonly 已在上一步直接拒绝命令。
-    if (!cwdOutside) {
-      const escapes = await findEscapingCommandPaths(command, effectiveCwd, root)
-      if (escapes.length > 0) {
-        if (currentPermission === 'full') {
-          const confirmed = await confirmEscape(window, 'command', escapes[0])
-          if (!confirmed) throw new Error('用户取消了越界操作：' + escapes[0])
-        } else {
-          throw new Error(`命令被拒绝：包含沙箱范围外的路径 ${escapes[0]}`)
-        }
+    // 待授权的越界点汇总为一批，交给 authorize 一次判定（最多只弹一个确认框）。
+    const checks: ScopeCheck[] = [{ target: rawCwd, kind: 'command' }]
+    // 命令串里的路径也要受沙箱约束（cwd 合规不代表命令内容不越界）。cwd 本身越界时
+    // 不再按越界 cwd 解析相对路径，避免把同一次越界重复计入。
+    if (!cwdCheck.error) {
+      const escapes = await findEscapingCommandPaths(command, cwdCheck.safePath, root)
+      for (const p of escapes) {
+        checks.push({
+          target: p,
+          kind: 'command',
+          denyMessage: `命令被拒绝：包含沙箱范围外的路径 ${p}`
+        })
       }
     }
+
+    const [effectiveCwd] = await authorize(root, checks, window)
 
     const rawTimeout =
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
@@ -983,10 +1027,9 @@ async function handleListDirectory(
 
     const root = await resolveRootForConversation(conversationId)
     const absPath = resolveInProject(root, dirPath)
-    const safePath = await enforceSandbox(
+    const [safePath] = await authorize(
       root,
-      absPath,
-      'read',
+      [{ target: absPath, kind: 'read' }],
       BrowserWindow.fromWebContents(event.sender)
     )
 
