@@ -39,13 +39,30 @@ const TOOL_LABEL_MAP: Record<string, string> = {
   delete_file: '删除文件',
   search_files: '搜索文件',
   create_file: '创建文件',
-  run_skill: '执行技能'
+  run_skill: '执行技能',
+  web_search: '搜索网页'
 }
 
 /** 工具名 → 中文动作短语。右栏检视器复用同一份，两处标签不会分叉。 */
 export function getToolLabel(toolName?: string): string {
   if (!toolName) return '工具调用'
-  return TOOL_LABEL_MAP[toolName] ?? toolName
+  const mapped = TOOL_LABEL_MAP[toolName]
+  if (mapped) return mapped
+  // MCP 只读直出工具：mcp_ro__<server>__<tool> → 「MCP · 检索 · <tool>」。
+  if (toolName.startsWith('mcp_ro__')) {
+    const parts = toolName.split('__')
+    const tool = parts.length >= 3 ? parts.slice(2).join('__') : toolName
+    return `MCP · 检索 · ${tool}`
+  }
+  // MCP 通用通道工具名是运行期发现的动态集合，无法穷举：mcp__<server>__<tool> → 「MCP · <tool>」。
+  if (toolName.startsWith('mcp__')) {
+    const parts = toolName.split('__')
+    const tool = parts.length >= 3 ? parts.slice(2).join('__') : toolName
+    if (tool === 'call') return 'MCP · 执行'
+    if (tool === 'describe') return 'MCP · 查询能力'
+    return `MCP · ${tool}`
+  }
+  return toolName
 }
 
 // Verb prefix that conveys the lifecycle stage, Trae-style ("已搜索 6 个网页",
@@ -79,7 +96,10 @@ const ARG_KEY_LABELS: Record<string, string> = {
   content: '内容',
   oldText: '原文本',
   newText: '新文本',
-  cwd: '工作目录'
+  cwd: '工作目录',
+  query: '关键词',
+  tool: '子工具',
+  arguments: '参数'
 }
 
 /** 工具参数 → 可渲染的键值对（含中文键名）。 */
@@ -125,7 +145,7 @@ function buildSummary(arg: string | undefined, label: string): {
   let val: string | undefined
   try {
     const obj = JSON.parse(arg) as Record<string, unknown>
-    const v = obj?.command ?? obj?.path
+    const v = obj?.command ?? obj?.path ?? obj?.query ?? obj?.tool
     if (typeof v === 'string') val = v
   } catch {
     if (arg.length < 60) val = arg

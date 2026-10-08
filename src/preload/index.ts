@@ -6,6 +6,9 @@ import type {
   SkillInfo,
   SkillOpResult,
   SkillScope,
+  McpToolInfo,
+  McpCallResult,
+  McpStatusInfo,
 } from '../shared/types'
 
 /** 网页登录的结果：成功 / 失败（带原因） */
@@ -123,6 +126,21 @@ const nova = {
 
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
+
+  // ── MCP（Model Context Protocol）：本地 server 的工具发现与执行 ──────────
+  // 工具名已由主进程前缀化为 mcp__<server>__<tool>，渲染层可当作普通客户端工具使用。
+  mcp: {
+    /** 列出已就绪的 MCP 工具（未连接/失败时返回空数组）。 */
+    listTools: (): Promise<McpToolInfo[]> => ipcRenderer.invoke('mcp:list-tools'),
+    /** 执行一次 MCP 工具调用（conversationId 供只读工具做沙箱根约束）。 */
+    callTool: (
+      name: string,
+      args: Record<string, unknown>,
+      conversationId?: number
+    ): Promise<McpCallResult> => ipcRenderer.invoke('mcp:call-tool', name, args, conversationId),
+    /** MCP 客户端运行状态（诊断用）。 */
+    status: (): Promise<McpStatusInfo> => ipcRenderer.invoke('mcp:status')
+  },
 
   // 主题同源：渲染层的 .dark 类与主进程 nativeTheme（驱动标题栏叠层与系统控件）
   // 是两套系统，切主题时必须回报主进程。启动时也回报一次。

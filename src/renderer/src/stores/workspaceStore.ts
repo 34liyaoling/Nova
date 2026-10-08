@@ -8,6 +8,7 @@ import type {
   ToolDefinition,
 } from '@shared/types'
 import { STORAGE_KEYS, DEFAULTS, CLIENT_TOOLS } from '@/utils/constants'
+import { getMcpToolDefs } from '@/services/mcp'
 
 export type SandboxLevel = 'readonly' | 'standard' | 'full'
 export type Theme = 'light' | 'dark' | 'system'
@@ -253,5 +254,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ theme })
   },
 
-  getClientTools: (): ToolDefinition[] => CLIENT_TOOLS as ToolDefinition[],
+  getClientTools: (): ToolDefinition[] =>
+    // 固定的 6 个前端工具 + 运行期发现的 MCP 工具（未连接 server 时为空）。
+    // MCP 工具由主进程执行，此处只提供 schema；后端按 systems 白名单（含 mcp__*）取交集。
+    [...CLIENT_TOOLS, ...getMcpToolDefs()] as ToolDefinition[],
 }))

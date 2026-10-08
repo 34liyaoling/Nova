@@ -158,6 +158,7 @@ const TOOL_ACTION_ICON: Record<string, NovaIcon> = {
   list_directory: IconToolListDirectory,
   search_files: IconToolSearch,
   run_skill: IconSkill,
+  web_search: IconToolSearch,
 }
 
 /**

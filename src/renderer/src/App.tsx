@@ -9,6 +9,7 @@ import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
 import { useChatStore } from '@/stores/chatStore'
+import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
 
 function MainApp(): JSX.Element {
   const loadSystems = useWorkspaceStore((s) => s.loadSystems)
@@ -52,6 +53,22 @@ function MainApp(): JSX.Element {
     if (!isAuthenticated) return
     void useSkillStore.getState().scan(projectPath || null)
   }, [isAuthenticated, projectPath])
+
+  // MCP 工具发现：主进程异步拉起本地 server（如 windows-mcp），可能晚于本效应就绪，
+  // 首次为空时按间隔重试几次；server 始终起不来则工具集退回「内置 + 前端固定工具」。
+  useEffect(() => {
+    let cancelled = false
+    const attempt = async (retries: number): Promise<void> => {
+      await loadMcpTools()
+      if (!cancelled && retries > 0 && getMcpToolDefs().length === 0) {
+        window.setTimeout(() => void attempt(retries - 1), 5000)
+      }
+    }
+    void attempt(3)
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Re-sync persisted sandbox state to the main process on startup, so the
   // path-scope checks use the last chosen project root before any user action.

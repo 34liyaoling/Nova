@@ -110,6 +110,8 @@ export type SSEEventType =
   | 'agent_tool_result'
   | 'sub_agent_error'
   | 'agent_approval_expired'
+  /** 后端执行的工具结果（如 web_search）：仅用于前端展示卡片，前端不执行该工具。 */
+  | 'server_tool_result'
 
 export interface SSEEvent {
   type: SSEEventType
@@ -153,6 +155,33 @@ export interface ToolDefinition {
       required?: string[]
     }
   }
+}
+
+// ==================== MCP（Model Context Protocol） ====================
+//
+// 前端 Electron 主进程作为 MCP 客户端，连接本地 MCP server（如 windows-mcp）。
+// 工具名统一前缀化：mcp__<server>__<tool>，便于与内置/前端工具区分并做白名单前缀匹配。
+
+/** MCP 客户端发现的一个工具（名字已前缀化）。 */
+export interface McpToolInfo {
+  name: string
+  description?: string
+  /** 工具的 JSON Schema，可直接作为 OpenAI function.parameters 使用。 */
+  parameters?: Record<string, unknown>
+}
+
+/** MCP 客户端运行状态（供诊断/设置展示）。 */
+export interface McpStatusInfo {
+  status: 'stopped' | 'starting' | 'ready' | 'error'
+  servers: string[]
+  toolCount: number
+}
+
+/** MCP 工具调用结果。 */
+export interface McpCallResult {
+  success: boolean
+  data?: string
+  error?: string
 }
 
 export interface SendMessageRequest {

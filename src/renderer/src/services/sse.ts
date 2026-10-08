@@ -41,6 +41,11 @@ export interface SSECallbacks {
   onAgentEnd?: (event: SSEEvent) => void
   /** 子代理派发失败（sub_agent_error）。 */
   onAgentError?: (event: SSEEvent) => void
+  /**
+   * 后端执行的工具结果（server_tool_result，如 web_search）：**仅展示**。
+   * 后端已执行完毕，前端只据此渲染卡片，绝不再执行本地工具。
+   */
+  onServerToolResult?: (event: SSEEvent) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +97,10 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
       break
     case 'agent_tool_result':
       callbacks.onAgentToolResult?.(event)
+      break
+    case 'server_tool_result':
+      // 后端已执行的工具结果：仅渲染卡片，不触发任何本地执行。
+      callbacks.onServerToolResult?.(event)
       break
     case 'sub_agent_error':
       callbacks.onAgentError?.(event)

@@ -15,6 +15,8 @@ import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerFileHandlers } from './ipc/fileHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
+import { registerMcpHandlers } from './ipc/mcpHandlers'
+import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
 import { registerWebLoginHandlers } from './webLogin'
 
@@ -293,8 +295,13 @@ app.whenReady().then(async () => {
   // is created, so they are available as soon as the renderer loads.
   registerFileHandlers()
   registerSkillHandlers()
+  registerMcpHandlers()
   registerTokenStoreHandlers()
   registerWebLoginHandlers()
+
+  // MCP：异步拉起配置里的本地 server（如 windows-mcp）。刻意不 await ——
+  // 首次启动可能要装依赖，绝不能阻塞窗口创建；起不来则静默降级（工具不出现）。
+  void mcpManager.start()
 
   // 生产：nova:// 协议映射到构建产物目录，替代 file:// 加载渲染页面。
   // 这样渲染进程 Origin 是可指认的 nova://renderer，而非 null。
@@ -358,4 +365,9 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
+})
+
+// 退出时收敛 MCP 子进程，避免留下孤儿进程。
+app.on('will-quit', () => {
+  mcpManager.stop()
 })

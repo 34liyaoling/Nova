@@ -436,6 +436,30 @@ function createStreamCallbacks(
       }))
     },
 
+    // 后端执行的内置工具结果（server_tool_result，如 web_search）：**仅展示，不执行**。
+    // 后端已跑完工具，这里只合成一个 tool_calls 事件作为卡片数据源，并把结果写入
+    // toolResults，让卡片直接显示为「已完成」。
+    onServerToolResult: (event: SSEEvent) => {
+      const toolCallId = event.toolCallId
+      if (!toolCallId) return
+      const synthetic: SSEEvent = {
+        type: 'tool_calls',
+        toolCallId,
+        toolName: event.toolName,
+        arguments: event.arguments,
+      }
+      patch((run) => ({
+        steps: [...run.steps, { kind: 'tool', event: synthetic }],
+        toolResults: {
+          ...run.toolResults,
+          [toolCallId]: {
+            content: typeof event.summary === 'string' ? event.summary : '',
+            success: Boolean(event.success),
+          },
+        },
+      }))
+    },
+
     onApproval: (event: SSEEvent) => {
       patch({
         pendingApproval: event,

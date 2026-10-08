@@ -1,4 +1,5 @@
 import type { ToolExecutionResult } from '@shared/types'
+import { isMcpTool } from '@/services/mcp'
 
 // Note: `window.nova` is typed globally by src/preload/index.d.ts
 // (interface NovaAPI). The preload exposes it via contextBridge when
@@ -30,6 +31,16 @@ export async function executeTool(
       const v = args?.path ?? args?.dirPath ?? args?.filePath
       return typeof v === 'string' && v.trim() ? v : undefined
     }
+
+    // MCP 工具：由主进程的 MCP 客户端执行（连接本地 server），前端只做转发、不做决策。
+    // conversationId 供只读工具做沙箱根约束。
+    if (isMcpTool(toolName)) {
+      const res = await window.nova.mcp.callTool(toolName, args, conversationId)
+      return res.success
+        ? { success: true, data: res.data ?? '' }
+        : { success: false, error: res.error ?? 'MCP 工具执行失败' }
+    }
+
     switch (toolName) {
       case 'read_file':
         return await window.nova.readFile(pathArg() ?? '', conversationId)

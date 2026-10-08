@@ -1128,6 +1128,30 @@ export async function resolveProjectRootForConversation(
 }
 
 /**
+ * 供 MCP 只读工具复用：按会话解析沙箱根，并校验目标路径是否可读。
+ * 返回 `null` 表示放行，返回字符串为拒绝原因。
+ *
+ * 语义与文件工具保持一致：readonly/standard 档越界即拒绝；full 档放行。
+ * （这里不做越界交互确认——只读误判成本低，且每次检索都弹窗会淹没用户。）
+ */
+export async function authorizeReadPathForConversation(
+  conversationId: number | undefined,
+  target: string
+): Promise<string | null> {
+  let root: string
+  try {
+    root = await resolveRootForConversation(conversationId)
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+  const absPath = resolveInProject(root, target)
+  const res = await checkPathInScope(root, absPath, 'read')
+  if (res.error === null) return null
+  if (sandboxPolicy.permission === 'full') return null
+  return res.error
+}
+
+/**
  * Register all file-system and command IPC handlers on ipcMain.
  * Must be called during app.whenReady(), before the BrowserWindow is created.
  */

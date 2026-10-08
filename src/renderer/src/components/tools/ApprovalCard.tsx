@@ -9,6 +9,7 @@ import {
 } from '@/components/icons/NovaIcons'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { DANGEROUS_TOOLS } from '@/utils/constants'
+import { getToolLabel } from './ToolCallCard'
 import { cn } from '@/utils/cn'
 
 export interface ApprovalCardProps {
@@ -39,6 +40,8 @@ const ARG_KEY_LABELS: Record<string, string> = {
   cwd: '工作目录',
   name: '技能名',
   file: '附加文件',
+  tool: '子工具',
+  arguments: '参数',
 }
 
 interface FormattedArg {
@@ -104,8 +107,10 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   }, [settled])
 
   const toolName = pendingApproval?.toolName
-  const action = toolName ? (TOOL_ACTION_MAP[toolName] ?? toolName) : '执行操作'
-  const isDangerous = toolName ? DANGEROUS_TOOLS.includes(toolName) : false
+  const action = toolName ? (TOOL_ACTION_MAP[toolName] ?? getToolLabel(toolName)) : '执行操作'
+  const isDangerous = toolName
+    ? DANGEROUS_TOOLS.includes(toolName) || toolName.startsWith('mcp__')
+    : false
 
   const args = useMemo(
     () => formatArguments(pendingApproval?.arguments),

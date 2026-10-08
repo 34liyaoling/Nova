@@ -5,6 +5,9 @@ import {
   SkillInfo,
   SkillOpResult,
   SkillScope,
+  McpToolInfo,
+  McpCallResult,
+  McpStatusInfo,
 } from '../shared/types'
 
 interface NovaAPI {
@@ -71,6 +74,12 @@ interface NovaAPI {
     conversationId: number
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
+  /** MCP：本地 server 的工具发现与执行（工具名前缀化 mcp__<server>__<tool>）。 */
+  mcp: {
+    listTools(): Promise<McpToolInfo[]>
+    callTool(name: string, args: Record<string, unknown>, conversationId?: number): Promise<McpCallResult>
+    status(): Promise<McpStatusInfo>
+  }
   setNativeTheme(theme: 'light' | 'dark' | 'system'): Promise<void>
   /** 网页登录：打开系统浏览器去官网登录。返回值只表示"浏览器已打开"。 */
   startWebLogin(): Promise<WebLoginResult>
