@@ -17,6 +17,7 @@ import type {
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
 import { saveRunDuration } from '@/utils/runDuration'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 
 export interface ConversationState {
   // ── Conversation list ─────────────────────────────────────────────────
@@ -168,9 +169,6 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const detail = await getConversationDetail(id, {
         pageSize: DEFAULTS.PAGE_SIZE,
       })
-      // 注意：不再把会话自己的 projectPath 回写进 workspaceStore。
-      // 该字段现在只表示「用户手选的沙箱根」；把会话的有效根（可能是自动分配的
-      // 会话目录）写回去会被主进程当作手选根，导致所有会话又串回同一目录。
       set({
         currentConversation: detail,
         isLoadingDetail: false,
@@ -178,6 +176,18 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话隔离）
         fileChanges: null,
       })
+      // 恢复该会话的工作目录：历史会话在 DB 里记着它当时选定的 project_path。
+      // 有真实目录就同步给 workspaceStore 与主进程沙箱根（重进会话仍能读写原目录）；
+      // 为空、或是自动分配的会话目录（<userData>/work-mode-projects/<id>）则清空全局根，
+      // 让它回到按会话隔离的自动目录 —— 否则会把上一个会话的目录串给当前会话。
+      const storedPath = detail.projectPath
+      const isAutoAssigned =
+        !!storedPath && /[\\/]work-mode-projects[\\/]/.test(storedPath)
+      await useWorkspaceStore
+        .getState()
+        .setProjectPath(storedPath && !isAutoAssigned ? storedPath : '', {
+          syncToMain: true,
+        })
       // 若该会话有后台跑完、尚未落存储的耗时，这里拿到落库消息后补写。
       void persistRunDuration(id, detail.messages)
       // 顺带拉取该会话已有的文件变更（如有）
