@@ -9,7 +9,7 @@ import {
   submitApproval as apiSubmitApproval,
   backtrack as apiBacktrack,
 } from '@/services/conversation'
-import { executeTool } from '@/services/tools'
+import { executeAndSubmitTool } from '@/services/tools'
 import type {
   SSEEvent,
   SendMessageRequest,
@@ -17,7 +17,6 @@ import type {
   ApprovalRequest,
   ToolDefinition,
   ActiveFile,
-  ToolExecutionResult,
   BacktrackRequest
 } from '@shared/types'
 
@@ -334,38 +333,8 @@ async function createConversationForFirstMessage(
   return conversation.id
 }
 
-/**
- * Parse the `arguments` field from an SSEEvent.  The field may be a JSON
- * string or an already-parsed object (depending on the backend); fall back
- * to the raw value otherwise.
- */
-function parseToolArguments(raw?: string | Record<string, unknown>): unknown {
-  if (!raw) return {}
-  if (typeof raw === 'object') return raw
-  try {
-    return JSON.parse(raw)
-  } catch {
-    return raw
-  }
-}
-
-/**
- * Convert a ToolExecutionResult (or thrown error) into the data payload that
- * should be sent back to the backend via submitToolResult.
- */
-function buildToolResultData(
-  success: boolean,
-  result: ToolExecutionResult | undefined,
-  caughtError: unknown
-): unknown {
-  if (success && result) {
-    return result.data
-  }
-  if (caughtError instanceof Error) return caughtError.message
-  if (typeof caughtError === 'string') return caughtError
-  if (result?.error) return result.error
-  return 'Tool execution failed'
-}
+// 工具入参解析与结果负载构造已随「统一工具执行入口」收敛到 services/tools.ts
+// （parseToolArguments / buildToolResultData / executeAndSubmitTool）。
 
 // ──────────────────────────────────────────────────────────────────────────
 // Reusable SSE callback factory
@@ -429,48 +398,18 @@ function createStreamCallbacks(
 
       if (!event.toolCallId || !event.toolName) return
 
-      let success = false
-      let result: ToolExecutionResult | undefined
-      let caughtError: unknown = null
-
+      // 统一入口：解析入参 → 执行本机工具 → 构造 data → 提交回后端（与子代理路径同一份实现）
+      let outcome: Awaited<ReturnType<typeof executeAndSubmitTool>>
       try {
-        const args = parseToolArguments(event.arguments)
-        const execResult = await executeTool(
+        outcome = await executeAndSubmitTool(
           event.toolName,
-          args as Record<string, unknown>,
-          conversationId
-        )
-        result = execResult
-        success = execResult.success
-      } catch (err) {
-        caughtError = err
-        success = false
-      }
-
-      const data = buildToolResultData(success, result, caughtError)
-
-      // Record the outcome so the streaming card can show it in-place.
-      patch((run) => ({
-        toolResults: {
-          ...run.toolResults,
-          [event.toolCallId as string]: {
-            content:
-              typeof data === 'string'
-                ? data
-                : JSON.stringify(data, null, 2),
-            success,
-          },
-        },
-      }))
-
-      try {
-        await get().submitToolResult(
+          event.arguments,
           conversationId,
-          event.toolCallId,
-          success,
-          data
+          (success, data) =>
+            get().submitToolResult(conversationId, event.toolCallId as string, success, data)
         )
       } catch {
+        // 提交失败：中止本轮并报错（子代理路径则是静默，见 onAgentToolExecute）
         const controller = get().runs[conversationId]?.abortController
         controller?.abort()
         patch({
@@ -479,7 +418,22 @@ function createStreamCallbacks(
           error: 'Failed to submit tool result to the server',
           abortController: null,
         })
+        return
       }
+
+      // Record the outcome so the streaming card can show it in-place.
+      patch((run) => ({
+        toolResults: {
+          ...run.toolResults,
+          [event.toolCallId as string]: {
+            content:
+              typeof outcome.data === 'string'
+                ? outcome.data
+                : JSON.stringify(outcome.data, null, 2),
+            success: outcome.success,
+          },
+        },
+      }))
     },
 
     onApproval: (event: SSEEvent) => {
@@ -655,32 +609,14 @@ function createStreamCallbacks(
     onAgentToolExecute: async (event: SSEEvent) => {
       if (!event.toolCallId || !event.toolName) return
 
-      let success = false
-      let result: ToolExecutionResult | undefined
-      let caughtError: unknown = null
-
       try {
-        const args = parseToolArguments(event.arguments)
-        const execResult = await executeTool(
+        // 与主管路径共用同一执行/提交入口（差异只在提交失败的收尾策略）
+        await executeAndSubmitTool(
           event.toolName,
-          args as Record<string, unknown>,
-          conversationId
-        )
-        result = execResult
-        success = execResult.success
-      } catch (err) {
-        caughtError = err
-        success = false
-      }
-
-      const data = buildToolResultData(success, result, caughtError)
-
-      try {
-        await get().submitToolResult(
+          event.arguments,
           conversationId,
-          event.toolCallId,
-          success,
-          data
+          (success, data) =>
+            get().submitToolResult(conversationId, event.toolCallId as string, success, data)
         )
       } catch {
         // 子代理工具结果提交失败：不打断流，仅静默（卡片由 onAgentToolResult 已有记录）

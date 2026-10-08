@@ -71,3 +71,79 @@ export async function executeTool(
     data: `[Simulated] ${toolName} executed with ${JSON.stringify(args)}`
   }
 }
+
+// ---------------------------------------------------------------------------
+// 统一工具执行 / 提交入口（主管路径与子代理路径的唯一实现）
+// ---------------------------------------------------------------------------
+
+/** 工具入参的宽松解析：后端可能给 JSON 字符串或已解析对象。 */
+export function parseToolArguments(raw?: string | Record<string, unknown>): unknown {
+  if (!raw) return {}
+  if (typeof raw === 'object') return raw
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * 把执行结果（或抛出的错误）转换成回传给后端的 data 负载。
+ */
+export function buildToolResultData(
+  success: boolean,
+  result: ToolExecutionResult | undefined,
+  caughtError: unknown
+): unknown {
+  if (success && result) {
+    return result.data
+  }
+  if (caughtError instanceof Error) return caughtError.message
+  if (typeof caughtError === 'string') return caughtError
+  if (result?.error) return result.error
+  return 'Tool execution failed'
+}
+
+/** 统一入口的返回：调用方据此写回界面（卡片 / 步骤 / toolResults）。 */
+export interface ToolRunOutcome {
+  success: boolean
+  /** 已提交给后端的 data 负载。 */
+  data: unknown
+  /** 执行成功时的原始结果。 */
+  result?: ToolExecutionResult
+}
+
+/**
+ * **统一工具执行 / 提交入口**：解析入参 → 执行本机工具 → 构造 data → 提交回后端。
+ *
+ * 主管（`onToolCalls`）与子代理（`onAgentToolExecute`）两条路径共用这一处实现，
+ * 避免两份副本各自漂移。语义与原两处逐条一致：
+ * - 执行抛错不算「提交失败」：转成 `success=false` + 结构化错误后**照常提交**；
+ * - 提交失败（`submit` 抛出）向上抛，由调用方决定收尾策略（主管中止回合并报错、子代理静默）。
+ *
+ * @param argumentsRaw 原始 arguments（JSON 字符串或对象）
+ * @param submit       提交函数：`(success, data) => Promise<void>`，由调用方注入以复用其会话/状态处理
+ */
+export async function executeAndSubmitTool(
+  toolName: string,
+  argumentsRaw: unknown,
+  conversationId: number | undefined,
+  submit: (success: boolean, data: unknown) => Promise<void>
+): Promise<ToolRunOutcome> {
+  let success = false
+  let result: ToolExecutionResult | undefined
+  let caughtError: unknown = null
+
+  try {
+    const args = parseToolArguments(argumentsRaw as string | Record<string, unknown> | undefined)
+    result = await executeTool(toolName, args as Record<string, unknown>, conversationId)
+    success = result.success
+  } catch (err) {
+    caughtError = err
+    success = false
+  }
+
+  const data = buildToolResultData(success, result, caughtError)
+  await submit(success, data)
+  return { success, data, result }
+}
