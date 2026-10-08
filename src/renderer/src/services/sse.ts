@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '@/utils/constants'
-import { doRefresh, dispatchAuthLogout } from '@/services/api'
+import { refreshOnceForAuthRetry } from '@/services/api'
 import { getAccessToken } from '@/services/tokenStore'
 import type { SSEEvent, SendMessageRequest } from '@shared/types'
 
@@ -178,12 +178,14 @@ export async function streamSSE(
     if (response.ok) break
 
     if ((response.status === 401 || response.status === 403) && !refreshed) {
-      const newToken = await doRefresh()
-      if (newToken !== null) {
+      // 续期核心（与 apiFetch 同一份）：刷新一次，失败即登出。
+      // 此处不再自行 dispatchAuthLogout —— 核心已按「是否本来持有 refreshToken」
+      // 决定是否广播 auth:session-expired（旧实现漏了这一分支，与普通请求不一致）。
+      const refreshedOnce = await refreshOnceForAuthRetry()
+      if (refreshedOnce.ok) {
         refreshed = true
         continue // 重试一次
       }
-      dispatchAuthLogout()
     }
 
     let message = `Request failed: ${response.status}`

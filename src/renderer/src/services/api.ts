@@ -66,6 +66,37 @@ function dispatchAuthLogout(expired = false): void {
 export { dispatchAuthLogout }
 
 // ---------------------------------------------------------------------------
+// 共用续期核心（apiFetch 与 streamSSE 唯一来源）
+// ---------------------------------------------------------------------------
+
+/** 续期核心的结果：ok=true 表示拿到新令牌、调用方应重试一次原请求。 */
+export interface AuthRetryOutcome {
+  ok: boolean
+  /** true 表示「本来持有 refreshToken 但刷新失败」= 真正的会话过期（核心已广播 auth:session-expired）。 */
+  expired: boolean
+}
+
+/**
+ * 401/403 时的**共用续期核心**：刷新一次令牌；失败即按「是否本来持有 refreshToken」广播登出。
+ *
+ * 普通请求（`apiFetch`）与流式请求（`streamSSE`）都必须走这里 ——
+ * 两边各写一份必然漂移（历史上 SSE 侧就漏了「过期弹窗」分支）。
+ *
+ * 返回值：`ok=true` → 调用方带上新令牌重试一次；`ok=false` → 已登出，调用方直接失败。
+ */
+export async function refreshOnceForAuthRetry(): Promise<AuthRetryOutcome> {
+  // 刷新之前先看一眼有没有 refreshToken：有 → 刷新失败即「会话过期」；
+  // 没有 → 只是未登录。两者都清 token，但只有前者额外广播过期事件。
+  const hadRefreshToken = (await getRefreshToken()) !== null
+  const newToken = await doRefresh()
+  if (newToken !== null) {
+    return { ok: true, expired: false }
+  }
+  dispatchAuthLogout(hadRefreshToken)
+  return { ok: false, expired: hadRefreshToken }
+}
+
+// ---------------------------------------------------------------------------
 // Error class
 // ---------------------------------------------------------------------------
 
@@ -168,11 +199,9 @@ export async function apiFetch<T>(
   // other endpoints when the session is missing or expired.  We treat both
   // status codes as potential auth failures and attempt a token refresh.
   if ((response.status === 401 || response.status === 403) && !skipRefresh) {
-    // 刷新之前先看一眼有没有 refreshToken：有 → 刷新失败即「会话过期」；
-    // 没有 → 只是未登录。两者都清 token，但只有前者额外广播过期事件。
-    const hadRefreshToken = (await getRefreshToken()) !== null
-    const newToken = await doRefresh()
-    if (newToken !== null) {
+    // 续期核心（与 streamSSE 同一份）：刷新一次 → 失败即按是否持有 refreshToken 广播登出
+    const refreshed = await refreshOnceForAuthRetry()
+    if (refreshed.ok) {
       // Retry the original request with the refreshed cookie
       response = await runFetch()
       if (response.status === 401 || response.status === 403) {
@@ -184,7 +213,6 @@ export async function apiFetch<T>(
         )
       }
     } else {
-      dispatchAuthLogout(hadRefreshToken)
       throw new ApiRequestError(401, 'Session expired, please log in again')
     }
   }
