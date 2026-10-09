@@ -18,6 +18,11 @@ interface WebLoginResult {
   error?: string
 }
 
+/** 内嵌收银台结束事件负载：本次充值订单号 */
+interface CheckoutFinishedPayload {
+  outTradeNo: string
+}
+
 /**
  * Nova API exposed to the renderer via contextBridge.
  * All methods call ipcRenderer.invoke() which maps to ipcMain.handle()
@@ -143,7 +148,15 @@ const nova = {
       conversationId?: number
     ): Promise<McpCallResult> => ipcRenderer.invoke('mcp:call-tool', name, args, conversationId),
     /** MCP 客户端运行状态（诊断用）。 */
-    status: (): Promise<McpStatusInfo> => ipcRenderer.invoke('mcp:status')
+    status: (): Promise<McpStatusInfo> => ipcRenderer.invoke('mcp:status'),
+    /** 服务全部就绪通知：渲染层收到后应重新 listTools 刷新缓存。返回取消订阅函数。 */
+    onReady: (cb: (info: McpStatusInfo) => void): (() => void) => {
+      const listener = (_e: IpcRendererEvent, info: McpStatusInfo): void => cb(info)
+      ipcRenderer.on('mcp:ready', listener)
+      return () => {
+        ipcRenderer.removeListener('mcp:ready', listener)
+      }
+    }
   },
 
   // 主题同源：渲染层的 .dark 类与主进程 nativeTheme（驱动标题栏叠层与系统控件）
@@ -175,6 +188,22 @@ const nova = {
     getRefresh: (): Promise<string | null> => ipcRenderer.invoke('token:get-refresh'),
     setRefresh: (token: string | null): Promise<void> => ipcRenderer.invoke('token:set-refresh', token),
     clear: (): Promise<void> => ipcRenderer.invoke('token:clear')
+  },
+
+  // 内嵌网页收银台：以应用内子窗口打开后端返回的 checkoutPath（非系统浏览器）。
+  // 完成事件异步回推 —— openCheckout 只表示"窗口已打开"。
+  billing: {
+    openCheckout: (checkoutPath: string, outTradeNo: string): Promise<void> =>
+      ipcRenderer.invoke('billing:open-checkout', checkoutPath, outTradeNo),
+    /** 订阅收银台结束通知（支付完成 / 用户关闭窗口），返回取消订阅函数。 */
+    onCheckoutFinished: (cb: (payload: CheckoutFinishedPayload) => void): (() => void) => {
+      const listener = (_e: IpcRendererEvent, payload: CheckoutFinishedPayload): void =>
+        cb(payload)
+      ipcRenderer.on('billing:checkout-finished', listener)
+      return () => {
+        ipcRenderer.removeListener('billing:checkout-finished', listener)
+      }
+    }
   }
 }
 

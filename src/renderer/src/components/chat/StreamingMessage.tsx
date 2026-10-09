@@ -3,6 +3,7 @@ import { AlertTriangle, Bot, Cpu, Loader2, Play } from 'lucide-react'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { showToast } from '@/components/ui'
+import { IconWallet } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import { formatDuration } from '@/utils/runDuration'
 import { StepTimeline, buildStreamingSteps, LIVE_RUN_KEY } from './StepTimeline'
@@ -79,6 +80,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const agentMap = run.agentMap
   const streamingStatus = run.status
   const error = run.error
+  const errorStatus = run.errorStatus
   const runStartedAt = run.runStartedAt
   const continueLastTurn = useChatStore((s) => s.continueLastTurn)
 
@@ -254,6 +256,15 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{error}</span>
               </span>
+              {/* 余额不足（402）：给出直达充值的按钮，打开钱包面板，而不是让用户自己找入口。 */}
+              {errorStatus === 402 ? (
+                <RecoveryButton
+                  onClick={() => window.dispatchEvent(new CustomEvent('billing:open-wallet'))}
+                  icon={<IconWallet className="h-3 w-3" />}
+                >
+                  去充值
+                </RecoveryButton>
+              ) : null}
               <RecoveryButton
                 onClick={() => void handleContinue()}
                 disabled={continuing}

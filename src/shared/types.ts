@@ -434,6 +434,50 @@ export interface AgentSystem {
   agents: AgentInfo[]
 }
 
+// ==================== Billing / Wallet Types ====================
+//
+// 「预充值 + 按量扣费」钱包。金额一律用**字符串**承载（后端即字符串返回），
+// 避免 JS number 的浮点误差在展示/累加时渗出。
+
+/** GET /api/billing/balance —— 当前用户余额。 */
+export interface BalanceInfo {
+  balance: string
+  currency: string
+}
+
+/** 流水方向：充值入账 / 按量扣费。 */
+export type LedgerType = 'RECHARGE' | 'DEDUCT'
+
+/** 单条资金流水。扣费 amount 为负值字符串。 */
+export interface LedgerEntry {
+  type: LedgerType
+  amount: string
+  balanceAfter: string
+  refId: string
+  remark: string | null
+  createTime: string
+}
+
+/**
+ * 分页流水（GET /api/billing/ledger?page=0&size=20）。
+ * 只强约束 content —— 列表渲染只依赖它；其余分页字段由后端封装决定，取不到即忽略。
+ */
+export interface LedgerPage {
+  content: LedgerEntry[]
+  totalElements?: number
+  totalPages?: number
+  number?: number
+  size?: number
+}
+
+/** POST /api/billing/recharge —— 创建充值订单后拿到的收银台信息。 */
+export interface RechargeOrder {
+  outTradeNo: string
+  checkoutPath: string
+  amount: string
+  status: string
+}
+
 // ==================== Error Types ====================
 
 export interface ApiError {

@@ -56,8 +56,13 @@ function MainApp(): JSX.Element {
 
   // MCP 工具发现：主进程异步拉起本地 server（如 windows-mcp），可能晚于本效应就绪，
   // 首次为空时按间隔重试几次；server 始终起不来则工具集退回「内置 + 前端固定工具」。
+  // 有限重试兜不住「首次启动装依赖超过重试窗口」的情况（会整会话都拿不到 mcp__*），
+  // 因此先订阅主进程的就绪广播：server 全部拉起后主动刷新一次缓存。
   useEffect(() => {
     let cancelled = false
+    const offReady = window.nova?.mcp?.onReady?.(() => {
+      if (!cancelled) void loadMcpTools()
+    })
     const attempt = async (retries: number): Promise<void> => {
       await loadMcpTools()
       if (!cancelled && retries > 0 && getMcpToolDefs().length === 0) {
@@ -67,6 +72,7 @@ function MainApp(): JSX.Element {
     void attempt(3)
     return () => {
       cancelled = true
+      offReady?.()
     }
   }, [])
 

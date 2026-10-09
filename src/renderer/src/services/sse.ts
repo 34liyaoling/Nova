@@ -19,7 +19,8 @@ export interface SSECallbacks {
   /** 审批超时后端通知自动拒绝（agent_approval_expired），前端据此关闭滞留的审批弹窗。 */
   onApprovalExpired?: (event: SSEEvent) => void
   onDone?: (summary: string) => void
-  onError?: (message: string) => void
+  /** 出错回调。`status` 为 HTTP 状态码（有响应时），供调用方按 402 等语义分支处理。 */
+  onError?: (message: string, status?: number) => void
 
   // ── 子代理 scoped 事件 ────────────────────────────────────────────
   /** 子代理已派发但仍在等并发槽位（agent_queued，后端在 acquire 之前发出）。 */
@@ -204,7 +205,7 @@ export async function streamSSE(
     } catch {
       // Non-JSON error response
     }
-    callbacks.onError?.(message)
+    callbacks.onError?.(message, response.status)
     return
   }
 
@@ -243,9 +244,9 @@ export async function streamSSE(
       sawTerminal = true
       callbacks.onDone?.(summary)
     },
-    onError: (message) => {
+    onError: (message, status) => {
       sawTerminal = true
-      callbacks.onError?.(message)
+      callbacks.onError?.(message, status)
     },
   }
 

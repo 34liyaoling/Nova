@@ -82,6 +82,8 @@ interface NovaAPI {
     listTools(): Promise<McpToolInfo[]>
     callTool(name: string, args: Record<string, unknown>, conversationId?: number): Promise<McpCallResult>
     status(): Promise<McpStatusInfo>
+    /** 订阅服务就绪通知（就绪后应重新 listTools 刷新缓存），返回取消订阅函数。 */
+    onReady(cb: (info: McpStatusInfo) => void): () => void
   }
   setNativeTheme(theme: 'light' | 'dark' | 'system'): Promise<void>
   /** 网页登录：打开系统浏览器去官网登录。返回值只表示"浏览器已打开"。 */
@@ -91,12 +93,25 @@ interface NovaAPI {
   /** 订阅网页登录结果（成功/失败/超时），返回取消订阅函数。 */
   onWebLoginResult(cb: (result: WebLoginResult) => void): () => void
   tokenStore: TokenStore
+  /** 内嵌网页收银台：以应用内子窗口打开后端 checkoutPath，完成后回推事件。 */
+  billing: BillingApi
 }
 
 /** 网页登录的结果：成功 / 失败（带原因） */
 interface WebLoginResult {
   ok: boolean
   error?: string
+}
+
+/** 内嵌收银台结束事件负载：本次充值订单号 */
+interface CheckoutFinishedPayload {
+  outTradeNo: string
+}
+
+interface BillingApi {
+  openCheckout(checkoutPath: string, outTradeNo: string): Promise<void>
+  /** 订阅收银台结束通知（支付完成 / 用户关闭窗口），返回取消订阅函数。 */
+  onCheckoutFinished(cb: (payload: CheckoutFinishedPayload) => void): () => void
 }
 
 interface TokenStore {

@@ -14,9 +14,10 @@ import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/components/ui'
-import { IconModeCode } from '@/components/icons/NovaIcons'
+import { IconModeCode, IconWallet } from '@/components/icons/NovaIcons'
 import { AuthDialog } from '@/components/auth/AuthDialog'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
+import { WalletDialog } from '@/components/billing/WalletDialog'
 import { ConversationList } from './ConversationList'
 import { DEFAULTS } from '@/utils/constants'
 import { cn } from '@/utils/cn'
@@ -56,6 +57,8 @@ export function Sidebar() {
   const [authOpen, setAuthOpen] = useState(false)
   // 设置弹窗：用户菜单里的「设置」入口打开。
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // 钱包弹窗：用户菜单里的「钱包」入口打开；余额不足（402）时也会被全局事件唤起。
+  const [walletOpen, setWalletOpen] = useState(false)
 
   // 会话过期（后端令牌失效、刷新也救不回来）时自动弹出登录框，省得用户自己找入口。
   // 注意只监听 `auth:session-expired`：主动点「退出登录」不会发这个事件，
@@ -64,6 +67,14 @@ export function Sidebar() {
     const handleExpired = () => setAuthOpen(true)
     window.addEventListener('auth:session-expired', handleExpired)
     return () => window.removeEventListener('auth:session-expired', handleExpired)
+  }, [])
+
+  // 「去充值」直达入口：对话因余额不足（402）失败时由聊天区广播该事件，
+  // 打开钱包面板，用户无需自己去用户菜单里翻。
+  useEffect(() => {
+    const handleOpenWallet = () => setWalletOpen(true)
+    window.addEventListener('billing:open-wallet', handleOpenWallet)
+    return () => window.removeEventListener('billing:open-wallet', handleOpenWallet)
   }, [])
   const handleNewConversation = () => {
     // 只清空当前会话，回到空状态；真正创建延迟到发送第一条消息时（ChatInput）
@@ -142,6 +153,12 @@ export function Sidebar() {
         },
     { separator: true, label: '', onClick: noop },
     themeItem,
+    {
+      // 钱包入口：与「主题 / 设置」同级。充值 + 查看余额与流水。
+      label: '钱包',
+      icon: <IconWallet className="h-4 w-4" />,
+      onClick: () => setWalletOpen(true),
+    },
     {
       // 设置入口：与主题同级，未登录也可打开（面板会给空态提示，不报错）。
       label: '设置',
@@ -248,6 +265,9 @@ export function Sidebar() {
 
         {/* 设置弹窗：模型参数等。 */}
         <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+        {/* 钱包弹窗：余额 + 流水 + 充值。 */}
+        <WalletDialog isOpen={walletOpen} onClose={() => setWalletOpen(false)} />
       </div>
     </aside>
   )

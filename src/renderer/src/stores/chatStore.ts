@@ -152,6 +152,8 @@ export interface ConversationRun {
   status: StreamingStatus
   /** Error message when status === 'error' */
   error: string | null
+  /** 出错时的 HTTP 状态码（有响应时）；402 表示余额不足，供界面给「去充值」直达入口。 */
+  errorStatus: number | null
   /** 本轮任务开始时间戳，用于「用时 X 秒」计时；非流式时为 null。 */
   runStartedAt: number | null
   /** 本轮耗时（毫秒），待会话刷新拿到消息 id 后写入存储再清空。 */
@@ -172,6 +174,7 @@ export const EMPTY_RUN: ConversationRun = {
   agentMap: {},
   status: 'idle',
   error: null,
+  errorStatus: null,
   runStartedAt: null,
   pendingRunDurationMs: null,
   pendingApproval: null,
@@ -728,8 +731,8 @@ function createStreamCallbacks(
       notifyMessageComplete(conversationId)
     },
 
-    onError: (message: string) => {
-      patch((run) => ({ ...errorRunPatch(run), error: message }))
+    onError: (message: string, status?: number) => {
+      patch((run) => ({ ...errorRunPatch(run), error: message, errorStatus: status ?? null }))
       // 出错前已产出的半成品由后端落库为 interrupted，这里拉取回来作为普通消息保留，
       // 否则用户点「继续」触发 sendMessage 重置流式状态后，原内容会从界面上消失。
       notifyMessageComplete(conversationId)
@@ -781,6 +784,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         approvalExpired: false,
         status: 'streaming',
         error: null,
+        errorStatus: null,
         abortController,
         runStartedAt: Date.now(),
         pendingRunDurationMs: null,
@@ -864,6 +868,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         approvalExpired: false,
         status: 'streaming',
         error: null,
+        errorStatus: null,
         abortController,
         runStartedAt: Date.now(),
         pendingRunDurationMs: null,

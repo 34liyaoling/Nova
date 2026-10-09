@@ -9,7 +9,9 @@ import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/typ
 export const MCP_CHANNELS = {
   LIST_TOOLS: 'mcp:list-tools',
   CALL_TOOL: 'mcp:call-tool',
-  STATUS: 'mcp:status'
+  STATUS: 'mcp:status',
+  /** 主进程 → 渲染层：server 全部拉起后广播，渲染层收到后重新 listTools 刷新缓存。 */
+  READY: 'mcp:ready'
 } as const
 
 /**

@@ -15,10 +15,11 @@ import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerFileHandlers } from './ipc/fileHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
-import { registerMcpHandlers } from './ipc/mcpHandlers'
+import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
 import { registerWebLoginHandlers } from './webLogin'
+import { registerCheckoutHandlers } from './checkout'
 
 // 注册 nova:// 自定义协议（必须在 app ready 之前调用）：
 // standard 使渲染进程获得确定性的 Origin（nova://renderer），替代 file:// 的
@@ -298,10 +299,20 @@ app.whenReady().then(async () => {
   registerMcpHandlers()
   registerTokenStoreHandlers()
   registerWebLoginHandlers()
+  registerCheckoutHandlers()
 
   // MCP：异步拉起配置里的本地 server（如 windows-mcp）。刻意不 await ——
   // 首次启动可能要装依赖，绝不能阻塞窗口创建；起不来则静默降级（工具不出现）。
-  void mcpManager.start()
+  // 就绪后广播给渲染层：渲染层挂载时的重试窗口只有约 15s，首次装依赖常超过它，
+  // 错过就整会话都拿不到 MCP 工具（工具清单会永远缺 mcp__*），必须由事件兜底。
+  void mcpManager
+    .start()
+    .then(() => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send(MCP_CHANNELS.READY, mcpManager.statusInfo())
+      }
+    })
+    .catch((e) => console.warn('[mcp] 就绪广播失败:', e))
 
   // 生产：nova:// 协议映射到构建产物目录，替代 file:// 加载渲染页面。
   // 这样渲染进程 Origin 是可指认的 nova://renderer，而非 null。

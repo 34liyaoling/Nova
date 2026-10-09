@@ -25,6 +25,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
+import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
 import { Dropdown, showToast } from '@/components/ui'
 
 export interface ChatInputProps {
@@ -212,6 +213,10 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
       content: a.content,
     }))
     const finalContent = content || (activeFiles.length > 0 ? '请参考我附加的文件。' : '')
+
+    // 兜底：MCP 缓存为空说明就绪通知和启动重试都错过了（如主进程崩溃重启），
+    // 发送前补拉一次，避免本轮 tools 永远缺 mcp__* / mcp_ro__*（IPC 就绪时是同步开销）。
+    if (getMcpToolDefs().length === 0) await loadMcpTools()
 
     const options = {
       mode: currentSystemCode,
