@@ -107,7 +107,12 @@ const markdownComponents: Components = {
           <span className="code-block__lang">{lang || 'text'}</span>
           <CopyButton wrapperRef={wrapperRef} />
         </div>
-        {children}
+        {/* 必须自己补回 <pre>：覆盖 `pre` 组件等于接管了默认渲染器，而 children
+            只是内部的 <code> 元素。少了这层 <pre>，代码就成了 div 里的行内元素 ——
+            换行折叠成空格、长行按词换行（整块代码挤成一长条），`pre` 的内边距与横向
+            滚动失效，`pre code` 的「去掉行内 chip」规则也落空（整块代码反被套上
+            行内 code 的底色与描边），复制按钮按 `pre > code` 取文本同样取不到。 */}
+        <pre>{children}</pre>
       </div>
     )
   },

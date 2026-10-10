@@ -66,6 +66,14 @@ export interface ConversationState {
   appendLocalUserMessage: (message: Message) => void
 
   /**
+   * 撤销一条乐观追加的消息（按 id 匹配）。
+   *
+   * 用于「发送彻底失败」：请求压根没到服务端时那条乐观气泡并不存在真实的落库对应物，
+   * 留着会让用户看到一条发不出去的幽灵消息。
+   */
+  removeLocalMessage: (messageId: number) => void
+
+  /**
    * 清空会话相关数据（列表 / 当前会话 / 检查点 / 文件变更）。
    * 登出或会话过期时调用：现在未登录也会停留在主界面，不清空就会把上一个
    * 账号的会话内容留在界面上（既是脏数据也是隐私问题）。
@@ -344,6 +352,24 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         currentConversation: {
           ...state.currentConversation,
           messages: [...state.currentConversation.messages, message],
+        },
+      }
+    })
+  },
+
+  removeLocalMessage: (messageId) => {
+    set((state) => {
+      if (!state.currentConversation) return state
+      const messages = state.currentConversation.messages.filter(
+        (m) => m.id !== messageId
+      )
+      if (messages.length === state.currentConversation.messages.length) {
+        return state
+      }
+      return {
+        currentConversation: {
+          ...state.currentConversation,
+          messages,
         },
       }
     })

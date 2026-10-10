@@ -480,6 +480,26 @@ export interface RechargeOrder {
   status: string
 }
 
+/**
+ * POST /api/billing/query —— 交易查询的显式状态映射。
+ *
+ * 只有 status==='PAID' 才算支付成功；`apiSuccess` 仅表示支付宝接口调用成功，
+ * **不等于**付款成功。后端在 PAID 时会顺带幂等结算一次（未收到异步通知时的入账兜底）。
+ */
+export interface TradeQueryResult {
+  outTradeNo: string
+  status: 'PAID' | 'PENDING' | 'CLOSED' | 'UNKNOWN'
+  /** 支付宝原始 trade_status，可能为空 */
+  rawTradeStatus: string | null
+  tradeNo: string | null
+  totalAmount: string | null
+  apiSuccess: boolean
+  code: string | null
+  subMsg: string | null
+  /** 本次查询是否触发/确认了本地结算 */
+  settled: boolean
+}
+
 // ==================== Error Types ====================
 
 export interface ApiError {

@@ -2,8 +2,10 @@ import { useEffect } from 'react'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { Sidebar, TopBar } from '@/components/layout'
 import { ChatView } from '@/components/chat/ChatView'
+import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
 import { ToastContainer } from '@/components/ui'
+import { cn } from '@/utils/cn'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
@@ -105,16 +107,26 @@ function MainApp(): JSX.Element {
       {/* Top Bar */}
       <TopBar />
 
-      {/* Main Content Area */}
-      <div className="flex flex-1 overflow-hidden">
+      {/* Main Content Area —— 未登录时整块内容区设为不可点击（pointer-events-none），
+          只有画布里的登录页自己开了 pointer-events-auto：侧栏、右栏、任务列表在
+          登录前都点不动。顶栏不在这一层，窗口控制按钮不受影响。 */}
+      <div
+        className={cn(
+          'flex flex-1 overflow-hidden',
+          !isAuthenticated && 'pointer-events-none'
+        )}
+      >
         {/* Sidebar */}
         <Sidebar />
 
         {/* Chat View。布局从「九宫格」改成「轨道 + 圆角画布」：两侧栏与顶栏同底色、
             不画分界线，连成一整块轨道（Mica 可用时即材质）；正文是浮在轨道上的一张
-            圆角卡片 —— 靠卡片自身的描边与投影与轨道分开，而不是靠网格线。 */}
+            圆角卡片 —— 靠卡片自身的描边与投影与轨道分开，而不是靠网格线。
+
+            未登录时这张画布不再放行对话：整块让给 <LoginPage />，登录成功后
+            isAuthenticated 变化，自动切回 <ChatView />。 */}
         <main className="m-2 flex flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
-          <ChatView />
+          {isAuthenticated ? <ChatView /> : <LoginPage />}
         </main>
 
         {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步 */}

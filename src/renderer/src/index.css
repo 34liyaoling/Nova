@@ -64,6 +64,17 @@
     --chart-3: 52 211 153;
     --chart-4: 251 191 36;
     --chart-5: 244 114 182;
+
+    /* 代码着色（hljs token）：正文色阶之外单独一组，只给语法结构用。
+       浅色底上取「深一档」的饱和色 —— 与 .code-block 的凹槽底色(246)对比足够，
+       又不会像纯黑那样把注释之外的所有 token 都压成同一团深色。 */
+    --code-keyword: 207 34 46;
+    --code-string: 22 126 76;
+    --code-number: 180 83 9;
+    --code-title: 130 80 223;
+    --code-builtin: 14 116 144;
+    --code-meta: 100 110 130;
+
     --sidebar: 243 243 247;
     --sidebar-foreground: 17 24 39;
     --sidebar-primary: 107 76 255;
@@ -123,6 +134,15 @@
     --chart-3: 52 211 153;
     --chart-4: 251 191 36;
     --chart-5: 244 114 182;
+
+    /* 代码着色（hljs token）：深色底上取高亮一档的色相，保证注释之外都还读得清 */
+    --code-keyword: 255 123 114;
+    --code-string: 106 209 138;
+    --code-number: 233 176 111;
+    --code-title: 210 168 255;
+    --code-builtin: 108 205 219;
+    --code-meta: 150 158 175;
+
     --sidebar: 21 21 25;
     --sidebar-foreground: 228 229 233;
     --sidebar-primary: 124 101 255;
@@ -491,8 +511,11 @@
     vertical-align: middle;
   }
 
-  /* L3：标题 —— 容器宽度有限，靠字重与上间距分级，字号保持克制 */
-  .prose-chat h1, .prose-chat h2, .prose-chat h3, .prose-chat h4 {
+  /* L3：标题 —— 容器宽度有限，靠字重与上间距分级，字号保持克制。
+     必须一路写到 h6：Tailwind preflight 把所有 h1–h6 的 font-size 与 font-weight
+     都重置为 inherit，任何漏掉的层级都会退化成「和正文一模一样的普通段落」。 */
+  .prose-chat h1, .prose-chat h2, .prose-chat h3,
+  .prose-chat h4, .prose-chat h5, .prose-chat h6 {
     font-weight: 600;
     line-height: 1.4;
     margin: 1.3em 0 0.6em;
@@ -501,6 +524,12 @@
   .prose-chat h2 { font-size: 1.15em; }
   .prose-chat h3 { font-size: 1.05em; }
   .prose-chat h4 { font-size: 1em; }
+  .prose-chat h5 { font-size: 0.95em; }
+  /* h6 压到正文以下的弱化档：靠颜色而非字号继续分级，否则会又小又糊 */
+  .prose-chat h6 {
+    font-size: 0.9em;
+    color: rgb(var(--muted-foreground));
+  }
 
   /* L3：分隔线 —— 极淡描边，不做整段色块 */
   .prose-chat hr {
@@ -516,11 +545,114 @@
     border-radius: 8px;
   }
 
-  /* Highlight.js dark theme override */
-  .hljs {
-    background: transparent !important;
+  /* L3：GFM 脚注（`[^1]`）。remark-gfm 输出的是
+       <section class="footnotes"><h2 class="sr-only">Footnotes</h2><ol>…
+     这两个类都由插件运行时加上、源码里根本不存在，所以：
+     ① 规则**必须**带 .prose-chat 前缀 —— Tailwind 只会摇掉「选择器里一个在源码中
+        出现过的类都没有」的 @layer 规则，带上前缀才会被保留（同 .hljs 那处的坑）；
+     ② sr-only 不会被 Tailwind 生成（源码里没有这个名字），必须自己补，否则
+        「Footnotes」这个英文标题会实打实地显示在正文里。 */
+  .prose-chat .footnotes {
+    margin-top: 1.5em;
+    padding-top: 0.7em;
+    border-top: 1px solid rgb(var(--border));
+    font-size: 0.92em;
+    color: rgb(var(--muted-foreground));
   }
+  .prose-chat .footnotes ol {
+    margin: 0.4em 0 0;
+  }
+  /* 视觉隐藏但保留给屏幕阅读器（Tailwind 的 sr-only 语义，作用域收在正文内） */
+  .prose-chat .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+  /* 脚注角标：不抢行高，也不继承正文链接的下划线 */
+  .prose-chat sup {
+    font-size: 0.75em;
+    line-height: 0;
+    vertical-align: super;
+  }
+  .prose-chat sup a {
+    text-decoration: none;
+  }
+
 }
+
+/* ──────────────────────────────────────────────────────────────────────────
+   Highlight.js 代码着色
+
+   位置有讲究：**必须写在 @layer 之外**。Tailwind 会按「类名是否出现在被扫描的
+   源码里」对 @layer 内的自定义规则做摇树，而 `hljs-*` 这些类不是写在 .tsx 里的，
+   是 rehype-highlight 运行时给 token 加的 —— 放在 @layer 里会被整段丢掉。此前
+   这里那句 `.hljs { background: transparent }` 就一直没进过产物，原因即此。
+
+   另外，仓库里从头到尾没有引入任何第三方 highlight.js 主题（没有
+   `highlight.js/styles/*` 的 import），所以即便 rehype-highlight 打了类，代码也
+   是一片同色文字。这里按设计令牌补一套克制的配色，深浅两套各一份，而不是直接引
+   主题文件 —— 那些主题自带背景色与字号，会和 `.code-block` 的表面色阶打架。
+   ────────────────────────────────────────────────────────────────────────── */
+.hljs {
+  background: transparent !important;
+  color: rgb(var(--foreground));
+}
+.hljs-comment,
+.hljs-quote {
+  color: rgb(var(--muted-foreground));
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-type {
+  color: rgb(var(--code-keyword));
+}
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp,
+.hljs-addition {
+  color: rgb(var(--code-string));
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-link {
+  color: rgb(var(--code-number));
+}
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: rgb(var(--code-title));
+}
+.hljs-built_in,
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-params {
+  color: rgb(var(--code-builtin));
+}
+.hljs-meta,
+.hljs-meta .hljs-keyword,
+.hljs-tag {
+  color: rgb(var(--code-meta));
+}
+/* 删除行 / 强调：只压暗或加重，不再引入第四种色相 */
+.hljs-deletion {
+  color: rgb(var(--destructive));
+}
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }
 
 /* ──────────────────────────────────────────────────────────────────────────
    prefers-reduced-motion 全局兜底

@@ -17,7 +17,6 @@ import { StreamingMessage } from './StreamingMessage'
 import { EmptyState } from './EmptyState'
 import { FileChangeCard } from './FileChangeCard'
 import { ApprovalCard } from '@/components/tools/ApprovalCard'
-import { FileDiffPanel } from './FileDiffPanel'
 import { splitRuns } from './StepTimeline'
 
 export interface MessageListProps {
@@ -37,8 +36,12 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const streamingStatus = run.status
 
   // 文件变更汇总（第 3 步）：任务结束后由 store 拉取，渲染在消息流末尾。
+  // 点卡片不在这里弹浮层，而是把右侧展示栏切到变更 diff 视图（Trae / WorkBuddy 式）。
   const fileChanges = useConversationStore((s) => s.fileChanges)
-  const [diffOpen, setDiffOpen] = useState(false)
+  const openDiff = useChatStore((s) => s.openDiff)
+  // 右栏是否正显示本次变更 —— 用于把汇总卡标成「已展开」。
+  const previewOpen = useChatStore((s) => s.previewOpen)
+  const previewView = useChatStore((s) => s.previewView)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -250,11 +253,12 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           {/* 工具授权卡片：内联在对话流末尾（Trae 式），仅在等待授权时出现 */}
           <ApprovalCard conversationId={conversationId} />
 
-          {/* 任务结束的文件变更汇总卡（紧跟最后一条消息下方，点击打开右侧 diff 面板） */}
+          {/* 任务结束的文件变更汇总卡（紧跟最后一条消息下方，点击在右侧栏展开 diff） */}
           {!showStreaming && fileChanges && fileChanges.totalFiles > 0 ? (
             <FileChangeCard
               summary={fileChanges}
-              onOpen={() => setDiffOpen(true)}
+              onOpen={openDiff}
+              active={previewOpen && previewView === 'diff'}
             />
           ) : null}
         </div>
@@ -262,13 +266,6 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         {/* Bottom anchor for auto-scroll */}
         <div ref={bottomRef} className="h-1 w-full" />
       </div>
-
-      {/* 右侧双栏 diff 面板：覆盖层，放在外层定位容器里，覆盖可视区域而非随内容滚走 */}
-      <FileDiffPanel
-        open={diffOpen}
-        summary={fileChanges}
-        onClose={() => setDiffOpen(false)}
-      />
 
       {/* 「回到底部」：仅在读者离开底部时出现；点它才用平滑滚动，并清掉新内容提示 */}
       {!isNearBottom ? (
