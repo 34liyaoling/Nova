@@ -51,14 +51,14 @@
     --accent-foreground: 79 70 229;
     --destructive: 239 68 68;
     --destructive-foreground: 255 255 255;
-    --border: 226 229 237;
+    --border: 219 223 232;
     --input: 245 246 248;
     --ring: 107 76 255;
 
     /* 表面梯级：轨道(243) → 画布(255) → 凹槽(246) → 卡片(255+描边+投影) → 浮层(255+重投影)
        此前轨道与画布只差 2/255，三栏读起来是同一张纸。这里把每一档拉开到肉眼可辨。 */
     --surface-sunken: 246 246 249;
-    --border-strong: 212 216 226;
+    --border-strong: 206 211 222;
     --chart-1: 107 76 255;
     --chart-2: 96 165 250;
     --chart-3: 52 211 153;
@@ -81,7 +81,7 @@
     --sidebar-primary-foreground: 255 255 255;
     --sidebar-accent: 234 234 240;
     --sidebar-accent-foreground: 17 24 39;
-    --sidebar-border: 226 229 237;
+    --sidebar-border: 219 223 232;
     --sidebar-ring: 107 76 255;
 
     /* 高度令牌：卡片/浮层只引用这三档，避免散落的 shadow-sm / shadow-lg 各自漂移。
@@ -122,13 +122,13 @@
     --accent-foreground: 200 192 255;
     --destructive: 239 68 68;
     --destructive-foreground: 255 255 255;
-    --border: 44 44 50;
+    --border: 50 50 58;
     --input: 39 39 43;
     --ring: 124 101 255;
 
     /* 深色下「抬起」= 更亮，方向与浅色相反，但规则一致：画布永远比轨道亮 */
     --surface-sunken: 22 22 26;
-    --border-strong: 58 58 65;
+    --border-strong: 64 64 72;
     --chart-1: 124 101 255;
     --chart-2: 96 165 250;
     --chart-3: 52 211 153;
@@ -149,7 +149,7 @@
     --sidebar-primary-foreground: 255 255 255;
     --sidebar-accent: 38 38 43;
     --sidebar-accent-foreground: 228 229 233;
-    --sidebar-border: 44 44 50;
+    --sidebar-border: 50 50 58;
     --sidebar-ring: 124 101 255;
 
     /* 深色投影要压得住，否则卡片与画布之间只剩描边可辨 */
