@@ -52,13 +52,13 @@ export function ModelSelector({ className }: ModelSelectorProps) {
   const selectedModel = useWorkspaceStore((s) => s.selectedModel)
   const setModel = useWorkspaceStore((s) => s.setModel)
 
-  // Find the currently selected model's display name
+  // Find the currently selected model's display name（优先官方版本号）
   const currentModel = models.find((m) => m.id === selectedModel)
-  const displayName = currentModel?.name ?? selectedModel ?? '选择模型'
+  const displayName = currentModel?.display_name ?? currentModel?.name ?? selectedModel ?? '选择模型'
 
   // Build dropdown items
   const items: DropdownItem[] = models.map((model) => ({
-    label: `${model.name} · ${model.provider}`,
+    label: `${model.display_name ?? model.name} · ${model.provider}`,
     onClick: () => setModel(model.id),
     icon:
       model.id === selectedModel ? (

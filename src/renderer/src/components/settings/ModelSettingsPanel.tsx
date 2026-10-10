@@ -320,7 +320,7 @@ export function ModelSettingsPanel() {
   const inputPresets = INPUT_PRESETS.filter((n) => n <= inHintCap)
 
   const modelItems: DropdownItem[] = models.map((m) => ({
-    label: m.name,
+    label: m.display_name ?? m.name,
     active: m.id === selectedId,
     onClick: () => setSelectedId(m.id)
   }))
@@ -333,7 +333,7 @@ export function ModelSettingsPanel() {
           panelClassName="min-w-[220px]"
           trigger={
             <span className="inline-flex items-center gap-1.5 text-[18px] font-semibold leading-6 text-foreground">
-              <span className="truncate">{model.name}</span>
+              <span className="truncate">{model.display_name ?? model.name}</span>
               <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
             </span>
           }

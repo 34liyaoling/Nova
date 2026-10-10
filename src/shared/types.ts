@@ -375,6 +375,8 @@ export interface ModelParams {
 export interface ModelInfo {
   id: string
   name: string
+  // 前端展示名（官方版本号，如 DeepSeek-V4.1-Flash）；后端已保证回落为 name，展示时仍建议 ?? name 兜底
+  display_name?: string
   provider: string
   // 叠加当前用户覆盖后最终生效的参数值
   params: ModelParams

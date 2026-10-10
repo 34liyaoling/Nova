@@ -359,7 +359,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   )
 
   const modelItems = models.map((m) => ({
-    label: m.name,
+    label: m.display_name ?? m.name,
     onClick: () => setModel(m.id),
   }))
 
@@ -514,7 +514,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
                 trigger={
                   <span className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted">
                     <span className="max-w-[110px] truncate">
-                      {currentModel?.name ?? selectedModel ?? '选择模型'}
+                      {currentModel?.display_name ?? currentModel?.name ?? selectedModel ?? '选择模型'}
                     </span>
                     <ChevronDown className="h-3 w-3 text-muted-foreground" />
                   </span>
