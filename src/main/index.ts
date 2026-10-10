@@ -288,6 +288,79 @@ function createWindow(): void {
   }
 }
 
+/**
+ * 顶栏「编辑 / 查看 / 帮助」下拉菜单的真实动作。
+ *
+ * 渲染层不持有窗口，动作一律经 IPC 落到「发起调用的那个 webContents」上：
+ * 编辑命令作用于当前聚焦的输入控件（Chromium 内建），缩放 / 全屏 / 开发者工具
+ * 作用于当前窗口。菜单上的快捷键标签只是展示，真正的键盘快捷键由渲染层注册。
+ */
+
+/** 每张 webContents 的缩放系数缓存：setZoomFactor 会在导航后重置，自己记一份才能连续步进。 */
+const zoomFactors = new Map<number, number>()
+const ZOOM_STEP = 0.1
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 2.0
+
+function registerAppHandlers(): void {
+  // 编辑命令：作用于该 webContents 内当前聚焦的输入控件。
+  ipcMain.handle('app:edit-command', (event, command: unknown) => {
+    const wc = event.sender
+    switch (command) {
+      case 'undo':
+        wc.undo()
+        break
+      case 'redo':
+        wc.redo()
+        break
+      case 'cut':
+        wc.cut()
+        break
+      case 'copy':
+        wc.copy()
+        break
+      case 'paste':
+        wc.paste()
+        break
+    }
+  })
+
+  // 全屏切换：返回切换后的状态。
+  ipcMain.handle('app:toggle-fullscreen', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return false
+    const next = !win.isFullScreen()
+    win.setFullScreen(next)
+    return next
+  })
+
+  // 缩放：步进 0.1，夹在 0.5–2.0。返回新系数，供渲染层（如需要）展示。
+  ipcMain.handle('app:zoom', (event, action: unknown) => {
+    const wc = event.sender
+    const current = zoomFactors.get(wc.id) ?? wc.getZoomFactor()
+    let next = current
+    if (action === 'in') next = current + ZOOM_STEP
+    else if (action === 'out') next = current - ZOOM_STEP
+    else if (action === 'reset') next = 1
+    next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(next.toFixed(2))))
+    zoomFactors.set(wc.id, next)
+    wc.setZoomFactor(next)
+    return next
+  })
+
+  // 开发者工具：切换开合。
+  ipcMain.handle('app:toggle-devtools', (event) => {
+    event.sender.toggleDevTools()
+  })
+
+  // 在文件夹中打开日志。项目未单独设置日志路径（未调用 app.setAppLogsPath），
+  // 因此回退到用户数据目录 —— 日志、缓存与配置均在其下，打开它是安全且始终存在的。
+  ipcMain.handle('app:open-logs', () => shell.openPath(app.getPath('userData')))
+
+  // 关于：取应用版本号（package.json 的 version）。
+  ipcMain.handle('app:get-version', () => app.getVersion())
+}
+
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
 
@@ -306,6 +379,8 @@ app.whenReady().then(async () => {
   registerTokenStoreHandlers()
   registerWebLoginHandlers()
   registerCheckoutHandlers()
+  // 顶栏菜单（编辑 / 查看 / 帮助）的真实动作。
+  registerAppHandlers()
 
   // MCP：异步拉起配置里的本地 server（如 windows-mcp）。刻意不 await ——
   // 首次启动可能要装依赖，绝不能阻塞窗口创建；起不来则静默降级（工具不出现）。

@@ -204,6 +204,26 @@ const nova = {
         ipcRenderer.removeListener('billing:checkout-finished', listener)
       }
     }
+  },
+
+  // 应用级菜单动作（顶栏「编辑 / 查看 / 帮助」三组下拉）。全部落到主进程当前窗口 /
+  // webContents：编辑命令作用于当前聚焦的输入控件，缩放 / 全屏 / 开发者工具作用于当前窗口。
+  app: {
+    /** 编辑命令：undo / redo / cut / copy / paste。 */
+    editCommand: (
+      command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste'
+    ): Promise<void> => ipcRenderer.invoke('app:edit-command', command),
+    /** 全屏切换，返回切换后的状态。 */
+    toggleFullScreen: (): Promise<boolean> => ipcRenderer.invoke('app:toggle-fullscreen'),
+    /** 缩放：in / out / reset，返回新的缩放系数。 */
+    zoom: (action: 'in' | 'out' | 'reset'): Promise<number> =>
+      ipcRenderer.invoke('app:zoom', action),
+    /** 切换开发者工具。 */
+    toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggle-devtools'),
+    /** 在系统文件管理器中打开日志目录（用户数据目录），返回错误串（空串表示成功）。 */
+    openLogs: (): Promise<string> => ipcRenderer.invoke('app:open-logs'),
+    /** 取应用版本号。 */
+    getVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version')
   }
 }
 

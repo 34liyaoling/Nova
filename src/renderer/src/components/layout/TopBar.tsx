@@ -1,11 +1,12 @@
 import { useChatStore } from '@/stores/chatStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { cn } from '@/utils/cn'
+import { AppMenuBar } from './AppMenuBar'
 
 /**
- * 顶部条 —— 只放品牌与拖拽区。
+ * 顶部条 —— 品牌已移除，左上角换成 Trae Work 式的一组菜单/按钮（见 AppMenuBar）。
  *
- * Code 模式页签不在这里：它已挪到左侧栏最顶上（见 Sidebar），顶栏左侧因此只剩 "Nova"
- * 这一个静态标识。
+ * Code 模式页签不在这里：它已挪到左侧栏最顶上（见 Sidebar）。
  *
  * 窗口按钮也不在这里：`titleBarStyle: 'hidden'` 下两端都由系统画原生控件 ——
  * Windows/Linux 是右上角的叠层按钮（这样 Win11 的 Snap Layouts 才在），
@@ -25,6 +26,8 @@ const TRAFFIC_LIGHT_GUTTER = 'pl-[80px] pr-3'
 export function TopBar() {
   // 右栏开合宽度要在这里复刻一份，顶栏右侧那一格才能和右栏边界对齐。
   const previewOpen = useChatStore((s) => s.previewOpen)
+  // 左栏折叠态：左格宽度需随之联动（展开对齐侧栏 250px，折叠收缩为内容宽度）。
+  const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)
   const isMac = window.nova?.platform === 'darwin'
 
   return (
@@ -40,22 +43,25 @@ export function TopBar() {
         '[-webkit-app-region:drag]'
       )}
     >
-      {/* ── Left: 品牌 ─────────────────────────────────────────────────── */}
+      {/* ── Left: 菜单条（折叠 / 搜索 / 编辑 / 查看 / 帮助）──────────────── */}
       {/*
-        宽度对齐侧栏，让 "Nova" 与侧栏内容同一条左轴；但不画分界线 —— 顶栏正是被
+        宽度对齐侧栏，让菜单条与侧栏内容同一条左轴；但不画分界线 —— 顶栏正是被
         那些横穿 48px 的竖线切成三格「表头」的。
-        用 min-w 而不是 w：macOS 红绿灯让位后内容可能略宽，这时宁可让这一格宽出几
-        像素，也不要把品牌挤断；其余平台内容很窄，会被 min-w 兜到 250px。
+        展开态：min-w-[250px] 与侧栏一致（macOS 红绿灯让位后内容更宽时自然撑开，
+        宁可宽出几像素也不挤断菜单）；折叠态（侧栏 0）：收缩为内容宽度，不留 250px 空白。
+        刻意不加 overflow-hidden：下拉面板是绝对定位、会伸出这一格，裁切会把菜单切掉。
       */}
       <div
         className={cn(
-          'flex min-w-[250px] shrink-0 items-center',
+          'flex shrink-0 items-center',
+          'transition-[width] duration-base ease-standard',
+          sidebarCollapsed ? 'w-auto' : 'min-w-[250px]',
           // macOS 的红绿灯落在左上角，左侧内容必须让开；其余平台（叠层按钮在右上角）
           // 用常规内边距即可。
           isMac ? TRAFFIC_LIGHT_GUTTER : 'px-3'
         )}
       >
-        <span className="text-sm font-semibold text-foreground">Nova</span>
+        <AppMenuBar />
       </div>
 
       {/* ── Middle: drag region ────────────────────────────────────────── */}

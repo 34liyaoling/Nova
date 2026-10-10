@@ -95,6 +95,8 @@ interface NovaAPI {
   tokenStore: TokenStore
   /** 内嵌网页收银台：以应用内子窗口打开后端 checkoutPath，完成后回推事件。 */
   billing: BillingApi
+  /** 应用级菜单动作（顶栏编辑 / 查看 / 帮助）。 */
+  app: AppApi
 }
 
 /** 网页登录的结果：成功 / 失败（带原因） */
@@ -112,6 +114,22 @@ interface BillingApi {
   openCheckout(checkoutPath: string, outTradeNo: string): Promise<void>
   /** 订阅收银台结束通知（支付完成 / 用户关闭窗口），返回取消订阅函数。 */
   onCheckoutFinished(cb: (payload: CheckoutFinishedPayload) => void): () => void
+}
+
+/** 应用级菜单动作：全部作用于主进程当前窗口 / webContents。 */
+interface AppApi {
+  /** 编辑命令，作用于当前聚焦的输入控件。 */
+  editCommand(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste'): Promise<void>
+  /** 全屏切换，返回切换后的状态。 */
+  toggleFullScreen(): Promise<boolean>
+  /** 缩放：in / out / reset，返回新的缩放系数。 */
+  zoom(action: 'in' | 'out' | 'reset'): Promise<number>
+  /** 切换开发者工具。 */
+  toggleDevTools(): Promise<void>
+  /** 在系统文件管理器中打开日志目录（用户数据目录）。 */
+  openLogs(): Promise<string>
+  /** 取应用版本号。 */
+  getVersion(): Promise<string>
 }
 
 interface TokenStore {

@@ -3,8 +3,10 @@ import {
   useRef,
   useEffect,
   useCallback,
+  Fragment,
   type ReactNode,
-  type KeyboardEvent as ReactKeyboardEvent
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent
 } from 'react'
 import { Check, ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
@@ -23,6 +25,16 @@ export interface DropdownItem {
   active?: boolean
   /** Hover to reveal a right-side submenu. */
   submenu?: DropdownItem[]
+  /**
+   * 行右侧的快捷键提示，如 'Ctrl+Z' / 'Ctrl+Shift+I' / 'F11'。
+   * 用 '+' 分隔多个键，渲染为灰色小胶囊（kbd）序列。
+   */
+  shortcut?: string
+  /**
+   * 禁用态：整行变灰、不可点、鼠标不显示手型，点击无动作。
+   * 用于尚未实现的功能占位（如「显示更新日志」）。
+   */
+  disabled?: boolean
 }
 
 export interface DropdownProps {
@@ -39,6 +51,12 @@ export interface DropdownProps {
    * "整行可点"的场景传 true，避免点击区只有文字那么宽。
    */
   fullWidth?: boolean
+  /**
+   * 保持焦点不转移。为 true 时触发区与面板项都在 mousedown 上 preventDefault，
+   * 鼠标点击菜单不会把焦点从当前输入控件抢走 —— 「编辑」菜单的撤销/复制/粘贴等
+   * 要作用于当前聚焦的输入控件，必须让焦点留在原处。默认 false（不改动其它下拉）。
+   */
+  preserveFocus?: boolean
 }
 
 export function Dropdown({
@@ -48,6 +66,7 @@ export function Dropdown({
   side = 'bottom',
   panelClassName = '',
   fullWidth = false,
+  preserveFocus = false,
 }: DropdownProps) {
   const [open, setOpen] = useState(false)
   const [openSub, setOpenSub] = useState<number | null>(null)
@@ -65,7 +84,10 @@ export function Dropdown({
   const pendingFocusRef = useRef<number | null>(null)
 
   const getItems = useCallback(
-    () => itemRefs.current.filter((el): el is HTMLButtonElement => el !== null),
+    () =>
+      itemRefs.current.filter(
+        (el): el is HTMLButtonElement => el !== null && !el.disabled
+      ),
     []
   )
 
@@ -170,6 +192,8 @@ export function Dropdown({
   }, [open, moveFocus])
 
   const handleItemClick = (item: DropdownItem) => {
+    // 禁用的占位项点击无动作（按钮本身已 disabled，这里再兜一层防止程序化调用）。
+    if (item.disabled) return
     item.onClick()
     setOpen(false)
     setOpenSub(null)
@@ -196,6 +220,12 @@ export function Dropdown({
   const panelBase =
     'motion-pop-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-elevation-3'
 
+  // 需要保住焦点时，mousedown 一律 preventDefault：浏览器不会把焦点从当前输入控件
+  // 移走（click 仍会触发，键盘导航靠程序化 focus、不受影响）。
+  const preventFocusSteal = preserveFocus
+    ? (e: ReactMouseEvent<HTMLElement>): void => e.preventDefault()
+    : undefined
+
   const panelOrigin =
     side === 'top'
       ? align === 'right'
@@ -216,19 +246,43 @@ export function Dropdown({
       <button
         ref={btnRef}
         role="menuitem"
+        disabled={item.disabled}
         onClick={onClose}
+        onMouseDown={preventFocusSteal}
         className={cn(
           'flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors duration-fast ease-standard',
-          'hover:bg-accent hover:text-accent-foreground',
-          'focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none',
-          item.active && 'bg-accent/60',
-          item.danger
-            ? 'text-destructive hover:bg-destructive/10'
-            : 'text-foreground'
+          item.disabled
+            ? // 占位项：变灰、不可点、鼠标不显示手型（cursor-default 覆盖外层的 cursor-pointer）
+              'cursor-default text-muted-foreground/50'
+            : cn(
+                'hover:bg-accent hover:text-accent-foreground',
+                'focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none',
+                item.active && 'bg-accent/60',
+                item.danger
+                  ? 'text-destructive hover:bg-destructive/10'
+                  : 'text-foreground'
+              )
         )}
       >
         {item.icon && <span className="shrink-0">{item.icon}</span>}
         <span className="min-w-0 flex-1 text-left">{item.label}</span>
+        {item.shortcut && (
+          // 快捷键胶囊：'Ctrl+Z' → [Ctrl] + [Z]。与设计 token 一致（muted 底 + 圆角 + 小号字）。
+          <span className="ml-2 flex shrink-0 items-center gap-0.5">
+            {item.shortcut.split('+').map((key, i) => (
+              <Fragment key={`${key}-${i}`}>
+                {i > 0 && (
+                  <span className="text-[10px] leading-none text-muted-foreground/60">
+                    +
+                  </span>
+                )}
+                <kbd className="rounded bg-muted px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
+                  {key}
+                </kbd>
+              </Fragment>
+            ))}
+          </span>
+        )}
         {item.submenu && (
           <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         )}
@@ -248,6 +302,7 @@ export function Dropdown({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         onKeyDown={handleTriggerKeyDown}
+        onMouseDown={preventFocusSteal}
         className={cn('cursor-pointer', fullWidth ? 'flex w-full' : 'inline-flex')}
       >
         {trigger}

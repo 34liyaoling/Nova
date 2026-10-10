@@ -1,5 +1,7 @@
 export { TopBar } from './TopBar'
 
+export { AppMenuBar } from './AppMenuBar'
+
 export { Sidebar } from './Sidebar'
 
 export { ConversationItem } from './ConversationItem'

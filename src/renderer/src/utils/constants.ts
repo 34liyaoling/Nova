@@ -25,7 +25,9 @@ export const STORAGE_KEYS = {
   PROJECT_PATH: 'nova_project_path',
   SANDBOX_LEVEL: 'nova_sandbox_level',
   BACKEND_URL: 'nova_backend_url',
-  DISABLED_SKILLS: 'nova_disabled_skills'
+  DISABLED_SKILLS: 'nova_disabled_skills',
+  // 左侧任务栏折叠态（本地偏好，纯界面记忆，不依赖后端）。
+  SIDEBAR_COLLAPSED: 'nova_sidebar_collapsed'
 } as const
 
 // Default values

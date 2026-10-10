@@ -23,6 +23,14 @@ export interface WorkspaceState {
   projectPath: string | null
   sandboxLevel: SandboxLevel
   theme: Theme
+  /** 左侧任务栏是否折叠（本地偏好，localStorage 持久化）。 */
+  sidebarCollapsed: boolean
+  /**
+   * 「聚焦侧栏搜索框」的信号计数器。每次顶栏搜索按钮 / Ctrl+G 触发即自增，
+   * Sidebar 监听该值并 focus 搜索框 —— 用计数器而不是布尔，是为了让「连续点击
+   * 两次」也能各触发一次（布尔在新旧值相同时不会触发订阅回调）。
+   */
+  focusSearchSignal: number
 
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
@@ -49,6 +57,10 @@ export interface WorkspaceState {
   ) => Promise<{ ok: boolean; error?: string }>
   setSandboxLevel: (level: SandboxLevel) => void
   setTheme: (theme: Theme) => void
+  /** 折叠 / 展开左侧任务栏，并持久化。 */
+  toggleSidebar: () => void
+  /** 展开侧栏并请求聚焦其搜索框（顶栏搜索按钮与 Ctrl+G 共用入口）。 */
+  requestFocusSearch: () => void
   /**
    * 返回前端持有的全部客户端工具 schema，无条件上送后端。
    * 哪些工具最终可用由后端按系统白名单决定，前端不再按系统分叉。
@@ -91,6 +103,11 @@ function getInitialTheme(): Theme {
   return stored === 'dark' ? 'dark' : stored === 'system' ? 'system' : 'light'
 }
 
+function getInitialSidebarCollapsed(): boolean {
+  if (typeof window === 'undefined') return false
+  return localStorage.getItem(STORAGE_KEYS.SIDEBAR_COLLAPSED) === '1'
+}
+
 // system 主题的媒体监听器（跟随系统亮暗变化）
 let mediaListener: ((e: MediaQueryListEvent) => void) | null = null
 
@@ -128,6 +145,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectPath: getInitialProjectPath(),
   sandboxLevel: getInitialSandboxLevel(),
   theme: getInitialTheme(),
+  sidebarCollapsed: getInitialSidebarCollapsed(),
+  focusSearchSignal: 0,
 
   reset: () =>
     set({ systems: [], models: [], isLoadingSystems: false, isLoadingModels: false }),
@@ -252,6 +271,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     // 右键菜单的亮暗由主进程决定，不回报就会出现「深色界面 + 浅色标题栏」。
     window.nova?.setNativeTheme?.(theme)
     set({ theme })
+  },
+
+  toggleSidebar: () => {
+    const next = !get().sidebarCollapsed
+    localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, next ? '1' : '0')
+    set({ sidebarCollapsed: next })
+  },
+
+  requestFocusSearch: () => {
+    // 折叠态先展开：侧栏宽度从 0 动画展开的同时聚焦搜索框，用户无需再点一次。
+    localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, '0')
+    set((state) => ({ sidebarCollapsed: false, focusSearchSignal: state.focusSearchSignal + 1 }))
   },
 
   getClientTools: (): ToolDefinition[] =>
