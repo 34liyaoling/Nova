@@ -12,7 +12,7 @@ import { appendFile } from 'fs/promises'
 import { join, normalize, relative, isAbsolute } from 'path'
 import { tmpdir, release } from 'os'
 import { pathToFileURL } from 'url'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { registerFileHandlers } from './ipc/fileHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
@@ -178,7 +178,10 @@ function createWindow(): void {
     title: 'Nova - AI Assistant',
     show: false,
     autoHideMenuBar: true,
-    ...(is.dev ? { icon: DEV_ICON } : {}),
+    // dev 判据同下方 loadURL：只用 ELECTRON_RENDERER_URL，不用 is.dev
+    // （本机 Electron 44.5.1 未打包运行时 app.isPackaged 会误返回 true，使 is.dev 恒为 false，
+    //   这里就会漏设 dev 图标 → 任务栏回落成 Electron 默认图标）
+    ...(process.env['ELECTRON_RENDERER_URL'] ? { icon: DEV_ICON } : {}),
     // 窗口底：Mica 可用时交给系统材质，同时保留一层不透明的主题帧色。
     //
     // 这层帧色不是为了兜「材质丢失」—— 那是 Electron 33 的 electron#45456（最大化后
@@ -273,7 +276,10 @@ function createWindow(): void {
     crashLog('[renderer-unresponsive]')
   })
 
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+  // dev 判据只用 ELECTRON_RENDERER_URL：该变量仅由 electron-vite dev 注入，
+  // 打包产物永远没有。不再叠加 is.dev（= !app.isPackaged）——本机 Electron 44.5.1
+  // 在未打包运行时 app.isPackaged 会误返回 true，把 dev 也判成生产。
+  if (process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     // 生产：nova:// 协议加载渲染产物（Origin = nova://renderer），
