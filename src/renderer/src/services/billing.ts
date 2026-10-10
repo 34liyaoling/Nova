@@ -1,6 +1,11 @@
 import { API_BASE_URL } from '@/utils/constants'
-import type { BalanceInfo, LedgerPage, RechargeOrder } from '@shared/types'
-import { apiGet, apiPost } from './api'
+import type {
+  BalanceInfo,
+  LedgerPage,
+  RechargeOrder,
+  TradeQueryResult
+} from '@shared/types'
+import { apiFetch, apiGet, apiPost } from './api'
 
 /**
  * GET /api/billing/balance
@@ -25,4 +30,22 @@ export async function getLedger(page = 0, size = 20): Promise<LedgerPage> {
  */
 export async function createRecharge(amount: string): Promise<RechargeOrder> {
   return apiPost<RechargeOrder>(`${API_BASE_URL}/billing/recharge`, { amount })
+}
+
+/**
+ * POST /api/billing/query —— 以支付宝交易查询的结果判定是否真的到账。
+ *
+ * **判定支付的唯一可信来源**：收银台窗口关闭不代表付款成功（用户可能中途放弃），
+ * 异步通知在没配 notify_url 时又收不到，所以界面必须主动查一次。
+ * 后端在结果为 PAID 时会顺带幂等结算，因此这里同时是「没收到通知也能入账」的兜底。
+ *
+ * 注意：后端是 `@RequestParam("outTradeNo")`，必须发 form-urlencoded，不能发 JSON。
+ */
+export async function queryRecharge(outTradeNo: string): Promise<TradeQueryResult> {
+  const form = new URLSearchParams({ outTradeNo })
+  return apiFetch<TradeQueryResult>(`${API_BASE_URL}/billing/query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString()
+  })
 }

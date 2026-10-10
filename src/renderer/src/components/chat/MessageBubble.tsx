@@ -1,5 +1,5 @@
 import { useMemo, useState, type FC } from 'react'
-import { User, Cpu, AlertTriangle, ChevronRight } from 'lucide-react'
+import { Cpu, AlertTriangle, ChevronRight } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse } from '@/components/ui'
 import { cn } from '@/utils/cn'
@@ -26,20 +26,15 @@ const formatTime = (iso: string): string => {
 
 const UserMessage: FC<{ message: Message }> = ({ message }) => (
   <div className="flex flex-col items-end gap-1 fade-in">
-    <div className="flex items-start gap-2.5">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-        <User className="h-3.5 w-3.5 text-foreground" />
-      </div>
-      <div
-        className={cn(
-          'max-w-[80%] whitespace-pre-wrap break-words',
-          'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground'
-        )}
-      >
-        {message.content}
-      </div>
+    <div
+      className={cn(
+        'max-w-[80%] whitespace-pre-wrap break-words',
+        'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground'
+      )}
+    >
+      {message.content}
     </div>
-    <span className="pr-10 text-xs text-muted-foreground">
+    <span className="text-xs text-muted-foreground">
       {formatTime(message.createTime)}
     </span>
   </div>

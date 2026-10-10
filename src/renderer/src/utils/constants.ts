@@ -12,7 +12,7 @@ export const API_BASE_URL = import.meta.env.DEV ? '/api' : `${BACKEND_HOST.repla
 // 网页登录（Web Login）开关。
 // 链路已就绪（桌面端本地回环回调 + 后端 /api/auth/weblogin/authorize|exchange），
 // 但官网登录页尚未上线，打开会跳到 404，所以默认关闭。官网就绪后改为 true，
-// AuthDialog 就会出现「使用网页登录」入口，原有表单保留作兜底。
+// 登录页（LoginPage）就会出现「使用网页登录」入口，原有表单保留作兜底。
 export const WEB_LOGIN_ENABLED = false
 
 // LocalStorage keys

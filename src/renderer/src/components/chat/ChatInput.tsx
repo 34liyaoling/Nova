@@ -63,6 +63,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   const streamingStatus = run.status
   const sendMessage = useChatStore((s) => s.sendMessage)
   const cancelStream = useChatStore((s) => s.cancelStream)
+  const keepComposerDraft = useChatStore((s) => s.keepComposerDraft)
 
   const currentSystemCode = useWorkspaceStore((s) => s.currentSystemCode)
   const selectedModel = useWorkspaceStore((s) => s.selectedModel)
@@ -78,6 +79,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     (s) => s.startNewConversation
   )
   const loadConversations = useConversationStore((s) => s.loadConversations)
+  const removeLocalMessage = useConversationStore((s) => s.removeLocalMessage)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
   // 斜杠菜单的数据源：已扫描到的技能 + 启停黑名单（与 skillStore 的键口径一致）。
@@ -93,7 +95,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
   const [slashDismissed, setSlashDismissed] = useState(false)
 
   // 输入框被占用的原因分两类，提示语必须对应不同：
-  //  - 未登录：根本没有会话可发（后端一律 401），提示去左下角登录；
+  //  - 未登录：根本没有会话可发（后端一律 401），提示去中间区域登录；
   //  - 流式进行中 / 等授权 / 等工具结果：系统在忙或等你操作。
   const isBusy =
     isStreaming ||
@@ -113,7 +115,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
         ? '正在执行工具…'
         : '正在生成回复…'
   const inputPlaceholder = !isAuthenticated
-    ? '请先登录（左下角用户菜单 → 登录 / 注册）'
+    ? '请先登录后使用'
     : isBusy
       ? busyPlaceholder
       : PLACEHOLDER
@@ -179,14 +181,78 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     resize()
   }, [value, resize])
 
+  // ── 失败回填 ──────────────────────────────────────────────────────────
+  // 把没发出去的原文放回输入框并聚焦到末尾。
+  // 发送期间输入框是禁用的，回填时它通常还空着；万一期间被人塞了内容（如快捷提示
+  // 事件注入），就把草稿放到已有内容之前，两头都不丢。
+  const restoreDraft = useCallback(
+    (draft: { text: string; attachments: AttachmentFile[] }) => {
+      setAttachments(draft.attachments)
+      setValue((prev) => (prev.trim() ? `${draft.text}\n${prev}` : draft.text))
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+        el.style.height = 'auto'
+        el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`
+      })
+    },
+    []
+  )
+
+  /**
+   * 发送失败：把原文放回输入框。
+   *
+   * 输入框是乐观清空的，失败就得还回去。草稿先落到 store：本轮可能顺带把会话创建
+   * 出来了，那一刻 ChatView 会把 ChatInput 整个实例换掉，组件内的 state 会随旧实例
+   * 一起消失。所以 store 是唯一可靠的接力点 —— 落点还是眼前这个输入框就立刻取回来
+   * 回填，否则留在 store 里，由新挂载的实例在挂载时取走。
+   */
+  const failDraftToInput = useCallback(
+    (draft: { text: string; attachments: AttachmentFile[] }) => {
+      // 会话可能在请求过程中被 sendMessage 创建出来（哪怕随后发送失败）：以 store
+      // 里当前会话为准，草稿必须落在它最终归属的那个会话上。
+      const targetId =
+        conversationId > 0
+          ? conversationId
+          : (useConversationStore.getState().currentConversation?.id ?? conversationId)
+
+      keepComposerDraft({
+        conversationId: targetId,
+        text: draft.text,
+        attachments: draft.attachments,
+        at: Date.now(),
+      })
+
+      if (targetId !== conversationId) return // 交给下一个输入框实例接管
+
+      const mine = useChatStore.getState().takeComposerDraft(conversationId)
+      if (mine) restoreDraft(mine)
+    },
+    [conversationId, keepComposerDraft, restoreDraft]
+  )
+
+  // 接管属于自己的失败草稿：空态首条消息失败时，草稿正是靠这里跨过实例替换活下来的。
+  // 必须订阅而不是只在挂载时看一眼 —— 会话是在 sendMessage 内部先创建的，接手的
+  // 新实例往往比「失败」这一刻更早挂载，那时草稿还没写进 store。
+  const composerDraft = useChatStore((s) => s.composerDraft)
+  useEffect(() => {
+    if (composerDraft?.conversationId !== conversationId) return
+    const mine = useChatStore.getState().takeComposerDraft(conversationId)
+    if (mine) restoreDraft(mine)
+  }, [composerDraft, conversationId, restoreDraft])
+
   // ── Send handler ────────────────────────────────────────────────────────
   const handleSend = useCallback(async () => {
     const raw = value.trim()
     if (isInputDisabled) return
     if (!raw && attachments.length === 0) return
 
-    // `/技能名 [任务]` 显式调用：命中已启用技能时剥离前缀，并以 forcedSkill 通知后端
-    // （正文仍由模型调用 run_skill 加载，保持加载通道统一、过程可见）。未命中则原样发送。
+    // `/技能名 [任务]` 显式调用：命中已启用技能时以 forcedSkill 通知后端（正文仍由
+    // 模型调用 run_skill 加载，保持加载通道统一、过程可见），但**不剥离**正文里的
+    // `/技能名` 前缀 —— 消息正文是后端按收到的 content 落库的，剥掉之后用户气泡与
+    // 历史回看就再也看不出这一轮用了哪个技能。未命中技能名则原样发送。
     let content = raw
     let forcedSkill: string | undefined
     const slash = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(raw)
@@ -195,9 +261,11 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
       const skill = skillStore.skills.find((s) => s.name === slash[1])
       if (skill && skillStore.isEnabled(skill)) {
         forcedSkill = skill.name
-        content = (slash[2] ?? '').trim() || skill.name
       }
     }
+
+    // 发送前的快照：输入框马上要腾空，失败时得靠它把原文还回来。
+    const draft = { text: content, attachments }
 
     setValue('')
     requestAnimationFrame(() => {
@@ -228,14 +296,48 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     }
 
     // 会话是否存在交给 store 判断：没有会话时 sendMessage 会在落库首条消息前创建。
-    // 这里只需要发消息，并接住创建/发送阶段的失败（流式过程中的错误不走 reject）。
+    // 注意「await 没抛」不等于发送成功：流式期间的错误由 store 收进 error 运行态、
+    // Promise 照常 resolve，成败只能看返回结果。
     try {
-      await sendMessage(conversationId, finalContent, options)
-      // 发送成功后再清空附件，失败则保留以便重试。
+      const result = await sendMessage(conversationId, finalContent, options)
+
+      if (!result.ok && !result.produced) {
+        // 消息基本没到服务端（连不上 / 鉴权失败 / 建连即报错）：原文回填等重发，
+        // 同时撤掉那条乐观气泡 —— 它并不对应任何已落库的消息。
+      failDraftToInput(draft)
+      removeLocalMessage(result.userMessageId)
+      // 402（余额不足）在对话里有专属错误卡片，文案与「去充值」按钮都在上面，
+      // 再弹一条同样文案的 toast 只是重复打扰 —— 这类交给那张卡片说就够了。
+      if (result.errorStatus !== 402) {
+        showToast(
+          'error',
+          `${result.error ?? '发送失败'}；内容已保留在输入框，可直接重发`
+        )
+      }
+      console.error('[ChatInput] sendMessage failed:', result.error)
+      return
+    }
+
+    if (!result.ok) {
+      // 中途出错但已有产出：半成品已落库并可「继续」，回填草稿会在对话里
+      // 留下两条相同提问，所以只提示不回填。
+      if (result.errorStatus !== 402) {
+        showToast(
+          'error',
+          `${result.error ?? '生成中断'}；已生成的内容保留在上方，可点「继续」接着跑`
+        )
+      }
+      console.error('[ChatInput] sendMessage interrupted:', result.error)
+    }
+
+      // 走到这里说明这一发已经进入对话（成功或至少留了半成品），附件不再需要。
       setAttachments([])
     } catch (err) {
+      // 抛出来的都是「请求压根没发出去」（建会话 / 解析工作目录失败），
+      // 此时必然零产出，原文一律回填。
+      failDraftToInput(draft)
       const message = err instanceof Error ? err.message : '发送失败，请重试'
-      showToast('error', message)
+      showToast('error', `${message}；内容已保留在输入框，可直接重发`)
       console.error('[ChatInput] sendMessage failed:', err)
     }
   }, [
@@ -248,6 +350,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId, variant = 'docke
     selectedModel,
     getClientTools,
     projectPath,
+    failDraftToInput,
+    removeLocalMessage,
   ])
 
   // ── Stop handler ───────────────────────────────────────────────────────

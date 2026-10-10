@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Modal, Button, Input, showToast } from '@/components/ui'
-import { getBalance, getLedger, createRecharge } from '@/services/billing'
+import { getBalance, getLedger, createRecharge, queryRecharge } from '@/services/billing'
 import { ApiRequestError } from '@/services/api'
 import type { LedgerEntry } from '@shared/types'
 import { cn } from '@/utils/cn'
@@ -44,7 +44,8 @@ export interface WalletDialogProps {
  * 钱包面板：余额 + 最近流水 + 充值入口。
  *
  * 充值走「应用内收银台」：createRecharge 拿订单 → preload billing.openCheckout 打开
- * 内嵌子窗口 → 完成后主进程广播 checkout-finished，这里据此刷新余额/流水并 Toast。
+ * 内嵌子窗口 → 主进程广播 checkout-finished 后，这里**先查订单真实状态**再刷新与提示
+ * （详见 handleCheckoutFinished：窗口关闭 ≠ 付款成功）。
  */
 export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
   const [balance, setBalance] = useState<string | null>(null)
@@ -77,16 +78,57 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
     if (isOpen) void refresh()
   }, [isOpen, refresh])
 
-  // 收银台结束（支付完成或用户关闭窗口）→ 重新拉取余额与流水并 Toast 反馈。
+  /**
+   * 收银台结束后的收尾：以服务端订单状态为准，**绝不据「窗口已关闭」判定付款成功**。
+   *
+   * 主进程的 finished 事件对「命中回跳页」和「用户手动关窗」一视同仁，后者完全可能是
+   * 付款中途放弃；而异步通知在没配 notify_url 时根本收不到。所以这里必须主动查一次
+   * `/api/billing/query`（后端在 PAID 时顺带幂等结算，故这也是入账兜底），再按真实状态提示。
+   */
+  const handleCheckoutFinished = useCallback(
+    async (outTradeNo?: string): Promise<void> => {
+      if (!outTradeNo) {
+        await refresh()
+        return
+      }
+      try {
+        const result = await queryRecharge(outTradeNo)
+        await refresh()
+        switch (result.status) {
+          case 'PAID':
+            showToast('success', '充值成功，余额已到账')
+            break
+          case 'PENDING':
+            showToast('info', '订单尚未支付完成，余额未变动')
+            break
+          case 'CLOSED':
+            showToast('warning', '订单已关闭，未产生扣款')
+            break
+          default:
+            // UNKNOWN：查询未成功/交易不存在，宁可说不确定，也不谎报成功
+            showToast('warning', '暂无法确认支付结果，请以实际到账为准')
+        }
+      } catch (e) {
+        // 查询失败（支付未配置 / 网络异常等）：照旧刷新，但不谎报成功
+        await refresh()
+        showToast(
+          'error',
+          e instanceof ApiRequestError ? e.message : '未能确认支付结果，请稍后查看余额'
+        )
+      }
+    },
+    [refresh]
+  )
+
+  // 收银台结束（支付完成或用户关闭窗口）→ 查询真实状态后刷新并提示。
   // 订阅挂在本组件（始终挂载），面板即使收起也能在充值完成后刷新数据。
   useEffect(() => {
     const billing = window.nova?.billing
     if (!billing) return
-    return billing.onCheckoutFinished(() => {
-      void refresh()
-      showToast('success', '充值已完成，余额已更新')
+    return billing.onCheckoutFinished((payload) => {
+      void handleCheckoutFinished(payload?.outTradeNo)
     })
-  }, [refresh])
+  }, [handleCheckoutFinished])
 
   const handleRecharge = async () => {
     const value = amount.trim()

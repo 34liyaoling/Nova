@@ -32,6 +32,7 @@ import {
 } from '@/components/tools/ToolCallCard'
 import { Spinner } from '@/components/ui'
 import { AgentCard } from '@/components/chat/AgentCard'
+import { FileDiffView } from '@/components/chat/FileDiffView'
 import MarkdownRenderer from '@/components/chat/MarkdownRenderer'
 import {
   buildRunSteps,
@@ -303,11 +304,14 @@ function StepIcon({ view }: { view: InspectedStepData }) {
 
 export const PreviewPane: FC = () => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
+  const fileChanges = useConversationStore((s) => s.fileChanges)
   const inspectedStep = useChatStore((s) => s.inspectedStep)
   const inspectStep = useChatStore((s) => s.inspectStep)
   const previewOpen = useChatStore((s) => s.previewOpen)
+  const previewView = useChatStore((s) => s.previewView)
   const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
+  const closeDiff = useChatStore((s) => s.closeDiff)
   const conversationId = currentConversation?.id ?? 0
   const run = useRun(conversationId)
   const streamingSteps = run.steps
@@ -345,7 +349,13 @@ export const PreviewPane: FC = () => {
         // 材质（此前只有左栏让开、右栏铺实色，两栏观感本就不一致）。
         'mica-surface flex shrink-0 flex-col',
         'transition-[width] duration-base ease-standard',
-        previewOpen ? 'w-[340px]' : 'w-10'
+        // 三档宽度：折叠 / 步骤检视器 / 文件变更 diff。diff 是要读代码的，340px 不够，
+        // 按视口给到 44vw（夹在 360–660px）—— 与 Trae 右侧变更面板同量级。
+        !previewOpen
+          ? 'w-10'
+          : previewView === 'diff'
+            ? 'w-[clamp(360px,44vw,660px)]'
+            : 'w-[340px]'
       )}
     >
       <div className="flex h-11 shrink-0 items-center gap-1 px-2">
@@ -359,6 +369,34 @@ export const PreviewPane: FC = () => {
           >
             <PanelRightOpen className="h-4 w-4" />
           </button>
+        ) : previewView === 'diff' ? (
+          <>
+            <span className="shrink-0 pl-1 text-muted-foreground">
+              <IconArtifact className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
+              {fileChanges?.totalFiles ?? 0} 个文件已更改
+            </span>
+            {fileChanges ? (
+              <span className="shrink-0 font-mono text-xs">
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  +{fileChanges.totalAdditions}
+                </span>{' '}
+                <span className="text-red-500 dark:text-red-400">
+                  -{fileChanges.totalDeletions}
+                </span>
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={closeDiff}
+              aria-label="关闭变更面板"
+              title="关闭变更面板"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          </>
         ) : view ? (
           <>
             <button
@@ -410,33 +448,38 @@ export const PreviewPane: FC = () => {
       </div>
 
       {previewOpen ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          {/* key 只用 runKey:index —— 同一一步在流式期间其内容每帧都在增长，
-              用内容/resolved 引用做 key 会让右栏每帧重播一次动效。 */}
-          <div
-            key={
-              inspectedStep
-                ? `${inspectedStep.runKey}:${inspectedStep.index}`
-                : 'summary'
-            }
-            className="motion-pop-in"
-          >
-            {messages.length === 0 && !inspectedStep ? (
-              <div className="flex flex-col items-center justify-center gap-2 px-4 pt-14 text-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-elevation-1">
-                  <PanelRightOpen className="h-5 w-5" />
+        previewView === 'diff' ? (
+          // 文件变更：直接铺满右栏正文（列表 + unified diff 自带滚动）。
+          <FileDiffView summary={fileChanges} />
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {/* key 只用 runKey:index —— 同一一步在流式期间其内容每帧都在增长，
+                用内容/resolved 引用做 key 会让右栏每帧重播一次动效。 */}
+            <div
+              key={
+                inspectedStep
+                  ? `${inspectedStep.runKey}:${inspectedStep.index}`
+                  : 'summary'
+              }
+              className="motion-pop-in"
+            >
+              {messages.length === 0 && !inspectedStep ? (
+                <div className="flex flex-col items-center justify-center gap-2 px-4 pt-14 text-center">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-elevation-1">
+                    <PanelRightOpen className="h-5 w-5" />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    点时间线上任意一步，这里会展开那一步的参数与结果。
+                  </p>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  点时间线上任意一步，这里会展开那一步的参数与结果。
-                </p>
-              </div>
-            ) : view ? (
-              <InspectorBody view={view} agentMap={run.agentMap} />
-            ) : (
-              <ArtifactSummary messages={messages} />
-            )}
+              ) : view ? (
+                <InspectorBody view={view} agentMap={run.agentMap} />
+              ) : (
+                <ArtifactSummary messages={messages} />
+              )}
+            </div>
           </div>
-        </div>
+        )
       ) : null}
     </aside>
   )

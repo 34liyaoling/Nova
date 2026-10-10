@@ -17,6 +17,7 @@ import type {
   ApprovalRequest,
   ToolDefinition,
   ActiveFile,
+  AttachmentFile,
   BacktrackRequest
 } from '@shared/types'
 
@@ -135,6 +136,17 @@ export interface InspectedStep extends InspectedStepData {
 }
 
 /**
+ * 右栏当前展示的内容类型。
+ *
+ * - `inspector`：步骤检视器 —— 跟随主叙事区里被点中的那一步；没有选中时回落为
+ *   整段对话的产物汇总（原来的行为）。
+ * - `diff`：任务结束后的文件变更 —— 「n 个文件已更改」卡片点开的 diff 视图。
+ *
+ * 两者互斥：点步骤会切回 inspector，点变更卡片会切到 diff。
+ */
+export type PreviewView = 'inspector' | 'diff'
+
+/**
  * 单个会话的**运行态**。
  *
  * 以前这些字段是 chatStore 的顶层单例 —— 一次只能有一个「当前运行中的会话」，
@@ -182,6 +194,59 @@ export const EMPTY_RUN: ConversationRun = {
   abortController: null,
 }
 
+/**
+ * sendMessage 的结果。
+ *
+ * 之所以需要一个返回值：`await sendMessage(...)` 没抛异常 ≠ 发送成功。流式过程中的
+ * 错误（服务端报错 / 连接断开 / 空闲超时）走的是 SSE 的 onError 回调，被 store 内部
+ * 消化成 error 运行态，Promise 照样 resolve。调用方（输入框）必须能问出「这一轮到底
+ * 有没有发出去」，才能决定丢弃还是保留草稿 —— 否则一失败用户写的内容就凭空没了。
+ */
+export interface SendMessageResult {
+  /** 实际承载本轮的会话 id（首次发送时可能是在这次调用里现场创建的，与入参不同）。 */
+  conversationId: number
+  /** 本轮是否成功收尾；false 表示运行态落在 error。用户主动中断（cancelled）不算失败。 */
+  ok: boolean
+  /** ok=false 时的错误文案（取自运行态），供调用方提示。 */
+  error: string | null
+  /**
+   * 本轮服务端是否有任何产出（正文 / 思考 / 工具卡片都算）。
+   *
+   * `!ok && !produced` 意味着消息多半压根没到服务端（连接失败、鉴权失败、建连即报错），
+   * 此时原样重发是安全的；已有产出再回填草稿则会在对话里留下重复内容。
+   */
+  produced: boolean
+  /** 乐观追加的用户消息 id；发送失败且无产出时调用方可据此把它从列表撤掉。 */
+  userMessageId: number
+  /**
+   * 出错时的 HTTP 状态码（与 ConversationRun.errorStatus 同源）；402 = 余额不足。
+   *
+   * 带出来是为了让调用方少提示一次问题：这类错误在对话里有专属卡片（含「去充值」
+   * 按钮）呈现，再弹一条同文案 toast 就是重复打扰。
+   */
+  errorStatus: number | null
+}
+
+/**
+ * 发送失败后待回填的输入框草稿。
+ *
+ * 输入框是乐观清空的，失败时得把原文还回去。这份草稿之所以要存在 store 而不是
+ * 组件里：空态首次发送成功后 ChatView 会从「居中输入框」切到「底部输入框」，
+ * 原来那个 ChatInput 实例在这一刻被卸载 —— 若这一发偏偏是失败的，组件内的 state
+ * 会随它一起消失，草稿必须有个地方能跨过这次卸载交接到新实例手上。
+ */
+export interface ComposerDraft {
+  /** 草稿归属的会话（0 表示尚未创建会话的空态输入框）。 */
+  conversationId: number
+  text: string
+  attachments: AttachmentFile[]
+  /** 写入时刻，供过期丢弃。 */
+  at: number
+}
+
+/** 草稿最长保留时间：太久之前的失败不该在某个深夜突然冒回输入框。 */
+export const COMPOSER_DRAFT_TTL_MS = 10 * 60 * 1000
+
 export interface ChatState {
   // ── Per-conversation run state ───────────────────────────────────────
   /** 按 conversationId 隔离的运行态；缺失即视为 EMPTY_RUN（空闲）。 */
@@ -192,17 +257,40 @@ export interface ChatState {
   inspectedStep: InspectedStep | null
   /** 右栏是否展开。点击步骤时会自动展开，避免「点了没反应」。 */
   previewOpen: boolean
+  /** 右栏当前展示哪一类内容（步骤检视器 / 文件变更 diff）。 */
+  previewView: PreviewView
+
+  // ── 输入框草稿（发送失败回填用）──────────────────────────────────────
+  /** 待回填的输入框草稿；回填成功后清空，见 takeComposerDraft。 */
+  composerDraft: ComposerDraft | null
+
+  /**
+   * 存一份待回填草稿。
+   *
+   * 只有当接手的输入框可能不是当前这个实例时才需要它（空态首条消息会把
+   * ChatInput 整体换掉）；目标会话仍就是眼前这个输入框时，调用方直接回填即可。
+   */
+  keepComposerDraft: (draft: ComposerDraft) => void
+
+  /**
+   * 取走属于 conversationId 的草稿（取到即清空）。
+   * 不是自己的草稿 / 已过期 → 返回 null，调用方据此判断要不要回填。
+   */
+  takeComposerDraft: (conversationId: number) => ComposerDraft | null
 
   // ── Actions ──────────────────────────────────────────────────────────
   /**
    * 发送一条用户消息。`conversationId <= 0` 表示当前没有会话（空态首次发送）：
    * 由 store 兜底创建会话，视图层不必先建会话再发送。创建失败会 reject。
+   *
+   * resolve 时返回结果而不是 void：流过程中的错误不 reject（已由运行态承接），
+   * 调用方据此判定成败并处理输入框草稿。
    */
   sendMessage: (
     conversationId: number,
     content: string,
     options?: SendMessageOptions
-  ) => Promise<void>
+  ) => Promise<SendMessageResult>
 
   /**
    * 回溯到指定检查点并流式续写。与 sendMessage 复用同一套 SSE 回调（正文 /
@@ -257,6 +345,16 @@ export interface ChatState {
 
   setPreviewOpen: (open: boolean) => void
   togglePreview: () => void
+
+  /**
+   * 打开右栏的文件变更 diff 视图（「n 个文件已更改」卡片点击）。
+   * 顺带展开右栏 —— 点了卡片右侧却没反应是最坏的一种反馈。diff 内容本身不在
+   * 这里：它属于会话数据，由 conversationStore.fileChanges 提供。
+   */
+  openDiff: () => void
+
+  /** 关闭 diff 视图：收起右栏并回到步骤检视器（产物汇总）。 */
+  closeDiff: () => void
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -754,6 +852,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
   runs: {},
   inspectedStep: null,
   previewOpen: true,
+  previewView: 'inspector',
+  composerDraft: null,
+
+  // ──────────────────────────────────────────────────────────────────────
+  // 输入框草稿
+  // ──────────────────────────────────────────────────────────────────────
+  keepComposerDraft: (draft) => set({ composerDraft: draft }),
+
+  takeComposerDraft: (conversationId) => {
+    const draft = get().composerDraft
+    if (!draft) return null
+    const expired = Date.now() - draft.at > COMPOSER_DRAFT_TTL_MS
+    if (expired || draft.conversationId !== conversationId) {
+      // 过期或不是自己的：就地作废，别让它无限期挂在全局状态里。
+      if (expired) set({ composerDraft: null })
+      return null
+    }
+    set({ composerDraft: null })
+    return draft
+  },
 
   // ──────────────────────────────────────────────────────────────────────
   // sendMessage
@@ -792,10 +910,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     )
 
     // 1b. Optimistically show the user message immediately
+    const userMessageId = -Date.now()
     useConversationStore
       .getState()
       .appendLocalUserMessage({
-        id: -Date.now(),
+        id: userMessageId,
         role: 'user',
         content,
         status: 'complete',
@@ -844,6 +963,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (get().runs[id]?.abortController === abortController) {
         set((state) => withRun(state, id, { abortController: null }))
       }
+    }
+
+    // 5. 结算本轮成败，交给调用方决定输入框草稿的去留。
+    //    注意要读最新运行态：onDone / onError / 内部 catch 都可能在这里之前改过。
+    const finalRun = get().runs[id] ?? EMPTY_RUN
+    const ok = finalRun.status !== 'error'
+    return {
+      conversationId: id,
+      userMessageId,
+      ok,
+      error: ok ? null : finalRun.error,
+      errorStatus: ok ? null : finalRun.errorStatus,
+      // 有产出即认为消息已在服务端落地（哪怕最后断了），草稿不该回填。
+      produced: finalRun.steps.length > 0,
     }
   },
 
@@ -1055,17 +1188,39 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return ms
   },
 
-  clearInspectedStep: () => set({ inspectedStep: null }),
+  /**
+   * 清空右栏选中项（切换会话时调用：选中项不再属于眼前这条路径）。
+   * diff 视图同样属于「上一个会话的视图态」，一并归位 —— 否则切过去会停在
+   * 一份空的文件变更面板上（变更数据随会话一起被清空）。
+   */
+  clearInspectedStep: () =>
+    set((state) =>
+      state.previewView === 'diff'
+        ? { inspectedStep: null, previewView: 'inspector', previewOpen: false }
+        : { inspectedStep: null }
+    ),
 
   // ──────────────────────────────────────────────────────────────────────
   // inspectStep / setPreviewOpen / togglePreview —— 右栏步骤检视器
   // ──────────────────────────────────────────────────────────────────────
   inspectStep: (step) =>
-    set({ inspectedStep: step, ...(step ? { previewOpen: true } : {}) }),
+    set({
+      inspectedStep: step,
+      // 点步骤即离开 diff 视图：右栏一次只讲一件事。
+      previewView: 'inspector',
+      ...(step ? { previewOpen: true } : {}),
+    }),
 
   setPreviewOpen: (open) => set({ previewOpen: open }),
 
   togglePreview: () => set((state) => ({ previewOpen: !state.previewOpen })),
+
+  // ──────────────────────────────────────────────────────────────────────
+  // openDiff / closeDiff —— 右栏文件变更 diff 视图
+  // ──────────────────────────────────────────────────────────────────────
+  openDiff: () => set({ previewView: 'diff', previewOpen: true }),
+
+  closeDiff: () => set({ previewView: 'inspector', previewOpen: false }),
 }))
 
 /**

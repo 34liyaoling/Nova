@@ -1,21 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import {
-  Plus,
-  Sun,
-  Moon,
-  Palette,
-  Monitor,
-  UserRound,
-  LogIn,
-  LogOut,
-  Settings,
-} from 'lucide-react'
+import { Plus, Sun, Moon, Palette, Monitor, UserRound, Settings, LogOut } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/components/ui'
 import { IconModeCode, IconWallet } from '@/components/icons/NovaIcons'
-import { AuthDialog } from '@/components/auth/AuthDialog'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { WalletDialog } from '@/components/billing/WalletDialog'
 import { ConversationList } from './ConversationList'
@@ -53,21 +42,12 @@ export function Sidebar() {
   const systems = useWorkspaceStore((s) => s.systems)
   const setSystem = useWorkspaceStore((s) => s.setSystem)
 
-  // 登录弹窗：未登录时的入口在这里，登录页本身已从整页改为弹窗。
-  const [authOpen, setAuthOpen] = useState(false)
-  // 设置弹窗：用户菜单里的「设置」入口打开。
+  // 账户区不再承载登录：未登录时这里连账号项都不渲染，登录入口只在正文画布上
+  // （未登录时 <ChatView /> 被 <LoginPage /> 替换）。会话过期也不再弹框 ——
+  // 登录态失效后画布自动变回登录页。
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 钱包弹窗：用户菜单里的「钱包」入口打开；余额不足（402）时也会被全局事件唤起。
   const [walletOpen, setWalletOpen] = useState(false)
-
-  // 会话过期（后端令牌失效、刷新也救不回来）时自动弹出登录框，省得用户自己找入口。
-  // 注意只监听 `auth:session-expired`：主动点「退出登录」不会发这个事件，
-  // 否则刚退出就会又被弹窗打断。
-  useEffect(() => {
-    const handleExpired = () => setAuthOpen(true)
-    window.addEventListener('auth:session-expired', handleExpired)
-    return () => window.removeEventListener('auth:session-expired', handleExpired)
-  }, [])
 
   // 「去充值」直达入口：对话因余额不足（402）失败时由聊天区广播该事件，
   // 打开钱包面板，用户无需自己去用户菜单里翻。
@@ -133,24 +113,22 @@ export function Sidebar() {
     ],
   }
 
-  // 未登录：首项就是登录入口，且不显示「退出登录」；
+  // 未登录：不渲染任何账号项（登录入口只在正文画布上），菜单只剩 主题 / 钱包 / 设置；
   // 已登录：首项是账号信息（点击看详情），末项是退出登录。
   const menuItems: DropdownItem[] = [
-    user
-      ? {
-          label: accountLabel,
-          icon: <UserRound className="h-4 w-4" />,
-          onClick: () =>
-            showToast(
-              'info',
-              `${user.username}（账号：${user.userAccount}） 邮箱：${user.email ?? '-'}`
-            ),
-        }
-      : {
-          label: '登录 / 注册',
-          icon: <LogIn className="h-4 w-4" />,
-          onClick: () => setAuthOpen(true),
-        },
+    ...(user
+      ? ([
+          {
+            label: accountLabel,
+            icon: <UserRound className="h-4 w-4" />,
+            onClick: () =>
+              showToast(
+                'info',
+                `${user.username}（账号：${user.userAccount}） 邮箱：${user.email ?? '-'}`
+              ),
+          },
+        ] as DropdownItem[])
+      : []),
     { separator: true, label: '', onClick: noop },
     themeItem,
     {
@@ -259,9 +237,6 @@ export function Sidebar() {
           }
           items={menuItems}
         />
-
-        {/* 登录/注册弹窗：未登录时的登录入口，以及会话过期时自动弹出。 */}
-        <AuthDialog isOpen={authOpen} onClose={() => setAuthOpen(false)} />
 
         {/* 设置弹窗：模型参数等。 */}
         <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
