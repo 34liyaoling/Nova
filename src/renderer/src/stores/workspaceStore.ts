@@ -59,6 +59,14 @@ export interface WorkspaceState {
   setTheme: (theme: Theme) => void
   /** 折叠 / 展开左侧任务栏，并持久化。 */
   toggleSidebar: () => void
+  /**
+   * 直接设定左侧任务栏的折叠态，**不写 localStorage**。
+   *
+   * 供「视口过窄时自动收拢」这类程序化调整使用（见 App.tsx）：窗口尺寸是临时
+   * 状态，把它写进持久化偏好会导致下次以正常宽度启动时侧栏仍是收起的。
+   * 用户手势请走 toggleSidebar。
+   */
+  setSidebarCollapsed: (collapsed: boolean) => void
   /** 展开侧栏并请求聚焦其搜索框（顶栏搜索按钮与 Ctrl+G 共用入口）。 */
   requestFocusSearch: () => void
   /**
@@ -277,6 +285,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const next = !get().sidebarCollapsed
     localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, next ? '1' : '0')
     set({ sidebarCollapsed: next })
+  },
+
+  // 程序化设定折叠态：只改内存态，不落 localStorage（理由见接口注释）。
+  setSidebarCollapsed: (collapsed) => {
+    set({ sidebarCollapsed: collapsed })
   },
 
   requestFocusSearch: () => {

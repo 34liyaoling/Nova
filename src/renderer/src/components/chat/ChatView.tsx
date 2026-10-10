@@ -54,13 +54,13 @@ export const ChatView: FC = () => {
   // ── No conversation selected ──────────────────────────────────────────
   if (!hasConversation) {
     return (
+      // 新建任务：上方是空态版面（可独立滚动），下方是**停靠在画布底部**的输入框。
+      // 空态不再把输入框摆到版面中部 —— 那样「新建态」与「会话态」就是两个不同的
+      // 输入框位置，用户每开一个新任务都要重新找一次；统一停底后，输入框在整个
+      // 应用里只有一个位置。
       <div className="flex h-full flex-col">
-        {/* 新建任务：标题、输入框、快捷入口作为一整组居中，输入框落在页面中部，
-            并依次渐显入场。一旦有了会话，输入框由下面的分支回到画布底部。 */}
-        <EmptyState
-          animate
-          composerSlot={<ChatInput conversationId={conversationId} variant="centered" />}
-        />
+        <EmptyState animate />
+        <ChatInput conversationId={conversationId} />
       </div>
     )
   }

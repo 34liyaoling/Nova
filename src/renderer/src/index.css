@@ -364,6 +364,24 @@
     animation: novaShimmer 1.6s linear infinite;
   }
 
+  /* ── 空态画布底纹：细网格 + 顶部柔光 ─────────────────────────────────────
+     纯装饰层（见 EmptyState）。空态画布原本是一整片纯白，除了版面那几行字之外
+     没有任何尺度参照，大屏上会显得空且「飘」。铺一层 32px 的极淡网格，再用
+     mask 把网格向上收口 —— 不收口的话，网格会在画布四边被硬切成直线，反而
+     多出四条「假边框」。
+
+     色值沿用 --border，浅深两套主题自动跟随；opacity 控制在 0.5 附近，让它
+     只在余光里可辨，不与正文争注意力。 */
+  .nova-canvas-texture {
+    background-image:
+      linear-gradient(to right, rgb(var(--border) / 0.5) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(var(--border) / 0.5) 1px, transparent 1px);
+    background-size: 32px 32px;
+    opacity: 0.5;
+    -webkit-mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
+    mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
+  }
+
   /* ── AI 正文排版（prose-chat）───────────────────────────────────────────
      分三层收敛，而不是逐元素拍样式：
        L1 呼吸层 —— 段落节奏：字号 / 行高 / 段距，首尾去边距

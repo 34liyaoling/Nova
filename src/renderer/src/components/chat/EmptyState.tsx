@@ -1,42 +1,42 @@
-import type { FC, ReactNode } from 'react'
-import { AppWindow, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
-import { IconModeCode } from '@/components/icons/NovaIcons'
+import type { FC } from 'react'
+import { AppWindow, ArrowUpRight, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
 import { cn } from '@/utils/cn'
 
-/** Quick-start prompts shown in the empty state. Clicking fills the input. */
+/**
+ * Quick-start prompts shown in the empty state. Clicking fills the input.
+ *
+ * `hint` 是一句短语级别的补充说明：只有标签（「应用开发」）时，用户仍不知道
+ * 点下去会得到什么规模的东西；加一行短语就能区分「四个入口」而不是「四个标签」。
+ */
 const QUICK_STARTS = [
   {
     label: '应用开发',
+    hint: '前后端一体的 Web 应用',
     icon: <AppWindow className="h-3.5 w-3.5" />,
     prompt: '帮我开发一个 Web 应用，包含完整的前后端实现。',
   },
   {
     label: '项目理解',
+    hint: '梳理现有代码与业务逻辑',
     icon: <FolderSearch className="h-3.5 w-3.5" />,
     prompt: '帮我理解当前项目的代码结构和业务逻辑。',
   },
   {
     label: '游戏创意',
+    hint: '设计并实现一个小游戏',
     icon: <Gamepad2 className="h-3.5 w-3.5" />,
     prompt: '帮我设计并实现一个有趣的小游戏。',
   },
   {
     label: '工具脚本',
+    hint: '写一个即拿即用的脚本',
     icon: <Terminal className="h-3.5 w-3.5" />,
     prompt: '帮我编写一个实用的工具脚本。',
   },
 ]
 
 export interface EmptyStateProps {
-  /**
-   * 摆到中部的输入框（新建任务态）。
-   *
-   * 新建任务时输入框就在这组内容里、整体居中；一旦有了会话，它回到画布底部 ——
-   * 那条路径由 ChatView 自己渲染 ChatInput，不走这个槽位。所以「输入框在中间」
-   * 与「输入框在底部」不是同一个组件实例的两种样式，而是两处不同的摆放。
-   */
-  composerSlot?: ReactNode
-  /** 入场渐显：标题 → 说明 → 输入框 → 快捷入口依次错峰出现。只给新建任务态开。 */
+  /** 入场渐显：标签 → 标题 → 说明 → 起点卡片依次错峰出现。只给新建任务态开。 */
   animate?: boolean
 }
 
@@ -44,62 +44,111 @@ export interface EmptyStateProps {
  * 空态 —— 全应用唯一的一处。
  *
  * 无会话（ChatView）与「会话已建立但还没有消息」（MessageList）共用它。
- * 此前这两处各有一套且文案互相冲突：一处是「Start Design」+ 快捷入口，
- * 另一处是「开始新的对话」+「在下方输入框中输入你的问题」，用户实际看到哪一套
- * 取决于有没有选中会话 —— 同一个空状态两种面孔，是不必要的认知负担。
  *
- * 保留的是这一套：它给出了具体的产品定位与四个可直接起步的入口，
- * 比一句通用引导更接近「第一次使用就能开始」。
+ * ── 为什么不是「居中 + 大标题 + 居中输入框」──────────────────────────────
+ * 那是主流 AI 聊天产品（含 Trae）的通用空态范式：所有元素沿中轴对称、输入框悬在
+ * 页面正中。它的问题不在好看与否，而在：① 与同类产品几乎无法区分；② 输入框悬在
+ * 中部，与「会话建立后输入框落到画布底部」是两套位置，用户每次新建任务都要先
+ * 重新找一次输入框；③ 大屏下中轴两侧全是空白，重心发飘。
+ *
+ * 这里改成**编辑式（editorial）排版**：内容沿一条左轴排布、标题用衬线大字、
+ * 标签与序号用等宽小字、分割用发丝线（hairline），加以极淡的图纸网格底纹。
+ * 输入框不再是本组件的一部分 —— 它恒定停在画布底部（见 ChatView），空态与
+ * 会话态因此共用同一个输入框位置，本组件只负责上方那块「版面」。
  */
-export const EmptyState: FC<EmptyStateProps> = ({ composerSlot, animate = false }) => {
+export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
   // 快捷提示只负责把文案回填进输入框（ChatInput 监听该事件），不直接发送，
   // 让用户还有机会改一改再发。
-  const handleQuickStart = (prompt: string) => {
+  const handleQuickStart = (prompt: string): void => {
     window.dispatchEvent(new CustomEvent('nova:set-input', { detail: { value: prompt } }))
   }
 
-  // 错峰序号：没有输入框时快捷入口往前挪一档，别空留一段延迟。
-  const stepAt = (n: number) =>
+  // 错峰序号：第 n 步起播（n=1 无延迟）。
+  const stepAt = (n: number): string | undefined =>
     animate ? cn('motion-hero-in', n > 1 && `motion-hero-in-${n}`) : undefined
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-5 px-6 text-center">
-      <div className={cn('flex items-center gap-3 text-foreground', stepAt(1))}>
-        <span className="flex h-11 w-11 items-center justify-center rounded-xl">
-          <IconModeCode className="h-6 w-6 text-foreground" />
-        </span>
-        <span className="font-serif text-2xl font-semibold">Start Design</span>
-      </div>
-      <p
-        className={cn(
-          'max-w-md text-sm leading-relaxed text-muted-foreground',
-          stepAt(2)
-        )}
-      >
-        一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，
-        交付生产级代码产物。
-      </p>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* 图纸底纹：细网格 + 顶部柔光。空态原本是一整片纯白，除了那几行字之外
+          没有任何尺度参照，大屏上会空且「飘」；铺一层极淡网格后版面才有落脚的
+          底面。纯装饰，不参与命中测试。 */}
+      <div aria-hidden className="nova-canvas-texture pointer-events-none absolute inset-0" />
 
-      {composerSlot ? <div className={cn('w-full', stepAt(3))}>{composerSlot}</div> : null}
+      {/* 版面区独立滚动：窗口矮的时候内容整体上移即可，不会把底部输入框顶出可视区。 */}
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 py-10 md:px-10">
+          {/* ── 报头：主色短竖条 + 等宽小标签 ─────────────────────────── */}
+          <div className={cn('flex items-center gap-3', stepAt(1))}>
+            <span className="h-4 w-[3px] rounded-full bg-primary" />
+            <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
+              New Task
+            </span>
+          </div>
 
-      {/* Quick-start pills */}
-      <div
-        className={cn(
-          'flex flex-wrap items-center justify-center gap-2',
-          stepAt(composerSlot ? 4 : 3)
-        )}
-      >
-        {QUICK_STARTS.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            onClick={() => handleQuickStart(item.prompt)}
-            className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-accent-foreground"
+          {/* ── 标题：衬线大字，全应用唯一的 display 级字号 ──────────── */}
+          <h1
+            className={cn(
+              'mt-5 font-serif text-4xl font-semibold leading-[1.1] tracking-tight text-foreground',
+              stepAt(2)
+            )}
           >
-            <span className="text-muted-foreground">{item.icon}</span>
-            {item.label}
-          </button>
-        ))}
+            Start Design
+          </h1>
+
+          {/* ── 说明：左对齐、限宽，与标题同一条左轴 ──────────────────── */}
+          <p
+            className={cn(
+              'mt-4 max-w-md text-sm leading-relaxed text-muted-foreground',
+              stepAt(3)
+            )}
+          >
+            一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，交付生产级代码产物。
+          </p>
+
+          {/* ── 起点：编号索引式卡片。mt-auto 把它压到版面下沿，与顶部报头形成
+                 上下呼应；窗口变矮时 mt-auto 自动失效，退化为常规流式排布。
+                 mt-auto 不能省：少了它，大屏上四张卡会紧贴说明文字，下方留出
+                 一大片空白。 */}
+          <div className={cn('mt-auto pt-10', stepAt(4))}>
+            <div className="flex items-center gap-3">
+              <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
+                快速开始
+              </span>
+              <span className="h-px flex-1 bg-border" />
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {QUICK_STARTS.map((item, i) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => handleQuickStart(item.prompt)}
+                  className={cn(
+                    'group flex items-center gap-3 rounded-xl border border-border bg-card/70 px-3.5 py-2.5 text-left',
+                    'transition-colors duration-fast ease-standard',
+                    'hover:border-primary/40 hover:bg-accent/40'
+                  )}
+                >
+                  {/* 序号用等宽数字：四张卡的序号等宽，左轴才会真正对齐 */}
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground/60">
+                    {String(i + 1).padStart(2, '0')}
+                  </span>
+                  <span className="shrink-0 text-muted-foreground">{item.icon}</span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-[13px] font-medium text-foreground">
+                      {item.label}
+                    </span>
+                    <span className="truncate text-[11px] text-muted-foreground/80">
+                      {item.hint}
+                    </span>
+                  </span>
+                  {/* 箭头只在悬停时现身：静止时四张卡保持安静，悬停时才「指出去」 */}
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-fast ease-standard group-hover:opacity-100" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   )

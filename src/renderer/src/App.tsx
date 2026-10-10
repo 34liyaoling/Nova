@@ -96,6 +96,51 @@ function MainApp(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // ── 窄窗口下自动收拢两侧栏 ──────────────────────────────────────────────
+  // 轨道是「250px + 自适应 + 340px」的三栏，且两侧栏都是 shrink-0：视口窄到 600px
+  // 附近时，中间画布的弹性宽度会被挤成 0（画布整个消失）、右栏还会被 overflow-hidden
+  // 静默切掉一截 —— 界面看上去就是坏的。这里按视口宽度自动收拢两侧栏。
+  //
+  // 三条约定：
+  //   · 只收拢、不擅自展开用户手动折叠的面板；还原时也只还原「当初由本效应收的」；
+  //   · 正在看文件变更 diff 时不收右栏 —— 那是用户主动打开的，且面板本身要够宽才读得了；
+  //   · 不写 localStorage（见 setSidebarCollapsed）：窗口尺寸是临时状态。
+  useEffect(() => {
+    // 阈值取两侧栏各自宽度之上再留出正文该有的余量：右栏 340px、左栏 250px。
+    // 1080 是「双栏全开时画布仍有 ~474px」的下限；早先取 900 会让 900–1000 这段
+    // 窗口的画布只剩 300px 出头，比收起右栏更难看。
+    const PREVIEW_MIN = 1080
+    const SIDEBAR_MIN = 740
+    // 记录「由本效应收了」的那几栏，避免把用户自己的折叠/展开选择一起翻回来。
+    const auto = { sidebar: false, preview: false }
+
+    const sync = (): void => {
+      const width = window.innerWidth
+      const workspace = useWorkspaceStore.getState()
+      const chat = useChatStore.getState()
+
+      if (width < SIDEBAR_MIN && !workspace.sidebarCollapsed) {
+        workspace.setSidebarCollapsed(true)
+        auto.sidebar = true
+      } else if (width >= SIDEBAR_MIN && auto.sidebar) {
+        workspace.setSidebarCollapsed(false)
+        auto.sidebar = false
+      }
+
+      if (width < PREVIEW_MIN && chat.previewOpen && chat.previewView !== 'diff') {
+        chat.setPreviewOpen(false)
+        auto.preview = true
+      } else if (width >= PREVIEW_MIN && auto.preview) {
+        chat.setPreviewOpen(true)
+        auto.preview = false
+      }
+    }
+
+    sync()
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [])
+
   return (
     // 主题过渡只加在这四处表面（根容器 / 顶栏 / 侧栏 / 正文区），让明暗切换时底色
     // 一起淡变；不做全站通配过渡 —— 否则按钮悬停反馈也会被拖到 260ms，手感变钝。
@@ -125,7 +170,7 @@ function MainApp(): JSX.Element {
 
             未登录时这张画布不再放行对话：整块让给 <LoginPage />，登录成功后
             isAuthenticated 变化，自动切回 <ChatView />。 */}
-        <main className="m-2 flex flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
+        <main className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
           {isAuthenticated ? <ChatView /> : <LoginPage />}
         </main>
 
