@@ -9,8 +9,9 @@ import { cn } from '@/utils/cn'
 const QUICK_AMOUNTS = ['10', '50', '100', '200'] as const
 
 /**
- * 金额字符串 → 千分位展示。
+ * 金额字符串 → 千分位展示（并去掉小数尾部无意义的 0）。
  * 纯字符串处理，绝不 parseFloat —— 金额在系统里始终是字符串，浮点运算会引入误差。
+ * 后端按 DECIMAL(16,6) 返回 6 位小数，直接展示会出现 "50.000000" / "0.070000"，故裁掉尾部 0。
  */
 function formatAmount(amount: string): string {
   const trimmed = amount.trim()
@@ -19,8 +20,14 @@ function formatAmount(amount: string): string {
   const unsigned = negative ? trimmed.slice(1) : trimmed
   const [intPart, decPart] = unsigned.split('.')
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  const body = decPart !== undefined ? `${grouped}.${decPart}` : grouped
+  const decimals = decPart !== undefined ? decPart.replace(/0+$/, '') : ''
+  const body = decimals ? `${grouped}.${decimals}` : grouped
   return negative ? `-${body}` : body
+}
+
+/** 余额为负 = 欠款（欠款口径见后端：允许扣成负余额，充值后自然补平）。 */
+function isDebtBalance(balance: string | null): boolean {
+  return balance !== null && balance.trim().startsWith('-')
 }
 
 /** 时间展示；解析异常回落「—」。 */
@@ -56,6 +63,8 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
   const [error, setError] = useState<string | null>(null)
 
   const currencySymbol = currency === 'CNY' ? '¥' : ''
+  /** 余额为负即处于欠款状态：换标题、换配色并给出说明，避免用户把「-0.07」误读成异常。 */
+  const hasDebt = isDebtBalance(balance)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -113,12 +122,24 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="lg" title="钱包">
       <div className="flex flex-col gap-6">
-        {/* ── 余额 ─────────────────────────────────────────────────────── */}
+        {/* ── 余额 / 欠款 ──────────────────────────────────────────────── */}
         <div className="flex flex-col gap-1.5 rounded-xl bg-surface-sunken px-5 py-4">
-          <span className="text-xs text-muted-foreground">账户余额</span>
-          <span className="font-mono text-3xl font-semibold tracking-tight text-foreground">
-            {balance === null ? '—' : `${currencySymbol} ${formatAmount(balance)}`}
+          <span className="text-xs text-muted-foreground">{hasDebt ? '账户欠款' : '账户余额'}</span>
+          <span
+            className={cn(
+              'font-mono text-3xl font-semibold tracking-tight',
+              hasDebt ? 'text-destructive' : 'text-foreground'
+            )}
+          >
+            {balance === null
+              ? '—'
+              : `${currencySymbol} ${formatAmount(hasDebt ? balance.trim().slice(1) : balance)}`}
           </span>
+          {hasDebt ? (
+            <span className="text-xs text-muted-foreground">
+              上轮用量超出余额，差额已记为欠款；充值后自动补平，剩余计入余额。
+            </span>
+          ) : null}
         </div>
 
         {/* ── 充值 ─────────────────────────────────────────────────────── */}
