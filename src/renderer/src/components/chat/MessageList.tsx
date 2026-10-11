@@ -232,7 +232,9 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         ) : null}
 
         {/* Rendered messages */}
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
+        {/* 内容轴与空态页共用：同样的 px-6 md:px-10 横向内缩，空态与会话页落在
+            同一条左轴上（改版前这里是 px-4，两条左轴差了几像素，切换时会跳）。 */}
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-6 md:px-10">
           {displayItems.map((item) =>
             item.kind === 'user' ? (
               <MessageBubble key={item.message.id} message={item.message} />

@@ -1,30 +1,35 @@
 import { useState, type FC, type ReactNode } from 'react'
-import { Brain, ChevronRight } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { Collapse } from '@/components/ui'
 
 /**
  * A single node rendered along the vertical message timeline.
- * Renders a left rail (status dot + connector) and a content block.
+ *
+ * ── 为什么不是「圆形节点 + 竖向连接线」────────────────────────────────────
+ * 那是同类产品（含 Trae）通用的时间线范式：每一步画一个圆形图标节点，再用一条
+ * 竖线把它们串起来。这里改成**编辑式版面** —— 左侧固定宽度的等宽两位序号
+ * （01/02…），右侧内容块以发丝线（border-l）形成连续脊线。序号既是这一步的编号，
+ * 也是右栏检视器的入口，与空态页的 01–04 卡片序号同族，不再堆一排彩色圆点。
  */
 export interface TimelineStepProps {
-  /** Zero-based step index in the message; used for [[n]]. */
-  index: number
-  /** Total number of steps; used to draw the connector only when not last. */
-  total: number
-  /** Icon shown in the node. */
-  icon?: ReactNode
-  /** Accent color class applied to the node dot. */
-  tone?: 'default' | 'primary' | 'success' | 'error'
-  /** Title shown on the step header. */
+  /**
+   * 步骤在**完整序列**中的序号（0 基，渲染为两位等宽数字 01/02…）。
+   *
+   * 折叠时 steps 只是子集，序号仍必须取完整序号 —— 它同时是右栏检视器按
+   * `runKey + index` 反查同一步的键；若按子集位置渲染，折叠后序号会整体前移，
+   * 右栏就会检视到另一步。
+   */
+  seqIndex: number
+  /** 折叠区块标题（如「思考」）。 */
   title?: string
-  /** Whether this step can be collapsed/expanded. */
+  /** 是否可折叠（配合 title 使用）。 */
   collapsible?: boolean
-  /** Whether the step is currently streaming (pulse the node). */
+  /** 该步仍在进行：序号脉冲，传达「还在动」。 */
   isStreaming?: boolean
-  /** 点击左栏节点：把这一步交给右栏检视器。 */
+  /** 点击序号：把这一步交给右栏检视器。 */
   onSelect?: () => void
-  /** 该步正被右栏检视（节点描边高亮）。 */
+  /** 该步正被右栏检视：序号与脊线转主色。 */
   selected?: boolean
   /** 追加到根节点的类名；用于让调用方控制落位动效等 */
   className?: string
@@ -32,66 +37,8 @@ export interface TimelineStepProps {
   children?: ReactNode
 }
 
-const toneClasses: Record<NonNullable<TimelineStepProps['tone']>, string> = {
-  default: 'text-muted-foreground',
-  primary: 'text-foreground',
-  success: 'text-emerald-600 dark:text-emerald-400',
-  error: 'text-red-600 dark:text-red-400',
-}
-
-function StepNode({
-  icon,
-  tone,
-  isStreaming,
-  onSelect,
-  selected,
-}: {
-  icon?: ReactNode
-  tone: NonNullable<TimelineStepProps['tone']>
-  isStreaming?: boolean
-  onSelect?: () => void
-  selected?: boolean
-}) {
-  const node = (
-    <div
-      className={cn(
-        'flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent',
-        'transition-colors duration-base ease-standard',
-        toneClasses[tone],
-        isStreaming && 'animate-pulse'
-      )}
-    >
-      <span className="[&>svg]:h-3.5 [&>svg]:w-3.5">{icon}</span>
-    </div>
-  )
-
-  // 节点本身就是「这一步」的标记，所以它才是检视入口 —— 步骤正文里全是可点的
-  // 折叠按钮与链接，把整块包成按钮会互相打架。
-  if (!onSelect) return node
-
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
-      aria-label="在右栏查看这一步"
-      title="在右栏查看这一步"
-      className={cn(
-        'rounded-full transition-shadow duration-fast ease-standard hover:ring-2 hover:ring-primary/30',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-        selected && 'ring-2 ring-primary/50'
-      )}
-    >
-      {node}
-    </button>
-  )
-}
-
 export const TimelineStep: FC<TimelineStepProps> = ({
-  index,
-  total,
-  icon,
-  tone = 'default',
+  seqIndex,
   title,
   collapsible = false,
   isStreaming = false,
@@ -101,30 +48,57 @@ export const TimelineStep: FC<TimelineStepProps> = ({
   children,
 }) => {
   const [open, setOpen] = useState(true)
-  const isLast = index >= total - 1
+  const number = String(seqIndex + 1).padStart(2, '0')
   const showCollapse = collapsible && Boolean(title)
 
   return (
     <div className={cn('flex gap-2.5', className)}>
-      {/* ── Left rail: node + connector ─────────────────────────────── */}
-      <div className="flex shrink-0 flex-col items-center">
-        <StepNode
-          icon={icon}
-          tone={tone}
-          isStreaming={isStreaming}
-          onSelect={onSelect}
-          selected={selected}
-        />
-        {!isLast ? (
-          <div
-            className={cn('w-px flex-1', selected ? 'bg-primary/40' : 'bg-border')}
-            aria-hidden
-          />
-        ) : null}
+      {/* ── Left rail: 等宽序号 gutter（点击 = 交右栏检视）─────────────────
+          序号本身就是「这一步」的标记，所以它才是检视入口 —— 步骤正文里全是可点的
+          折叠按钮与链接，把整块包成按钮会互相打架。 */}
+      <div className="flex w-5 shrink-0 justify-end pt-1">
+        {onSelect ? (
+          <button
+            type="button"
+            onClick={onSelect}
+            aria-pressed={selected}
+            aria-label="在右栏查看这一步"
+            title="在右栏查看这一步"
+            className={cn(
+              'rounded px-0.5 py-0.5 transition-colors duration-fast ease-standard',
+              'hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+              selected ? 'text-primary' : 'text-muted-foreground/50 hover:text-foreground'
+            )}
+          >
+            <span
+              className={cn(
+                'font-mono text-[10px] leading-none tabular-nums',
+                isStreaming && 'animate-pulse'
+              )}
+            >
+              {number}
+            </span>
+          </button>
+        ) : (
+          <span
+            className={cn(
+              'px-0.5 py-0.5 font-mono text-[10px] leading-none tabular-nums',
+              selected ? 'text-primary' : 'text-muted-foreground/50',
+              isStreaming && 'animate-pulse'
+            )}
+          >
+            {number}
+          </span>
+        )}
       </div>
 
-      {/* ── Content block ───────────────────────────────────────────── */}
-      <div className="min-w-0 flex-1 pb-4">
+      {/* ── Content block: border-l 形成连续脊线 ─────────────────────────── */}
+      <div
+        className={cn(
+          'min-w-0 flex-1 border-l pb-4 pl-3.5',
+          selected ? 'border-primary/50' : 'border-border'
+        )}
+      >
         {title ? (
           <div className="mb-1 flex items-center gap-1">
             <span className="text-sm font-medium text-foreground">{title}</span>

@@ -1,6 +1,4 @@
 import { type FC } from 'react'
-import { Brain, Bot, MessageSquare } from 'lucide-react'
-import { toolActionIcon } from '@/components/icons/NovaIcons'
 import { parseToolCalls, type ParsedToolCall } from '@/utils/toolCalls'
 import type { Message } from '@shared/types'
 import type {
@@ -301,6 +299,7 @@ export const StepTimeline: FC<StepTimelineProps> = ({
         // 折叠时 steps 只是子集，序号必须回到完整序列，右栏才能反查到同一步。
         const stepIndex = stepIndices?.[idx] ?? idx
         const selectProps = {
+          seqIndex: stepIndex,
           selected: selectedIndex != null && selectedIndex === stepIndex,
           onSelect:
             runKey != null && onInspectStep
@@ -312,13 +311,9 @@ export const StepTimeline: FC<StepTimelineProps> = ({
           return (
             <TimelineStep
               key={`thinking-${idx}`}
-              index={idx}
-              total={steps.length}
-              icon={<Brain className="h-3.5 w-3.5" />}
-              tone="primary"
-              isStreaming={step.isStreaming}
               title="思考"
               collapsible
+              isStreaming={step.isStreaming}
               className={isLast ? 'motion-step-in' : undefined}
               {...selectProps}
             >
@@ -328,20 +323,9 @@ export const StepTimeline: FC<StepTimelineProps> = ({
         }
 
         if (step.kind === 'tool') {
-          const ToolIcon = toolActionIcon(step.call.name)
           return (
             <TimelineStep
               key={`tool-${idx}-${step.call.id ?? idx}`}
-              index={idx}
-              total={steps.length}
-              icon={<ToolIcon />}
-              tone={
-                step.showStatus && step.status === 'error'
-                  ? 'error'
-                  : step.showStatus && step.status === 'success'
-                    ? 'success'
-                    : 'default'
-              }
               isStreaming={step.isStreaming}
               className={isLast ? 'motion-step-in' : undefined}
               {...selectProps}
@@ -359,10 +343,6 @@ export const StepTimeline: FC<StepTimelineProps> = ({
           return (
             <TimelineStep
               key={`agent-${step.instanceId}-${idx}`}
-              index={idx}
-              total={steps.length}
-              icon={<Bot className="h-3.5 w-3.5" />}
-              tone={node.status === 'queued' ? 'default' : 'primary'}
               isStreaming={running}
               className={isLast ? 'motion-step-in' : undefined}
               {...selectProps}
@@ -376,10 +356,6 @@ export const StepTimeline: FC<StepTimelineProps> = ({
         return (
           <TimelineStep
             key={`text-${idx}`}
-            index={idx}
-            total={steps.length}
-            icon={<MessageSquare className="h-3.5 w-3.5" />}
-            tone="default"
             isStreaming={isStreaming && isLast}
             className={isLast ? 'motion-step-in' : undefined}
             {...selectProps}
