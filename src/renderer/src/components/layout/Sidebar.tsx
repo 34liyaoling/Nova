@@ -166,12 +166,14 @@ export function Sidebar() {
     //
     // 折叠：外层宽度在 250 ↔ 0 间过渡 + overflow-hidden 收起内容；内层恒为 250px，
     // 避免宽度动画过程中子元素被压缩导致文字折行 / 抖动。
-    <aside
-      className={cn(
-        'mica-surface shrink-0 overflow-hidden transition-[width] duration-base ease-standard',
-        sidebarCollapsed ? 'w-0' : 'w-[250px]'
-      )}
-    >
+      <aside
+        className={cn(
+          // relative z-50：显式抬高侧栏的层叠上下文 —— 否则 Dropdown 面板的 z-50 会被
+          // 困在侧栏的层叠环境里（z≈auto），被 DOM 更靠后的正文输入卡片盖住。
+          'mica-surface relative z-50 shrink-0 overflow-hidden transition-[width] duration-base ease-standard',
+          sidebarCollapsed ? 'w-0' : 'w-[250px]'
+        )}
+      >
       <div className="flex h-full w-[250px] flex-col text-sidebar-foreground transition-colors duration-slow ease-standard">
         {/* ── Mode tab ──────────────────────────────────────────────────── */}
         {/* 从顶栏搬来的模式页签。只剩 Code 一个模式，故轨道里就它一枚、恒为选中。 */}
@@ -261,6 +263,6 @@ export function Sidebar() {
           <WalletDialog isOpen={walletOpen} onClose={() => setWalletOpen(false)} />
         </div>
       </div>
-    </aside>
+      </aside>
   )
 }

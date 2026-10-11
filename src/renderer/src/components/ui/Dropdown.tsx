@@ -2,12 +2,15 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
   useCallback,
   Fragment,
   type ReactNode,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent
 } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
 
@@ -152,11 +155,17 @@ export function Dropdown({
     if (!open) return
 
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        // 点外部关闭：不主动归还焦点，避免跟用户正要点击的目标抢焦点
-        setOpen(false)
-        setOpenSub(null)
+      const t = e.target as Node
+      // 面板已 portal 到 body，不在 container 子树内 —— 外点判定要把面板也算作「内部」。
+      if (
+        (containerRef.current && containerRef.current.contains(t)) ||
+        (panelRef.current && panelRef.current.contains(t))
+      ) {
+        return
       }
+      // 点外部关闭：不主动归还焦点，避免跟用户正要点击的目标抢焦点
+      setOpen(false)
+      setOpenSub(null)
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -225,6 +234,33 @@ export function Dropdown({
 
   const panelBase =
     'motion-pop-in absolute z-50 min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-elevation-3'
+
+  // ── 面板 portal 到 body ────────────────────────────────────────────────
+  // 面板原先 absolute 挂在触发元素旁边，会被任意祖先的 overflow-hidden 裁剪、
+  // 也被低层级层叠上下文（如侧栏）困住 z-index。改为 portal + fixed 定位后
+  // 只依赖视口坐标，与 DOM 位置彻底解耦。
+  const [panelPos, setPanelPos] = useState<CSSProperties | null>(null)
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPanelPos(null)
+      return
+    }
+    const r = triggerRef.current?.getBoundingClientRect()
+    if (!r) return
+    const GAP = 4 // 原 mt-1 / mb-1 的 4px 间隙
+    const next: CSSProperties =
+      side === 'top'
+        ? { bottom: window.innerHeight - r.top + GAP }
+        : { top: r.bottom + GAP }
+    if (align === 'right') next.right = Math.max(8, window.innerWidth - r.right)
+    else next.left = Math.max(8, r.left)
+    setPanelPos(next)
+  }, [open, side, align])
+
+  // 主面板专用样式：fixed 定位 + 最高一档 z，子菜单仍复用 panelBase（absolute）。
+  const portalPanelClass =
+    'motion-pop-in fixed z-[60] min-w-[160px] rounded-lg border border-border bg-popover p-1 shadow-elevation-3'
 
   // 需要保住焦点时，mousedown 一律 preventDefault：浏览器不会把焦点从当前输入控件
   // 移走（click 仍会触发，键盘导航靠程序化 focus、不受影响）。
@@ -316,18 +352,14 @@ export function Dropdown({
       >
         {trigger}
       </div>
-      {open && (
-        <div
-          ref={panelRef}
-          role="menu"
-          className={cn(
-            panelBase,
-            panelOrigin,
-            align === 'right' ? 'right-0' : 'left-0',
-            side === 'top' ? 'bottom-full mb-1' : 'mt-1',
-            panelClassName
-          )}
-        >
+      {open && panelPos && (
+        createPortal(
+          <div
+            ref={panelRef}
+            role="menu"
+            style={panelPos}
+            className={cn(portalPanelClass, panelOrigin, panelClassName)}
+          >
           {items.map((item, index) =>
             item.header ? (
               // 分组标题：非交互，等宽小字 + 字母间距，与行内容拉开层级。
@@ -382,7 +414,9 @@ export function Dropdown({
               </div>
             )
           )}
-        </div>
+        </div>,
+          document.body
+        )
       )}
     </div>
   )
