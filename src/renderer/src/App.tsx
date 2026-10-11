@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { AuthGate } from '@/components/auth/AuthGate'
-import { Sidebar, TopBar } from '@/components/layout'
+import { Sidebar, TopBar, TaskSearchModal } from '@/components/layout'
 import { ChatView } from '@/components/chat/ChatView'
 import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
@@ -180,6 +180,9 @@ function MainApp(): JSX.Element {
 
       {/* Toast Notifications */}
       <ToastContainer />
+
+      {/* 任务搜索弹窗：顶栏搜索按钮 / Ctrl+G 打开（取代侧栏常驻搜索框） */}
+      <TaskSearchModal />
     </div>
   )
 }

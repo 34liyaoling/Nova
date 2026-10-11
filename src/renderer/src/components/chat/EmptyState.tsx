@@ -1,4 +1,4 @@
-import type { FC } from 'react'
+import type { FC, ReactNode } from 'react'
 import { AppWindow, ArrowUpRight, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
 import { IconModeCode } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
@@ -75,27 +75,28 @@ const FLOW_ROWS = buildFlowPaths('rows')
 const FLOW_COLS = buildFlowPaths('cols')
 
 export interface EmptyStateProps {
-  /** 入场渐显：标签 → 标题 → 说明 → 起点卡片依次错峰出现。只给新建任务态开。 */
+  /** 入场渐显：标签 → 标题 → 说明 → 输入框 → 起点卡片依次错峰出现。只给新建任务态开。 */
   animate?: boolean
+  /**
+   * 输入框插槽：由调用方注入 `<ChatInput />`，渲染在「说明」与「快速开始」之间。
+   * 空态与会话态共用同一个 ChatInput 实例，只是位置不同（空态居中、会话态停底）。
+   */
+  input?: ReactNode
 }
 
 /**
  * 空态 —— 全应用唯一的一处。
  *
- * 无会话（ChatView）与「会话已建立但还没有消息」（MessageList）共用它。
+ * 无会话、以及「会话已建立但还没有消息」，都由 ChatView 渲染它。
  *
- * ── 为什么不是「居中 + 大标题 + 居中输入框」──────────────────────────────
- * 那是主流 AI 聊天产品（含 Trae）的通用空态范式：所有元素沿中轴对称、输入框悬在
- * 页面正中。它的问题不在好看与否，而在：① 与同类产品几乎无法区分；② 输入框悬在
- * 中部，与「会话建立后输入框落到画布底部」是两套位置，用户每次新建任务都要先
- * 重新找一次输入框；③ 大屏下中轴两侧全是空白，重心发飘。
+ * ── 版面口径：中轴对称（Trae 式）────────────────────────────────────────
+ * 报头 → 图标+标题 → 说明 → 输入框 → 快速开始，整组**水平居中 + 垂直居中**。
  *
- * 这里改成**编辑式（editorial）排版**：内容沿一条左轴排布、标题用衬线大字、
- * 标签与序号用等宽小字、分割用发丝线（hairline），加以极淡的图纸网格底纹。
- * 输入框不再是本组件的一部分 —— 它恒定停在画布底部（见 ChatView），空态与
- * 会话态因此共用同一个输入框位置，本组件只负责上方那块「版面」。
+ * 改版早期这里是左对齐的「编辑式」版面、输入框停靠在画布底部；用户后来明确要求
+ * 聊天框像 Trae Work 那样居中，故整组改回中轴。衬线标题、等宽小字、极淡图纸
+ * 网格这些「编辑式」元素保留 —— 换的是轴心，不是整套语言。
  */
-export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
+export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
   // 快捷提示只负责把文案回填进输入框（ChatInput 监听该事件），不直接发送，
   // 让用户还有机会改一改再发。
   const handleQuickStart = (prompt: string): void => {
@@ -114,12 +115,28 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
       <div aria-hidden className="nova-canvas-texture pointer-events-none absolute inset-0" />
 
       {/* 沿格线流动的亮段（网格本身不动，见 index.css `.nova-canvas-flow`）。
-          必须画在底纹层**之外**：底纹层带 opacity 0.5，白色亮段若在那层里会被
-          一起压暗，等于没有。亮段取白色（无色），经过处把那一小截格线「点亮」。 */}
+          必须画在底纹层**之外**：底纹层带 opacity，亮段若在那层里会被一起压暗。 */}
       <svg
         aria-hidden
         className="nova-canvas-flow pointer-events-none absolute inset-0 h-full w-full"
       >
+        {/* 流光配色取自应用图标（蓝 → 青 → 蒂芙尼绿），整体调浅：一是图标是深色
+            玻璃质感、直接照搬会太抢眼，二是浅色亮段在白画布上更容易读成「微光」
+            而不是「彩色虚线」。userSpaceOnUse + 固定跨度，让左半偏蓝、右半偏青。 */}
+        <defs>
+          <linearGradient
+            id="nova-flow-grad"
+            gradientUnits="userSpaceOnUse"
+            x1="0"
+            y1="0"
+            x2="1600"
+            y2="900"
+          >
+            <stop offset="0%" stopColor="#7dd3fc" stopOpacity="0.62" />
+            <stop offset="55%" stopColor="#67e8f9" stopOpacity="0.6" />
+            <stop offset="100%" stopColor="#5eead4" stopOpacity="0.6" />
+          </linearGradient>
+        </defs>
         {FLOW_ROWS.map((p, i) => (
           <path
             key={`flow-row-${i}`}
@@ -140,11 +157,10 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
 
       {/* 版面区独立滚动：窗口矮的时候内容整体上移即可，不会把底部输入框顶出可视区。 */}
       <div className="relative min-h-0 flex-1 overflow-y-auto">
-        {/* justify-center：整组（报头 → 标题 → 说明 → 快速开始）垂直居中，留白在
-            上下均分。此前靠快速开始块的 mt-auto 把它压到列底，中间被撑出一大片空洞
-            （说明与卡片之间）。居中后不再有中部空洞，且因为整体仍是左对齐，不会退回
-            Trae 那种中轴对称的落地页观感。 */}
-        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-6 py-10 md:px-10">
+        {/* 中轴对称：items-center 水平居中、justify-center 垂直居中（配合 min-h-full，
+            整组在画布上下留白均分）。text-center 让说明/标签居中，输入框区块再用
+            text-left 把对齐还原 —— 否则输入框里打出来的多行文字也会被居中。 */}
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-6 py-10 text-center md:px-10">
           {/* ── 报头：主色短竖条 + 等宽小标签 ─────────────────────────── */}
           <div className={cn('flex items-center gap-3', stepAt(1))}>
             <span className="h-4 w-[3px] rounded-full bg-primary" />
@@ -166,7 +182,7 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
             </h1>
           </div>
 
-          {/* ── 说明：左对齐、限宽，与标题同一条左轴 ──────────────────── */}
+          {/* ── 说明：限宽后随中轴居中 ────────────────────────────────── */}
           <p
             className={cn(
               'mt-4 max-w-md text-sm leading-relaxed text-muted-foreground',
@@ -176,15 +192,16 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
             一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，交付生产级代码产物。
           </p>
 
-          {/* ── 起点：编号索引式卡片。紧跟说明下方（mt-10），不再用 mt-auto 压到
-                 列底 —— 那会在说明与卡片之间撑出一大片空洞。整组垂直居中后，
-                 留白只出现在整组的上方与下方。 */}
-          <div className={cn('mt-10', stepAt(4))}>
-            <div className="flex items-center gap-3">
-              <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
-                快速开始
-              </span>
-              <span className="h-px flex-1 bg-border" />
+          {/* ── 输入框（调用方注入）：居中版就落在标题正下方，与会话态同一个组件 ── */}
+          {input ? (
+            <div className={cn('mt-8 w-full text-left', stepAt(4))}>{input}</div>
+          ) : null}
+
+          {/* ── 起点：编号索引式卡片，紧跟输入框/说明下方 ──────────────── */}
+          <div className={cn('mt-10 w-full', stepAt(5))}>
+            {/* 只有标签，不再拖一条到右端的发丝线（用户要求去掉） */}
+            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
+              快速开始
             </div>
 
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">

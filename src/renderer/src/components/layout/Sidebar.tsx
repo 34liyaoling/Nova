@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Plus, Sun, Moon, Palette, Monitor, UserRound, Settings, LogOut, Search } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Plus, Sun, Moon, Palette, Monitor, UserRound, Settings, LogOut } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { Avatar, Dropdown, showToast, SectionLabel, Input, type DropdownItem } from '@/components/ui'
+import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/components/ui'
 import { IconModeCode, IconWallet } from '@/components/icons/NovaIcons'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { WalletDialog } from '@/components/billing/WalletDialog'
@@ -43,12 +43,6 @@ export function Sidebar() {
   const setSystem = useWorkspaceStore((s) => s.setSystem)
   // 折叠态：决定 <aside> 宽度（250px ↔ 0）。
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)
-  // 顶栏搜索按钮 / Ctrl+G 的信号：每次自增即聚焦下面的搜索框。
-  const focusSearchSignal = useWorkspaceStore((s) => s.focusSearchSignal)
-
-  // 侧栏搜索框的关键字：直接喂给 ConversationList 的 searchQuery（按标题过滤）。
-  const [searchQuery, setSearchQuery] = useState('')
-  const searchInputRef = useRef<HTMLInputElement>(null)
 
   // 账户区不再承载登录：未登录时这里连账号项都不渲染，登录入口只在正文画布上
   // （未登录时 <ChatView /> 被 <LoginPage /> 替换）。会话过期也不再弹框 ——
@@ -65,13 +59,6 @@ export function Sidebar() {
     return () => window.removeEventListener('billing:open-wallet', handleOpenWallet)
   }, [])
 
-  // 聚焦搜索框：requestFocusSearch 已把 sidebarCollapsed 置回 false，这里等一帧让
-  // 宽度动画起步后再 focus —— 在 width:0 的容器内立即 focus 会被浏览器滚走位置。
-  useEffect(() => {
-    if (!focusSearchSignal) return
-    const timer = window.setTimeout(() => searchInputRef.current?.focus(), 0)
-    return () => window.clearTimeout(timer)
-  }, [focusSearchSignal])
   const handleNewConversation = () => {
     // 只清空当前会话，回到空状态；真正创建延迟到发送第一条消息时（ChatInput）
     startNewConversation()
@@ -212,8 +199,11 @@ export function Sidebar() {
               type="button"
               onClick={() => handleNavClick(item)}
               className={cn(
-                'flex w-full items-center gap-2 rounded-lg border border-border bg-muted/60 px-2.5 py-2 text-left text-[13px] font-medium',
-                'text-sidebar-foreground transition-colors duration-fast ease-standard hover:bg-muted'
+                // 默认不画框：此前常驻 border + 底色，像一枚「选中态」按钮挂在那里。
+                // 改成只有鼠标悬停 / 按下时才浮出圆角矩形（用户要求）。
+                'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium',
+                'text-sidebar-foreground transition-colors duration-fast ease-standard',
+                'hover:bg-sidebar-accent active:bg-sidebar-accent/70'
               )}
             >
               <span className="text-muted-foreground">{item.icon}</span>
@@ -237,24 +227,9 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* ── Search ────────────────────────────────────────────────────── */}
-        {/* 关键字经 searchQuery 传给 ConversationList（按标题过滤）；该框也是顶栏
-            搜索按钮 / Ctrl+G 的聚焦目标（见上面的 focusSearchSignal effect）。 */}
-        <div className="px-2 pt-2">
-          <Input
-            ref={searchInputRef}
-            variant="quiet"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索任务"
-            aria-label="搜索任务"
-            leftIcon={<Search className="h-3.5 w-3.5" />}
-            className="h-8 rounded-md text-xs"
-          />
-        </div>
-
         {/* ── Conversation list ─────────────────────────────────────────── */}
-        <ConversationList searchQuery={searchQuery} />
+        {/* 常驻搜索框已移除：搜索改为顶栏按钮打开的居中弹窗（TaskSearchModal）。 */}
+        <ConversationList />
 
         {/* ── Footer: user menu ─────────────────────────────────────────── */}
         {/* 不画上边界横线：用户菜单本体（头像 + 用户名 + 悬停底色）已足以与上方列表区分。 */}

@@ -51,7 +51,7 @@ const btnBase =
 export function AppMenuBar() {
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar)
-  const requestFocusSearch = useWorkspaceStore((s) => s.requestFocusSearch)
+  const openSearch = useWorkspaceStore((s) => s.openSearch)
 
   // 全局快捷键：Ctrl+B（侧栏）/ Ctrl+G（搜索）/ Ctrl+Shift+I（DevTools）/
   // F11（全屏）/ Ctrl+=、Ctrl+-、Ctrl+0（缩放）。
@@ -71,7 +71,7 @@ export function AppMenuBar() {
         toggleSidebar()
       } else if (key === 'g' && !e.shiftKey) {
         e.preventDefault()
-        requestFocusSearch()
+        openSearch()
       } else if (key === 'i' && e.shiftKey) {
         e.preventDefault()
         void window.nova?.app?.toggleDevTools?.()
@@ -88,7 +88,7 @@ export function AppMenuBar() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [toggleSidebar, requestFocusSearch])
+  }, [toggleSidebar, openSearch])
 
   const editCmd = (command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste') => (): void => {
     void window.nova?.app?.editCommand?.(command)
@@ -186,10 +186,10 @@ export function AppMenuBar() {
         )}
       </button>
 
-      {/* 2. 搜索 */}
+      {/* 2. 搜索：打开居中搜索弹窗（TaskSearchModal），不再是聚焦侧栏输入框 */}
       <button
         type="button"
-        onClick={requestFocusSearch}
+        onClick={openSearch}
         aria-label="搜索任务"
         title="搜索 Ctrl+G"
         className={cn(btnBase, 'w-7 justify-center')}
@@ -202,7 +202,7 @@ export function AppMenuBar() {
           因此面板不能把焦点抢走。 */}
       <Dropdown
         trigger={
-          <span className={cn(btnBase, 'w-7 justify-center')}>
+          <span className={cn(btnBase, 'w-7 justify-center')} title="更多">
             <MoreHorizontal className="h-4 w-4" />
           </span>
         }

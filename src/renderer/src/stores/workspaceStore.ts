@@ -26,11 +26,10 @@ export interface WorkspaceState {
   /** 左侧任务栏是否折叠（本地偏好，localStorage 持久化）。 */
   sidebarCollapsed: boolean
   /**
-   * 「聚焦侧栏搜索框」的信号计数器。每次顶栏搜索按钮 / Ctrl+G 触发即自增，
-   * Sidebar 监听该值并 focus 搜索框 —— 用计数器而不是布尔，是为了让「连续点击
-   * 两次」也能各触发一次（布尔在新旧值相同时不会触发订阅回调）。
+   * 任务搜索弹窗是否打开。顶栏搜索按钮 / Ctrl+G 打开它。
+   * 侧栏里那个常驻搜索框已移除 —— 搜索入口收敛到顶栏一个按钮（用户要求）。
    */
-  focusSearchSignal: number
+  searchOpen: boolean
 
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
@@ -67,8 +66,10 @@ export interface WorkspaceState {
    * 用户手势请走 toggleSidebar。
    */
   setSidebarCollapsed: (collapsed: boolean) => void
-  /** 展开侧栏并请求聚焦其搜索框（顶栏搜索按钮与 Ctrl+G 共用入口）。 */
-  requestFocusSearch: () => void
+  /** 打开任务搜索弹窗（顶栏搜索按钮与 Ctrl+G 共用入口）。 */
+  openSearch: () => void
+  /** 关闭任务搜索弹窗。 */
+  closeSearch: () => void
   /**
    * 返回前端持有的全部客户端工具 schema，无条件上送后端。
    * 哪些工具最终可用由后端按系统白名单决定，前端不再按系统分叉。
@@ -154,7 +155,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   sandboxLevel: getInitialSandboxLevel(),
   theme: getInitialTheme(),
   sidebarCollapsed: getInitialSidebarCollapsed(),
-  focusSearchSignal: 0,
+  searchOpen: false,
 
   reset: () =>
     set({ systems: [], models: [], isLoadingSystems: false, isLoadingModels: false }),
@@ -292,11 +293,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ sidebarCollapsed: collapsed })
   },
 
-  requestFocusSearch: () => {
-    // 折叠态先展开：侧栏宽度从 0 动画展开的同时聚焦搜索框，用户无需再点一次。
-    localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, '0')
-    set((state) => ({ sidebarCollapsed: false, focusSearchSignal: state.focusSearchSignal + 1 }))
-  },
+  // 搜索改为居中弹窗（见 TaskSearchModal）：不再需要展开侧栏，也不再写折叠偏好。
+  openSearch: () => set({ searchOpen: true }),
+
+  closeSearch: () => set({ searchOpen: false }),
 
   getClientTools: (): ToolDefinition[] =>
     // 固定的 6 个前端工具 + 运行期发现的 MCP 工具（未连接 server 时为空）。

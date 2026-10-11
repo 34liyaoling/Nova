@@ -6,11 +6,6 @@ import { Collapse } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ConversationItem } from './ConversationItem'
 
-export interface ConversationListProps {
-  /** Optional search query — when provided, conversations are filtered by title. */
-  searchQuery?: string
-}
-
 /** 无归属目录的会话分组 key。 */
 const GLOBAL_KEY = '__global__'
 
@@ -26,7 +21,7 @@ function shortLabel(key: string): string {
  * 侧栏会话列表：按项目目录分组展示（Trae 式）。
  * 每个目录是一个可折叠分组，默认全部展开；当前项目目录高亮并置顶。
  */
-export function ConversationList({ searchQuery }: ConversationListProps) {
+export function ConversationList() {
   const {
     conversations,
     currentConversation,
@@ -67,17 +62,10 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
     removeTimers.current.add(timer)
   }
 
-  // Apply client-side title filtering when a search query is supplied.
-  const filtered = searchQuery
-    ? conversations.filter((c) =>
-        c.title.toLowerCase().includes(searchQuery.toLowerCase())
-      )
-    : conversations
-
   // 按 projectPath 分组；当前目录即使没有会话也显示为一个空分组。
   const groups = useMemo(() => {
     const map = new Map<string, Array<(typeof conversations)[number]>>()
-    for (const c of filtered) {
+    for (const c of conversations) {
       const key = c.projectPath ?? GLOBAL_KEY
       if (!map.has(key)) map.set(key, [])
       map.get(key)!.push(c)
@@ -99,7 +87,7 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
       isCurrent: key !== GLOBAL_KEY && key === currentProjectPath,
       items: map.get(key)!,
     }))
-  }, [filtered, currentProjectPath])
+  }, [conversations, currentProjectPath])
 
   const toggle = (key: string) => {
     setCollapsed((prev) => {
@@ -154,15 +142,6 @@ export function ConversationList({ searchQuery }: ConversationListProps) {
         <p className="text-sm text-muted-foreground">
           还没有对话，点击上方按钮开始
         </p>
-      </div>
-    )
-  }
-
-  // ── No search results ────────────────────────────────────────────────
-  if (filtered.length === 0) {
-    return (
-      <div className="flex flex-1 items-center justify-center px-4 text-center">
-        <p className="text-sm text-muted-foreground">未找到匹配的对话</p>
       </div>
     )
   }

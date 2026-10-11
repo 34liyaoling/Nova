@@ -14,7 +14,6 @@ import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
-import { EmptyState } from './EmptyState'
 import { FileChangeCard } from './FileChangeCard'
 import { ApprovalCard } from '@/components/tools/ApprovalCard'
 import { splitRuns } from './StepTimeline'
@@ -198,16 +197,8 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   }, [hasOlder, isLoadingOlder, triggerLoadOlder])
 
   // ── Empty state ────────────────────────────────────────────────────────
-  // 与「未选中会话」共用同一个空态组件：空状态只该有一种面孔。此前这里另有一套
-  // 「开始新的对话」+「在下方输入框中输入你的问题」，与 ChatView 那套互相冲突，
-  // 用户看到哪一套取决于有没有选中会话。
-  if (!hasMessages && !showStreaming) {
-    return (
-      <div className="flex h-full flex-col">
-        <EmptyState />
-      </div>
-    )
-  }
+  // 空态（无消息且未流式）不在这里渲染：ChatView 会整块让给 <EmptyState />，
+  // 并把输入框居中注入。MessageList 只在「有消息 / 正在流式」时被挂载。
 
   return (
     <div className="relative h-full">

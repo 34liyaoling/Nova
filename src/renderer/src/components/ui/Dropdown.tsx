@@ -271,7 +271,10 @@ export function Dropdown({
         )}
       >
         {item.icon && <span className="shrink-0">{item.icon}</span>}
-        <span className="min-w-0 flex-1 text-left">{item.label}</span>
+        {/* 不换行 + 不设 min-w-0：标签撑住自身宽度，面板宽度由最长的一行决定。
+            此前是 min-w-0 flex-1（可被压缩）+ 面板固定 min-w，遇到「切换开发人员工具
+            + Ctrl+Shift+I」这种长行会被挤成三行换行，同组条目宽窄不一。 */}
+        <span className="flex-1 whitespace-nowrap text-left">{item.label}</span>
         {item.shortcut && (
           // 快捷键胶囊：'Ctrl+Z' → [Ctrl] + [Z]。与设计 token 一致（muted 底 + 圆角 + 小号字）。
           <span className="ml-2 flex shrink-0 items-center gap-0.5">

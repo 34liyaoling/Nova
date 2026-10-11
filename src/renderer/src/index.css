@@ -321,6 +321,7 @@
   .motion-hero-in-2 { animation-delay: 70ms; }
   .motion-hero-in-3 { animation-delay: 140ms; }
   .motion-hero-in-4 { animation-delay: 210ms; }
+  .motion-hero-in-5 { animation-delay: 280ms; }
 
   /* ────────────────────────────────────────────────────────────────────────
      折叠原语：grid-template-rows 0fr → 1fr
@@ -404,7 +405,9 @@
 
   .nova-flow-line {
     fill: none;
-    stroke: #fff;
+    /* 描边用应用图标同族的蓝→青渐变（定义见 EmptyState 的 <linearGradient id="nova-flow-grad">），
+       并整体调浅 —— 深色照搬会在白画布上太抢眼。 */
+    stroke: url(#nova-flow-grad);
     /* 1.5px：略宽于 1px 格线，亮段经过时能干净地盖住那一小截 */
     stroke-width: 1.5;
     stroke-linecap: round;
@@ -756,7 +759,8 @@
      副作用，所以这里要连延迟一起归零（全局兜底只改了时长，没动延迟）。 */
   .motion-hero-in-2,
   .motion-hero-in-3,
-  .motion-hero-in-4 {
+  .motion-hero-in-4,
+  .motion-hero-in-5 {
     animation-delay: 0ms !important;
   }
 
