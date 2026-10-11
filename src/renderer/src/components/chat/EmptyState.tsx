@@ -181,7 +181,7 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
           ) : null}
 
           {/* ── 起点：编号索引式卡片，紧跟输入框/说明下方 ──────────────── */}
-          <div className={cn('mt-10 w-full', stepAt(5))}>
+          <div className={cn('mt-10 w-full text-left', stepAt(5))}>
             {/* 只有标签，不再拖一条到右端的发丝线（用户要求去掉） */}
             <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
               快速开始
