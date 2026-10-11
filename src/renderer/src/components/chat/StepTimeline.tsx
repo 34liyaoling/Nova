@@ -1,4 +1,5 @@
 import { type FC } from 'react'
+import { Sparkles } from 'lucide-react'
 import { parseToolCalls, type ParsedToolCall } from '@/utils/toolCalls'
 import type { Message } from '@shared/types'
 import type {
@@ -12,6 +13,7 @@ import { ReasoningPanel } from './ReasoningPanel'
 import { ToolCallCard, type ToolCallStatus } from '../tools/ToolCallCard'
 import { TimelineStep } from './TimelineStep'
 import { AgentCard } from './AgentCard'
+import { cn } from '@/utils/cn'
 
 // ──────────────────────────────────────────────────────────────────────────
 // Step model — the ordered units of a single assistant message:
@@ -360,8 +362,22 @@ export const StepTimeline: FC<StepTimelineProps> = ({
             className={isLast ? 'motion-step-in' : undefined}
             {...selectProps}
           >
-            {/* 只有末尾那段正在生长的正文才算流式；据此决定是否暂缓代码高亮 */}
-            <MarkdownRenderer content={step.content} streaming={isStreaming && isLast} />
+            {/* 「回答」图标行顶格（标题层），正文缩进一级（内容层，Python 式层级） */}
+            <div className="mb-1 flex items-center gap-2 py-1">
+              <Sparkles
+                className={cn(
+                  'h-3.5 w-3.5 shrink-0',
+                  isStreaming && isLast ? 'text-foreground' : 'text-muted-foreground'
+                )}
+              />
+              <span className="text-xs font-medium text-muted-foreground">
+                {isStreaming && isLast ? '回答中…' : '回答'}
+              </span>
+            </div>
+            <div className="pl-6">
+              {/* 只有末尾那段正在生长的正文才算流式；据此决定是否暂缓代码高亮 */}
+              <MarkdownRenderer content={step.content} streaming={isStreaming && isLast} />
+            </div>
           </TimelineStep>
         )
       })}

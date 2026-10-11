@@ -26,7 +26,7 @@ export const ReasoningPanel: FC<ReasoningPanelProps> = ({ content, isStreaming }
   const toggleCollapse = () => setCollapsed((c) => !c)
 
   return (
-    <div className="my-1">
+    <div className="my-1 pl-6">
       <button
         type="button"
         onClick={toggleCollapse}
@@ -57,7 +57,7 @@ export const ReasoningPanel: FC<ReasoningPanelProps> = ({ content, isStreaming }
         />
       </button>
 
-      <Collapse open={!collapsed} className="pl-6">
+      <Collapse open={!collapsed}>
         <pre className="whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 text-[13px] italic leading-relaxed text-muted-foreground">
           {content}
         </pre>

@@ -38,67 +38,17 @@ export interface TimelineStepProps {
 }
 
 export const TimelineStep: FC<TimelineStepProps> = ({
-  seqIndex,
   title,
   collapsible = false,
-  isStreaming = false,
-  onSelect,
-  selected = false,
   className,
   children,
 }) => {
   const [open, setOpen] = useState(true)
-  const number = String(seqIndex + 1).padStart(2, '0')
   const showCollapse = collapsible && Boolean(title)
 
   return (
-    <div className={cn('flex gap-2.5', className)}>
-      {/* ── Left rail: 等宽序号 gutter（点击 = 交右栏检视）─────────────────
-          序号本身就是「这一步」的标记，所以它才是检视入口 —— 步骤正文里全是可点的
-          折叠按钮与链接，把整块包成按钮会互相打架。 */}
-      <div className="flex w-5 shrink-0 justify-end pt-1">
-        {onSelect ? (
-          <button
-            type="button"
-            onClick={onSelect}
-            aria-pressed={selected}
-            aria-label="在右栏查看这一步"
-            title="在右栏查看这一步"
-            className={cn(
-              'rounded px-0.5 py-0.5 transition-colors duration-fast ease-standard',
-              'hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
-              selected ? 'text-primary' : 'text-muted-foreground/50 hover:text-foreground'
-            )}
-          >
-            <span
-              className={cn(
-                'font-mono text-[10px] leading-none tabular-nums',
-                isStreaming && 'animate-pulse'
-              )}
-            >
-              {number}
-            </span>
-          </button>
-        ) : (
-          <span
-            className={cn(
-              'px-0.5 py-0.5 font-mono text-[10px] leading-none tabular-nums',
-              selected ? 'text-primary' : 'text-muted-foreground/50',
-              isStreaming && 'animate-pulse'
-            )}
-          >
-            {number}
-          </span>
-        )}
-      </div>
-
-      {/* ── Content block: border-l 形成连续脊线 ─────────────────────────── */}
-      <div
-        className={cn(
-          'min-w-0 flex-1 border-l pb-4 pl-3.5',
-          selected ? 'border-primary/50' : 'border-border'
-        )}
-      >
+    <div className={cn('min-w-0', className)}>
+      <div className="pb-4">
         {title ? (
           <div className="mb-1 flex items-center gap-1">
             <span className="text-sm font-medium text-foreground">{title}</span>

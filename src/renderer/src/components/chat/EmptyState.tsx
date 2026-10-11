@@ -1,6 +1,5 @@
 import type { FC, ReactNode } from 'react'
 import { AppWindow, ArrowUpRight, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
-import { IconModeCode } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 
 /**
@@ -152,12 +151,10 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
             </span>
           </div>
 
-          {/* ── 标题行：模式图标 + 衬线大字 ─────────────────────────────
-              图标是「Start Design」的模式身份锚点（与侧栏 Design 胶囊同一个
-              IconModeCode，两处自洽）。图标直接贴左缘（不再套 44px 透明盒），
-              让标题行的最左墨迹与报头竖条/说明/卡片同处一条左轴。 */}
-          <div className={cn('mt-5 flex items-center gap-3', stepAt(2))}>
-            <IconModeCode className="h-6 w-6 shrink-0 text-foreground" />
+          {/* ── 标题行：衬线大字 ─────────────────────────────────────────
+              原先标题左侧有一个 IconModeCode 模式图标（与侧栏 Design 胶囊同款），
+              用户要求去掉，现仅保留文字标题。 */}
+          <div className={cn('mt-5 flex items-center', stepAt(2))}>
             <h1 className="font-serif text-4xl font-semibold leading-[1.1] tracking-tight text-foreground">
               Start Design
             </h1>
