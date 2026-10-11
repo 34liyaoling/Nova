@@ -36,6 +36,44 @@ const QUICK_STARTS = [
   },
 ]
 
+/** 底纹流光的网格步长，必须与 index.css 里 `.nova-canvas-texture` 的
+ *  `background-size: 32px 32px` 一致，亮段才能正好落在格线上。 */
+const FLOW_STEP = 32
+/** 亮段绘制范围（px）：够大即可，超出部分由 SVG 自身裁掉。 */
+const FLOW_SPAN_X = 2560
+const FLOW_SPAN_Y = 1440
+/** 分组数：同一方向的亮段按 `i % FLOW_GROUPS` 分成若干组，组间给不同
+ *  animation-delay。不分组的后果是同一方向所有亮段同相位 —— 会连成一排
+ *  「竖条/横条」整体平移，读起来像跑马灯而不是光在网格里流动。 */
+const FLOW_GROUPS = 6
+
+/**
+ * 生成「沿格线流动的亮段」的 path 数据。
+ *
+ * 网格线在 CSS 里位于 `k * 32 px` 处、线宽 1px，所以取 `k * 32 + 0.5` 作中心，
+ * 1.3px 的描边刚好压在线上。每根线是独立子路径，dash 相位会在子路径起点重置，
+ * 因此靠分组 + 不同延迟把相位错开。
+ */
+function buildFlowPaths(kind: 'rows' | 'cols'): { d: string; delay: number }[] {
+  const groups: string[][] = Array.from({ length: FLOW_GROUPS }, () => [])
+  let i = 0
+  if (kind === 'rows') {
+    for (let y = 0.5; y < FLOW_SPAN_Y; y += FLOW_STEP) {
+      groups[i % FLOW_GROUPS].push(`M0 ${y}H${FLOW_SPAN_X}`)
+      i++
+    }
+  } else {
+    for (let x = 0.5; x < FLOW_SPAN_X; x += FLOW_STEP) {
+      groups[i % FLOW_GROUPS].push(`M${x} 0V${FLOW_SPAN_Y}`)
+      i++
+    }
+  }
+  return groups.map((segs, g) => ({ d: segs.join(''), delay: g * 1.5 }))
+}
+
+const FLOW_ROWS = buildFlowPaths('rows')
+const FLOW_COLS = buildFlowPaths('cols')
+
 export interface EmptyStateProps {
   /** 入场渐显：标签 → 标题 → 说明 → 起点卡片依次错峰出现。只给新建任务态开。 */
   animate?: boolean
@@ -74,6 +112,31 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
           没有任何尺度参照，大屏上会空且「飘」；铺一层极淡网格后版面才有落脚的
           底面。纯装饰，不参与命中测试。 */}
       <div aria-hidden className="nova-canvas-texture pointer-events-none absolute inset-0" />
+
+      {/* 沿格线流动的亮段（网格本身不动，见 index.css `.nova-canvas-flow`）。
+          必须画在底纹层**之外**：底纹层带 opacity 0.5，白色亮段若在那层里会被
+          一起压暗，等于没有。亮段取白色（无色），经过处把那一小截格线「点亮」。 */}
+      <svg
+        aria-hidden
+        className="nova-canvas-flow pointer-events-none absolute inset-0 h-full w-full"
+      >
+        {FLOW_ROWS.map((p, i) => (
+          <path
+            key={`flow-row-${i}`}
+            className="nova-flow-line nova-flow-line--x"
+            d={p.d}
+            style={{ animationDelay: `-${p.delay}s` }}
+          />
+        ))}
+        {FLOW_COLS.map((p, i) => (
+          <path
+            key={`flow-col-${i}`}
+            className="nova-flow-line nova-flow-line--y"
+            d={p.d}
+            style={{ animationDelay: `-${p.delay}s` }}
+          />
+        ))}
+      </svg>
 
       {/* 版面区独立滚动：窗口矮的时候内容整体上移即可，不会把底部输入框顶出可视区。 */}
       <div className="relative min-h-0 flex-1 overflow-y-auto">

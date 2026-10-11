@@ -370,16 +370,62 @@
      mask 把网格向上收口 —— 不收口的话，网格会在画布四边被硬切成直线，反而
      多出四条「假边框」。
 
-     色值沿用 --border，浅深两套主题自动跟随；opacity 控制在 0.5 附近，让它
-     只在余光里可辨，不与正文争注意力。 */
+     色值沿用 --border，浅深两套主题自动跟随。
+     线条浓度从 /0.5 提到实色、层 opacity 从 0.5 提到 0.75：流动的亮段是**白色**，
+     而白色在纯白画布上唯一能被看见的方式就是把经过的格线「抹白」—— 格线越淡，
+     亮段越不可见（实测 0.5 时肉眼基本看不出）。0.75 是「格线仍算清淡、又刚好
+     撑得住亮段」的档位；觉得网格偏重就往回调这个 opacity。 */
   .nova-canvas-texture {
     background-image:
-      linear-gradient(to right, rgb(var(--border) / 0.5) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(var(--border) / 0.5) 1px, transparent 1px);
+      linear-gradient(to right, rgb(var(--border)) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(var(--border)) 1px, transparent 1px);
     background-size: 32px 32px;
-    opacity: 0.5;
+    opacity: 0.75;
     -webkit-mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
     mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
+  }
+
+  /* ── 沿格线流动的亮段（网格本身完全不动）─────────────────────────────
+     把光「沿网格传导」：白色短亮段分别沿横向格线向右、竖向格线向下缓慢流过，
+     经过处把那一小截格线点亮。几何由 EmptyState 里的 SVG path 给出（每根线
+     一条子路径、`0.5px` 偏移压在 1px 格线中心），这里只负责描边样式与动画。
+
+     为什么用 SVG 而不是再叠一层 CSS 背景：要让亮段「沿单根线走」，需要
+     「1px 行/列 ∩ 沿线虚线」两个方向的交集，纯 background 的 linear-gradient
+     表达不了（blend 模式对透明区不做交运算），只能靠 mask 交集或 SVG。
+
+     描边用白色（无色）；dash 用 round 线帽把端头磨圆，避免硬切口看起来像
+     「格线断了」而不是「光流过」。 */
+  .nova-canvas-flow {
+    /* 与底纹同一套收口：否则深色主题下亮段会一直画到画布底部 */
+    -webkit-mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
+    mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
+  }
+
+  .nova-flow-line {
+    fill: none;
+    stroke: #fff;
+    /* 1.5px：略宽于 1px 格线，亮段经过时能干净地盖住那一小截 */
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    /* 亮段 52px、间隔 116px；周期 168px，keyframes 位移必须正好等于一个周期才能无缝循环 */
+    stroke-dasharray: 52 116;
+  }
+
+  /* 横向向右（周期 168px / 7s ≈ 24px/s）、纵向向下（168px / 11s ≈ 15px/s）：
+     两个方向速度不同，避免整体看成一个斜向平移。 */
+  .nova-flow-line--x {
+    animation: novaFlow 7s linear infinite;
+  }
+
+  .nova-flow-line--y {
+    animation: novaFlow 11s linear infinite;
+  }
+
+  @keyframes novaFlow {
+    to {
+      stroke-dashoffset: -168;
+    }
   }
 
   /* ── AI 正文排版（prose-chat）───────────────────────────────────────────
@@ -712,6 +758,13 @@
   .motion-hero-in-3,
   .motion-hero-in-4 {
     animation-delay: 0ms !important;
+  }
+
+  /* 底纹流光：这里不能只靠全局兜底改时长 —— 动画一收，dash 会停在初始相位，
+     结果是「格线上多出一排静态白短段」，比网格本身还扎眼。直接整层不显示
+     （底纹网格仍在，它本身是静态的）。 */
+  .nova-canvas-flow {
+    display: none;
   }
 
   /* 区分：只有「传达还在进行」的进度类指示器才在上面豁免（如 .animate-spin /
