@@ -120,23 +120,6 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
         aria-hidden
         className="nova-canvas-flow pointer-events-none absolute inset-0 h-full w-full"
       >
-        {/* 流光配色取自应用图标（蓝 → 青 → 蒂芙尼绿），整体调浅：一是图标是深色
-            玻璃质感、直接照搬会太抢眼，二是浅色亮段在白画布上更容易读成「微光」
-            而不是「彩色虚线」。userSpaceOnUse + 固定跨度，让左半偏蓝、右半偏青。 */}
-        <defs>
-          <linearGradient
-            id="nova-flow-grad"
-            gradientUnits="userSpaceOnUse"
-            x1="0"
-            y1="0"
-            x2="1600"
-            y2="900"
-          >
-            <stop offset="0%" stopColor="#7dd3fc" stopOpacity="0.62" />
-            <stop offset="55%" stopColor="#67e8f9" stopOpacity="0.6" />
-            <stop offset="100%" stopColor="#5eead4" stopOpacity="0.6" />
-          </linearGradient>
-        </defs>
         {FLOW_ROWS.map((p, i) => (
           <path
             key={`flow-row-${i}`}
