@@ -3,6 +3,7 @@ import {
   PanelLeft,
   PanelLeftOpen,
   Search,
+  MoreHorizontal,
   Undo2,
   Redo2,
   Scissors,
@@ -153,9 +154,19 @@ export function AppMenuBar() {
     { label: '关于', icon: <Info className="h-4 w-4" />, onClick: () => void showAbout() },
   ]
 
-  const menuTrigger = (label: string) => (
-    <span className={cn(btnBase, 'px-2')}>{label}</span>
-  )
+  // 编辑 / 查看 / 帮助 三组合并成同一个面板；组间用分隔线 + header 行交代「这一组
+  // 是什么」。原先是三个文字菜单（编辑(E)/查看(V)/帮助(H)）——那是 Trae / Windows
+  // 菜单栏的形态，用户已确认换掉。
+  const menuItems: DropdownItem[] = [
+    { header: '编辑', label: '', onClick: noop },
+    ...editItems,
+    { separator: true, label: '', onClick: noop },
+    { header: '查看', label: '', onClick: noop },
+    ...viewItems,
+    { separator: true, label: '', onClick: noop },
+    { header: '帮助', label: '', onClick: noop },
+    ...helpItems,
+  ]
 
   return (
     // no-drag：顶栏是窗口拖拽区，这里必须显式让开，否则按钮点不动。
@@ -186,25 +197,17 @@ export function AppMenuBar() {
         <Search className="h-4 w-4" />
       </button>
 
-      {/* 3/4/5. 编辑 / 查看 / 帮助 */}
-      {/* preserveFocus：编辑菜单的撤销/复制/粘贴要作用于当前聚焦的输入控件，
-          因此菜单不能把焦点抢走。 */}
+      {/* 3. 更多（编辑 / 查看 / 帮助）—— 三个文字菜单合并为一个 ⋯ 分组面板。
+          preserveFocus：编辑组里的撤销/复制/粘贴要作用于当前聚焦的输入控件，
+          因此面板不能把焦点抢走。 */}
       <Dropdown
-        trigger={menuTrigger('编辑(E)')}
-        items={editItems}
-        panelClassName="min-w-[220px]"
-        preserveFocus
-      />
-      <Dropdown
-        trigger={menuTrigger('查看(V)')}
-        items={viewItems}
-        panelClassName="min-w-[220px]"
-        preserveFocus
-      />
-      <Dropdown
-        trigger={menuTrigger('帮助(H)')}
-        items={helpItems}
-        panelClassName="min-w-[240px]"
+        trigger={
+          <span className={cn(btnBase, 'w-7 justify-center')}>
+            <MoreHorizontal className="h-4 w-4" />
+          </span>
+        }
+        items={menuItems}
+        panelClassName="min-w-[240px] max-h-[70vh] overflow-y-auto"
         preserveFocus
       />
     </div>

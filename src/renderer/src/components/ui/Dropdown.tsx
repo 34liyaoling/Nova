@@ -35,6 +35,12 @@ export interface DropdownItem {
    * 用于尚未实现的功能占位（如「显示更新日志」）。
    */
   disabled?: boolean
+  /**
+   * 分组标题行（可选）：渲染为非交互的小标题（等宽小字 + 字母间距），仅作视觉分组，
+   * 与 separator 不同 —— separator 是纯分隔线，header 是带文字的分组标签。多个菜单
+   * 合并成一个面板时用它在组之间交代「这一组是什么」。header 行不参与键盘导航。
+   */
+  header?: string
 }
 
 export interface DropdownProps {
@@ -320,7 +326,15 @@ export function Dropdown({
           )}
         >
           {items.map((item, index) =>
-            item.separator ? (
+            item.header ? (
+              // 分组标题：非交互，等宽小字 + 字母间距，与行内容拉开层级。
+              <div
+                key={index}
+                className="px-3 pb-1 pt-2 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground/70"
+              >
+                {item.header}
+              </div>
+            ) : item.separator ? (
               <div key={index} role="separator" className="my-1 h-px bg-border" />
             ) : (
               <div
