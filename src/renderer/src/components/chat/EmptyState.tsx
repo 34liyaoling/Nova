@@ -140,10 +140,9 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
 
       {/* 版面区独立滚动：窗口矮的时候内容整体上移即可，不会把底部输入框顶出可视区。 */}
       <div className="relative min-h-0 flex-1 overflow-y-auto">
-        {/* 中轴对称：items-center 水平居中、justify-center 垂直居中（配合 min-h-full，
-            整组在画布上下留白均分）。text-center 让说明/标签居中，输入框区块再用
-            text-left 把对齐还原 —— 否则输入框里打出来的多行文字也会被居中。 */}
-        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-6 py-10 text-center md:px-10">
+        {/* 左对齐轴：items-start/text-left 让报头/标题/说明一律贴左缘，justify-center
+            仍保持整组垂直居中（配合 min-h-full，上下留白均分）。 */}
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-start justify-center px-6 py-10 text-left md:px-10">
           {/* ── 报头：主色短竖条 + 等宽小标签 ─────────────────────────── */}
           <div className={cn('flex items-center gap-3', stepAt(1))}>
             <span className="h-4 w-[3px] rounded-full bg-primary" />
