@@ -1,5 +1,6 @@
 import { useMemo, useState, type FC } from 'react'
-import { AlertTriangle, ChevronRight } from 'lucide-react'
+import { Cpu, AlertTriangle, ChevronRight } from 'lucide-react'
+import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message } from '@shared/types'
@@ -23,29 +24,19 @@ const formatTime = (iso: string): string => {
   }
 }
 
-/** kicker 分隔点：等宽小字里的分隔一律用它，避免各处的 · 字号不一致。 */
-const Dot: FC = () => <span className="text-muted-foreground/40">·</span>
-
-/**
- * 用户消息 —— 左对齐「提问」块。
- *
- * 原先与主流聊天产品一样是右对齐灰气泡（rounded-2xl rounded-br-md bg-secondary）。
- * 这里改成一条带左侧主色竖线的块 + 一行等宽 kicker（提问 · 14:32），与助手的
- * 「回答」回合共用同一条左轴 —— 这是整页最强的一处「去 chatbot 感」。
- */
 const UserMessage: FC<{ message: Message }> = ({ message }) => (
-  <div className="fade-in">
-    <div className="flex items-center gap-2">
-      <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-        提问
-      </span>
-      <span className="font-mono text-[10px] tabular-nums text-muted-foreground/60">
-        {formatTime(message.createTime)}
-      </span>
-    </div>
-    <div className="mt-2 whitespace-pre-wrap break-words rounded-r-lg border-l-2 border-primary bg-surface-sunken px-3.5 py-2.5 text-sm leading-relaxed text-foreground">
+  <div className="flex flex-col items-end gap-1 fade-in">
+    <div
+      className={cn(
+        'max-w-[80%] whitespace-pre-wrap break-words',
+        'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground'
+      )}
+    >
       {message.content}
     </div>
+    <span className="text-xs text-muted-foreground">
+      {formatTime(message.createTime)}
+    </span>
   </div>
 )
 
@@ -120,79 +111,73 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   if (steps.length === 0) {
     if (!interrupted || !first) return null
     return (
-      <div className="flex items-center gap-1.5 fade-in">
-        <span className="font-mono text-[11px] text-muted-foreground">回答</span>
-        <Dot />
-        <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-          {formatTime(first.createTime)}
-        </span>
-        <span className="flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-500">
-          <AlertTriangle className="h-3 w-3" />
-          已中断
-        </span>
+      <div className="flex flex-col gap-1 fade-in">
+        <div className="flex items-start gap-2.5">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+            <Cpu className="h-3.5 w-3.5 text-foreground" />
+          </div>
+          <div className="flex items-center gap-2 pt-2">
+            <span className="text-xs text-muted-foreground">
+              {formatTime(first.createTime)}
+            </span>
+            <span className="flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-500">
+              <AlertTriangle className="h-3 w-3" />
+              已中断
+            </span>
+          </div>
+        </div>
       </div>
     )
   }
 
   return (
     <div className="flex flex-col gap-1 fade-in">
-      {/* 回合头：一行等宽 kicker（取代原圆形 Cpu 头像）。头像在同类产品里用来标
-          「这是助手」，但每回合一个圆点串起来正是最像 chatbot 的地方；换成编辑式
-          的等宽 kicker 后与空态页的报头同族。 */}
-      {!isStreaming && (durationMs != null || collapsible) ? (
-        <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-          {collapsible ? (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              title={expanded ? '收起执行过程' : '展开执行过程'}
-              className="flex items-center gap-1.5 transition-colors duration-fast ease-standard hover:text-foreground"
-            >
-              <ChevronRight
-                className={cn(
-                  'h-3.5 w-3.5 shrink-0 transition-transform duration-fast ease-standard',
-                  expanded && 'rotate-90'
-                )}
-              />
-              <span>回答</span>
-              {durationMs != null ? (
-                <>
-                  <Dot />
-                  <span>用时 {formatDuration(durationMs)}</span>
-                </>
-              ) : null}
-              {processSummary ? (
-                <>
-                  <Dot />
-                  <span className="text-muted-foreground/70">{processSummary}</span>
-                </>
-              ) : null}
-            </button>
-          ) : (
-            <span className="flex items-center gap-1.5">
-              <span>回答</span>
-              {durationMs != null ? (
-                <>
-                  <Dot />
-                  <span>用时 {formatDuration(durationMs)}</span>
-                </>
-              ) : null}
-            </span>
-          )}
+      <div className="flex items-start gap-2.5">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+          <Cpu className="h-3.5 w-3.5 text-foreground" />
         </div>
-      ) : null}
-      <div key={collapsed ? 'collapsed' : 'expanded'} className="motion-pop-in">
-        <StepTimeline
-          steps={visible.map((p) => p.step)}
-          stepIndices={visible.map((p) => p.index)}
-          runKey={runKey}
-          selectedIndex={selectedIndex}
-          onInspectStep={inspectStep}
-          isStreaming={isStreaming}
-        />
+        <div className="min-w-0 flex-1 pt-0.5">
+          {!isStreaming && (durationMs != null || collapsible) ? (
+            <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              {collapsible ? (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  title={expanded ? '收起执行过程' : '展开执行过程'}
+                  className="flex items-center gap-1.5 transition-colors duration-fast ease-standard hover:text-foreground"
+                >
+                  <ChevronRight
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0 transition-transform duration-fast ease-standard',
+                      expanded && 'rotate-90'
+                    )}
+                  />
+                  <span className="font-mono">
+                    {durationMs != null ? `用时 ${formatDuration(durationMs)}` : '已完成'}
+                  </span>
+                  {processSummary ? (
+                    <span className="text-muted-foreground/70">· {processSummary}</span>
+                  ) : null}
+                </button>
+              ) : (
+                <span className="font-mono">用时 {durationMs != null ? formatDuration(durationMs) : '—'}</span>
+              )}
+            </div>
+          ) : null}
+          <div key={collapsed ? 'collapsed' : 'expanded'} className="motion-pop-in">
+            <StepTimeline
+              steps={visible.map((p) => p.step)}
+              stepIndices={visible.map((p) => p.index)}
+              runKey={runKey}
+              selectedIndex={selectedIndex}
+              onInspectStep={inspectStep}
+              isStreaming={isStreaming}
+            />
+          </div>
+        </div>
       </div>
-      <div className="flex items-center gap-2">
-        <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+      <div className="flex items-center gap-2 pl-9">
+        <span className="text-xs text-muted-foreground">
           {first ? formatTime(first.createTime) : ''}
         </span>
         {interrupted && (
@@ -211,6 +196,9 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
 
   return (
     <div className="flex items-start gap-2.5 fade-in">
+      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+        <IconToolGeneric className="h-3.5 w-3.5 text-foreground" />
+      </div>
       <div className="min-w-0 flex-1 rounded-lg border border-accent/40 bg-accent/20 shadow-elevation-1">
         <button
           type="button"
