@@ -75,11 +75,11 @@ const FLOW_ROWS = buildFlowPaths('rows')
 const FLOW_COLS = buildFlowPaths('cols')
 
 export interface EmptyStateProps {
-  /** 入场渐显：标签 → 标题 → 说明 → 输入框 → 起点卡片依次错峰出现。只给新建任务态开。 */
+  /** 入场渐显：标签 → 标题 → 说明 → 快速开始 → 输入框依次错峰出现。只给新建任务态开。 */
   animate?: boolean
   /**
-   * 输入框插槽：由调用方注入 `<ChatInput />`，渲染在「说明」与「快速开始」之间。
-   * 空态与会话态共用同一个 ChatInput 实例，只是位置不同（空态居中、会话态停底）。
+   * 输入框插槽：由调用方注入 `<ChatInput />`，渲染在「快速开始」下方（整组最末）。
+   * 空态与会话态共用同一个 ChatInput 实例，只是位置不同（空态随整组居中、会话态停底）。
    */
   input?: ReactNode
 }
@@ -89,11 +89,12 @@ export interface EmptyStateProps {
  *
  * 无会话、以及「会话已建立但还没有消息」，都由 ChatView 渲染它。
  *
- * ── 版面口径：中轴对称（Trae 式）────────────────────────────────────────
- * 报头 → 图标+标题 → 说明 → 输入框 → 快速开始，整组**水平居中 + 垂直居中**。
+ * ── 版面口径：居中列 + 列内左对齐 ────────────────────────────────────────
+ * 报头 → 图标+标题 → 说明 → 快速开始 → 输入框，内容列（max-w-3xl）水平居中、
+ * 整组垂直居中；列内文案一律贴左缘对齐。
  *
  * 改版早期这里是左对齐的「编辑式」版面、输入框停靠在画布底部；用户后来明确要求
- * 聊天框像 Trae Work 那样居中，故整组改回中轴。衬线标题、等宽小字、极淡图纸
+ * 聊天框像 Trae Work 那样居中，故整组改回居中列。衬线标题、等宽小字、极淡图纸
  * 网格这些「编辑式」元素保留 —— 换的是轴心，不是整套语言。
  */
 export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
@@ -172,17 +173,8 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
             一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，交付生产级代码产物。
           </p>
 
-          {/* ── 输入框（调用方注入）：与会话态共用一个 ChatInput，它自带 px-4 内边距；
-              这里用等量负外边距把内边距换回来，让输入框左右描边与上方说明、下方卡片的
-              左轴齐平（否则会整体内缩 16px，看着「不齐」）。 ── */}
-          {input ? (
-            <div className={cn('mt-8 -mx-4 w-[calc(100%+2rem)] text-left', stepAt(4))}>
-              {input}
-            </div>
-          ) : null}
-
-          {/* ── 起点：编号索引式卡片，紧跟输入框/说明下方 ──────────────── */}
-          <div className={cn('mt-10 w-full text-left', stepAt(5))}>
+          {/* ── 起点：编号索引式卡片，紧跟说明下方（居中的主体块）────────── */}
+          <div className={cn('mt-10 w-full text-left', stepAt(4))}>
             {/* 只有标签，不再拖一条到右端的发丝线（用户要求去掉） */}
             <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
               快速开始
@@ -219,6 +211,15 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
               ))}
             </div>
           </div>
+
+          {/* ── 输入框（调用方注入）：放在快速开始下方、整组最末。与会话态共用一个
+              ChatInput，它自带 px-4 内边距；这里用等量负外边距把内边距换回来，让输入框
+              左右描边与上方卡片/说明的左轴齐平（否则会整体内缩 16px，看着「不齐」）。 ── */}
+          {input ? (
+            <div className={cn('mt-8 -mx-4 w-[calc(100%+2rem)] text-left', stepAt(5))}>
+              {input}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
