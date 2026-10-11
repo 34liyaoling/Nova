@@ -153,18 +153,16 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
 
           {/* ── 标题行：模式图标 + 衬线大字 ─────────────────────────────
               图标是「Start Design」的模式身份锚点（与侧栏 Design 胶囊同一个
-              IconModeCode，两处自洽）。重写时曾被删成纯文字报头，用户明确要求
-              找回，因此放在标题左侧原位 —— 要的是「图标回来」，不是整版回退。 */}
+              IconModeCode，两处自洽）。图标直接贴左缘（不再套 44px 透明盒），
+              让标题行的最左墨迹与报头竖条/说明/卡片同处一条左轴。 */}
           <div className={cn('mt-5 flex items-center gap-3', stepAt(2))}>
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
-              <IconModeCode className="h-6 w-6 text-foreground" />
-            </span>
+            <IconModeCode className="h-6 w-6 shrink-0 text-foreground" />
             <h1 className="font-serif text-4xl font-semibold leading-[1.1] tracking-tight text-foreground">
               Start Design
             </h1>
           </div>
 
-          {/* ── 说明：限宽后随中轴居中 ────────────────────────────────── */}
+          {/* ── 说明：限宽后仍贴左轴，保持与报头/标题同一左缘 ──────────── */}
           <p
             className={cn(
               'mt-4 max-w-md text-sm leading-relaxed text-muted-foreground',
@@ -174,9 +172,13 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
             一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，交付生产级代码产物。
           </p>
 
-          {/* ── 输入框（调用方注入）：居中版就落在标题正下方，与会话态同一个组件 ── */}
+          {/* ── 输入框（调用方注入）：与会话态共用一个 ChatInput，它自带 px-4 内边距；
+              这里用等量负外边距把内边距换回来，让输入框左右描边与上方说明、下方卡片的
+              左轴齐平（否则会整体内缩 16px，看着「不齐」）。 ── */}
           {input ? (
-            <div className={cn('mt-8 w-full text-left', stepAt(4))}>{input}</div>
+            <div className={cn('mt-8 -mx-4 w-[calc(100%+2rem)] text-left', stepAt(4))}>
+              {input}
+            </div>
           ) : null}
 
           {/* ── 起点：编号索引式卡片，紧跟输入框/说明下方 ──────────────── */}
