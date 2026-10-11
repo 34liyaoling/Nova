@@ -381,7 +381,7 @@
       linear-gradient(to right, rgb(var(--border)) 1px, transparent 1px),
       linear-gradient(to bottom, rgb(var(--border)) 1px, transparent 1px);
     background-size: 32px 32px;
-    opacity: 0.75;
+    opacity: 0.5;
     -webkit-mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
     mask-image: radial-gradient(130% 85% at 50% 0%, #000 18%, transparent 76%);
   }
