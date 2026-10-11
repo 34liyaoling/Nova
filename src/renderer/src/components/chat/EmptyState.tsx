@@ -1,5 +1,6 @@
 import type { FC } from 'react'
 import { AppWindow, ArrowUpRight, FolderSearch, Gamepad2, Terminal } from 'lucide-react'
+import { IconModeCode } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 
 /**
@@ -76,7 +77,11 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
 
       {/* 版面区独立滚动：窗口矮的时候内容整体上移即可，不会把底部输入框顶出可视区。 */}
       <div className="relative min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 py-10 md:px-10">
+        {/* justify-center：整组（报头 → 标题 → 说明 → 快速开始）垂直居中，留白在
+            上下均分。此前靠快速开始块的 mt-auto 把它压到列底，中间被撑出一大片空洞
+            （说明与卡片之间）。居中后不再有中部空洞，且因为整体仍是左对齐，不会退回
+            Trae 那种中轴对称的落地页观感。 */}
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-6 py-10 md:px-10">
           {/* ── 报头：主色短竖条 + 等宽小标签 ─────────────────────────── */}
           <div className={cn('flex items-center gap-3', stepAt(1))}>
             <span className="h-4 w-[3px] rounded-full bg-primary" />
@@ -85,15 +90,18 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
             </span>
           </div>
 
-          {/* ── 标题：衬线大字，全应用唯一的 display 级字号 ──────────── */}
-          <h1
-            className={cn(
-              'mt-5 font-serif text-4xl font-semibold leading-[1.1] tracking-tight text-foreground',
-              stepAt(2)
-            )}
-          >
-            Start Design
-          </h1>
+          {/* ── 标题行：模式图标 + 衬线大字 ─────────────────────────────
+              图标是「Start Design」的模式身份锚点（与侧栏 Design 胶囊同一个
+              IconModeCode，两处自洽）。重写时曾被删成纯文字报头，用户明确要求
+              找回，因此放在标题左侧原位 —— 要的是「图标回来」，不是整版回退。 */}
+          <div className={cn('mt-5 flex items-center gap-3', stepAt(2))}>
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl">
+              <IconModeCode className="h-6 w-6 text-foreground" />
+            </span>
+            <h1 className="font-serif text-4xl font-semibold leading-[1.1] tracking-tight text-foreground">
+              Start Design
+            </h1>
+          </div>
 
           {/* ── 说明：左对齐、限宽，与标题同一条左轴 ──────────────────── */}
           <p
@@ -105,11 +113,10 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false }) => {
             一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，交付生产级代码产物。
           </p>
 
-          {/* ── 起点：编号索引式卡片。mt-auto 把它压到版面下沿，与顶部报头形成
-                 上下呼应；窗口变矮时 mt-auto 自动失效，退化为常规流式排布。
-                 mt-auto 不能省：少了它，大屏上四张卡会紧贴说明文字，下方留出
-                 一大片空白。 */}
-          <div className={cn('mt-auto pt-10', stepAt(4))}>
+          {/* ── 起点：编号索引式卡片。紧跟说明下方（mt-10），不再用 mt-auto 压到
+                 列底 —— 那会在说明与卡片之间撑出一大片空洞。整组垂直居中后，
+                 留白只出现在整组的上方与下方。 */}
+          <div className={cn('mt-10', stepAt(4))}>
             <div className="flex items-center gap-3">
               <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
                 快速开始
