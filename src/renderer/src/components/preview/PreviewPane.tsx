@@ -17,7 +17,7 @@ import {
   type InspectedStepData,
   type InspectedToolInfo,
 } from '@/stores/chatStore'
-import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
+import { FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import {
   toolActionIcon,
   IconArtifact,
@@ -40,6 +40,7 @@ import {
   splitRuns,
   toInspectedStep,
   LIVE_RUN_KEY,
+  type TimelineStepData,
 } from '@/components/chat/StepTimeline'
 import type { Message } from '@shared/types'
 
@@ -83,37 +84,99 @@ interface DerivedArtifact {
   path?: string
   command?: string
   result?: string
+  /**
+   * 来源步骤的定位键：回合稳定键 + 该步在回合**完整步骤序列**中的序号。
+   * 点卡片时按这两个值把正文滚回这一步（见 chatStore.focusStepAt）。
+   */
+  runKey: string
+  index: number
 }
 
-function deriveArtifacts(messages: Message[]): DerivedArtifact[] {
-  // Map toolCallId → its result message (sibling `role:'tool'` rows).
-  const resultsByCall = new Map<string, string>()
-  for (const m of messages) {
-    if (m.role === 'tool' && m.toolCallId && m.content) {
-      resultsByCall.set(m.toolCallId, m.content)
-    }
+/**
+ * 把一处工具步骤折成一张产物卡片。
+ * 结果直接取步骤上的 result —— buildRunSteps 已按 toolCallId 配好，不再自己配一次。
+ */
+function toArtifact(
+  runKey: string,
+  index: number,
+  step: Extract<TimelineStepData, { kind: 'tool' }>
+): DerivedArtifact {
+  const artifact: DerivedArtifact = {
+    label: getToolLabel(step.call.name),
+    runKey,
+    index,
   }
+  if (FILE_PATH_TOOLS.has(step.call.name)) {
+    artifact.path = extractArg(step.call.argumentsText, ['path'])
+  }
+  if (CMD_TOOLS.has(step.call.name)) {
+    artifact.command = extractArg(step.call.argumentsText, ['command', 'cwd'])
+  }
+  artifact.result = step.result
+  return artifact
+}
 
+/**
+ * 把一段步骤序列折成产物卡片，步骤序号即卡片上的定位序号。
+ */
+function toolArtifacts(
+  runKey: string,
+  steps: TimelineStepData[]
+): DerivedArtifact[] {
   const out: DerivedArtifact[] = []
-  for (const m of messages) {
-    if (m.role !== 'assistant' || !m.toolCalls) continue
-    for (const call of parseToolCalls(m.toolCalls)) {
-      const artifact: DerivedArtifact = { label: getToolLabel(call.name) }
-      if (FILE_PATH_TOOLS.has(call.name)) {
-        artifact.path = extractArg(call.argumentsText, ['path'])
-      }
-      if (CMD_TOOLS.has(call.name)) {
-        artifact.command = extractArg(call.argumentsText, ['command', 'cwd'])
-      }
-      artifact.result = call.id ? resultsByCall.get(call.id) : undefined
-      out.push(artifact)
-    }
-  }
+  steps.forEach((step, index) => {
+    if (step.kind === 'tool') out.push(toArtifact(runKey, index, step))
+  })
   return out
 }
 
-const ArtifactSummary: FC<{ messages: Message[] }> = ({ messages }) => {
-  const artifacts = useMemo(() => deriveArtifacts(messages), [messages])
+/**
+ * 汇总整段对话的产物（= 工具调用）。
+ *
+ * 走 splitRuns + buildRunSteps，而不是自己再解析一遍消息：卡片上的序号必须与正文
+ * 时间线渲染的序号**同源**，否则点卡片会定位到另一步。分组规则、步骤序、结果配对
+ * 三件事都交给那一套，这里只做筛选与投影。
+ *
+ * `live` 非空时（状态非 idle，含已结束的 `done` —— 它不等于 idle），末尾那个助手回合
+ * 由流式气泡定格渲染：它的步骤键是 `live:N`、序号来自 buildStreamingSteps，落库副本
+ * 不进正文。因此可见范围必须按 MessageList.displayItems 的同一条规则截断，并把该轮
+ * 产物改从 live.steps 生成 —— 否则卡片点下去找不到锚点、静默失效。
+ */
+function deriveArtifacts(
+  messages: Message[],
+  live: { steps: TimelineStepData[] } | null
+): DerivedArtifact[] {
+  const items = splitRuns(messages)
+
+  let end = items.length
+  if (live) {
+    let lastUserIdx = -1
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind === 'user') lastUserIdx = i
+    }
+    // 与 displayItems 一致：没有用户消息时正文列表为空，只剩流式气泡那一轮。
+    end = lastUserIdx >= 0 ? lastUserIdx + 1 : 0
+  }
+
+  const out: DerivedArtifact[] = []
+  for (const group of items.slice(0, end)) {
+    if (group.kind !== 'run') continue
+    out.push(...toolArtifacts(group.runKey, buildRunSteps(group.messages)))
+  }
+  // 流式回合排在最后，追加在后面即保持时间顺序。
+  if (live) out.push(...toolArtifacts(LIVE_RUN_KEY, live.steps))
+  return out
+}
+
+const ArtifactSummary: FC<{
+  messages: Message[]
+  live: { steps: TimelineStepData[] } | null
+}> = ({ messages, live }) => {
+  const artifacts = useMemo(
+    () => deriveArtifacts(messages, live),
+    [messages, live]
+  )
+  const focusStepAt = useChatStore((s) => s.focusStepAt)
 
   if (artifacts.length === 0) {
     return <NoData text="这段对话还没有产物或工具调用" />
@@ -121,10 +184,13 @@ const ArtifactSummary: FC<{ messages: Message[] }> = ({ messages }) => {
 
   return (
     <div className="space-y-2">
-      {artifacts.map((a, i) => (
-        <div
-          key={i}
-          className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs shadow-elevation-1"
+      {artifacts.map((a) => (
+        <button
+          key={`${a.runKey}:${a.index}`}
+          type="button"
+          onClick={() => focusStepAt(a.runKey, a.index)}
+          title="点击定位到这一步"
+          className="block w-full rounded-lg border border-border bg-card px-3 py-2.5 text-left text-xs shadow-elevation-1 transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
           <div className="flex items-center gap-1.5">
             <IconArtifact className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -145,7 +211,7 @@ const ArtifactSummary: FC<{ messages: Message[] }> = ({ messages }) => {
           <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
             {a.result?.trim() ? a.result : '—'}
           </p>
-        </div>
+        </button>
       ))}
     </div>
   )
@@ -320,6 +386,13 @@ export const PreviewPane: FC = () => {
   // 注意：空数组兜底不能写进 selector —— 每次返回新引用会让 store 订阅永远「变了」。
   const messages = currentConversation?.messages ?? EMPTY_MESSAGES
 
+  // 末尾那一轮由流式气泡承接时的步骤序列（键固定 'live'）。见 deriveArtifacts 的说明：
+  // 状态停在 `done` 也算 —— 那时正文仍由流式气泡定格渲染，落库副本不进列表。
+  const liveTurn = useMemo(() => {
+    if (run.status === 'idle') return null
+    return { steps: buildStreamingSteps(streamingSteps, streamingToolResults) }
+  }, [run.status, streamingSteps, streamingToolResults])
+
   // 按选中项重新解析当前内容；回合已不在消息流里则退回点击时的快照。
   const resolved = useMemo(() => {
     if (!inspectedStep) return null
@@ -475,7 +548,7 @@ export const PreviewPane: FC = () => {
               ) : view ? (
                 <InspectorBody view={view} agentMap={run.agentMap} />
               ) : (
-                <ArtifactSummary messages={messages} />
+                <ArtifactSummary messages={messages} live={liveTurn} />
               )}
             </div>
           </div>

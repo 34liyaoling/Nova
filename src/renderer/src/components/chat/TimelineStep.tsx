@@ -21,6 +21,13 @@ export interface TimelineStepProps {
    * 右栏就会检视到另一步。
    */
   seqIndex: number
+  /**
+   * 该步的可寻址键（`${runKey}:${seqIndex}`），渲染为 `data-step-key`。
+   * 右栏产物汇总的卡片据此在正文里找到这一步并滚过去。
+   */
+  stepKey?: string
+  /** 该步刚被「定位」命中：短暂描一圈主色，作为「找到了」的反馈。 */
+  highlighted?: boolean
   /** 折叠区块标题（如「思考」）。 */
   title?: string
   /** 是否可折叠（配合 title 使用）。 */
@@ -41,13 +48,23 @@ export const TimelineStep: FC<TimelineStepProps> = ({
   title,
   collapsible = false,
   className,
+  stepKey,
+  highlighted = false,
   children,
 }) => {
   const [open, setOpen] = useState(true)
   const showCollapse = collapsible && Boolean(title)
 
   return (
-    <div className={cn('min-w-0', className)}>
+    <div
+      data-step-key={stepKey}
+      className={cn(
+        // -mx-2 px-2 是净零的：给高亮描边留出 8px 呼吸位，不改变文字左边界。
+        'min-w-0 -mx-2 rounded-lg px-2',
+        highlighted && 'bg-primary/5 ring-2 ring-primary/40',
+        className
+      )}
+    >
       <div className="pb-4">
         {title ? (
           <div className="mb-1 flex items-center gap-1">

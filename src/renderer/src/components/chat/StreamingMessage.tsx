@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FC } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react'
 import { AlertTriangle, Bot, Loader2, Play } from 'lucide-react'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -84,7 +84,33 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const runStartedAt = run.runStartedAt
   const continueLastTurn = useChatStore((s) => s.continueLastTurn)
 
+  // 右栏产物卡片 → 正文定位。本气泡承接的一律是 'live' 键（含任务结束后的定格态），
+  // 命中后把自己的锚点滚到视野中间并短暂高亮 —— 与已落库回合的 AgentRunBubble 同款反馈。
+  const stepFocus = useChatStore((s) => s.stepFocus)
+  const focusIndex =
+    stepFocus && stepFocus.runKey === LIVE_RUN_KEY ? stepFocus.index : null
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [highlightIndex, setHighlightIndex] = useState<number | null>(null)
+
   const [continuing, setContinuing] = useState(false)
+
+  useEffect(() => {
+    if (focusIndex == null || !stepFocus) return
+    // 流式气泡不折叠，锚点必定在场，无需展开这一步。
+    const el = rootRef.current?.querySelector<HTMLElement>(
+      `[data-step-key="${LIVE_RUN_KEY}:${focusIndex}"]`
+    )
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightIndex(focusIndex)
+    // stepFocus 进依赖（而非只看 focusIndex）：连点同一张卡片要能重放定位与高亮。
+  }, [stepFocus, focusIndex])
+
+  useEffect(() => {
+    if (highlightIndex == null) return
+    const id = window.setTimeout(() => setHighlightIndex(null), 1600)
+    return () => window.clearTimeout(id)
+  }, [highlightIndex, stepFocus])
 
   const steps = useMemo(
     () => buildStreamingSteps(streamingSteps, streamingToolResults),
@@ -159,7 +185,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const elapsedMs = useElapsedMs(running, runStartedAt)
 
   return (
-    <div className="flex flex-col gap-1.5 fade-in">
+    <div ref={rootRef} className="flex flex-col gap-1.5 fade-in">
       {/* 回合头与已落库回合同一版式：进行中把品牌标换成转圈，名称始终在第一行，
           正文与头共用同一条左边界。 */}
       <div className="flex items-center gap-2">
@@ -213,6 +239,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
           agentMap={agentMap}
           runKey={LIVE_RUN_KEY}
           selectedIndex={selectedIndex}
+          highlightedIndex={highlightIndex}
           onInspectStep={inspectStep}
         />
 

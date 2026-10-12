@@ -94,6 +94,15 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId])
 
+  // 右栏产物卡片的定位请求：读者此刻明确要看某一步，自动贴底必须让位 ——
+  // 否则流式内容一增长就会把刚滚过去的视口重新拽回底部。
+  const stepFocus = useChatStore((s) => s.stepFocus)
+  useEffect(() => {
+    if (!stepFocus) return
+    isNearBottomRef.current = false
+    setIsNearBottom(false)
+  }, [stepFocus])
+
   // ── Auto-scroll to bottom when new content arrives ────────────────────
   // 流式期间跟随用「瞬时贴底」：直接赋值 scrollTop，一帧一次、不会像反复启动的
   // smooth 滚动那样互相打断。平滑滚动只留给用户主动点击「回到底部」。

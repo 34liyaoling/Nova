@@ -147,6 +147,24 @@ export interface InspectedStep extends InspectedStepData {
 export type PreviewView = 'inspector' | 'diff'
 
 /**
+ * 主叙事区的「定位到某一步」请求 —— 点右栏产物汇总里的卡片时下发。
+ *
+ * 刻意与 {@link InspectedStep} 分开：那是「右栏正在看哪一步」，这是「正文该滚到哪一步」。
+ * 点卡片只定位正文，右栏不会被顶走（仍停在产物汇总），所以两者互不驱动。
+ *
+ * `nonce` 每次请求自增：连点同一张卡片时内容不变，订阅方单看 runKey/index 分辨不出
+ * 「又点了一次」，定位与高亮也就不会重放。
+ */
+export interface StepFocusRequest {
+  /** 目标步骤所属回合的稳定键，与 InspectedStep.runKey 同一套取值。 */
+  runKey: string
+  /** 步骤在该回合**完整步骤序列**中的序号，与时间线渲染的序号同一套。 */
+  index: number
+  /** 请求序号，单调自增。 */
+  nonce: number
+}
+
+/**
  * 单个会话的**运行态**。
  *
  * 以前这些字段是 chatStore 的顶层单例 —— 一次只能有一个「当前运行中的会话」，
@@ -260,6 +278,9 @@ export interface ChatState {
   /** 右栏当前展示哪一类内容（步骤检视器 / 文件变更 diff）。 */
   previewView: PreviewView
 
+  /** 主叙事区待处理的定位请求；null = 无。见 {@link StepFocusRequest}。 */
+  stepFocus: StepFocusRequest | null
+
   // ── 输入框草稿（发送失败回填用）──────────────────────────────────────
   /** 待回填的输入框草稿；回填成功后清空，见 takeComposerDraft。 */
   composerDraft: ComposerDraft | null
@@ -355,6 +376,12 @@ export interface ChatState {
 
   /** 关闭 diff 视图：收起右栏并回到步骤检视器（产物汇总）。 */
   closeDiff: () => void
+
+  /**
+   * 把主叙事区定位到某一步（右栏产物汇总卡片点击）。
+   * 只驱动正文滚动与短暂高亮，不动右栏选中项。
+   */
+  focusStepAt: (runKey: string, index: number) => void
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -853,6 +880,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   inspectedStep: null,
   previewOpen: true,
   previewView: 'inspector',
+  stepFocus: null,
   composerDraft: null,
 
   // ──────────────────────────────────────────────────────────────────────
@@ -1209,12 +1237,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
    * 清空右栏选中项（切换会话时调用：选中项不再属于眼前这条路径）。
    * diff 视图同样属于「上一个会话的视图态」，一并归位 —— 否则切过去会停在
    * 一份空的文件变更面板上（变更数据随会话一起被清空）。
+   * 待处理的定位请求同理：它的 runKey 属于上一个会话，留着只会误触发一次滚动。
    */
   clearInspectedStep: () =>
     set((state) =>
       state.previewView === 'diff'
-        ? { inspectedStep: null, previewView: 'inspector', previewOpen: false }
-        : { inspectedStep: null }
+        ? {
+            inspectedStep: null,
+            previewView: 'inspector',
+            previewOpen: false,
+            stepFocus: null,
+          }
+        : { inspectedStep: null, stepFocus: null }
     ),
 
   // ──────────────────────────────────────────────────────────────────────
@@ -1231,6 +1265,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPreviewOpen: (open) => set({ previewOpen: open }),
 
   togglePreview: () => set((state) => ({ previewOpen: !state.previewOpen })),
+
+  // ──────────────────────────────────────────────────────────────────────
+  // focusStepAt —— 产物卡片 → 正文定位
+  // ──────────────────────────────────────────────────────────────────────
+  focusStepAt: (runKey, index) =>
+    set((state) => ({
+      stepFocus: {
+        runKey,
+        index,
+        nonce: (state.stepFocus?.nonce ?? 0) + 1,
+      },
+    })),
 
   // ──────────────────────────────────────────────────────────────────────
   // openDiff / closeDiff —— 右栏文件变更 diff 视图

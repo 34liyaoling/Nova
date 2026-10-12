@@ -1,4 +1,4 @@
-import { useMemo, useState, type FC } from 'react'
+import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 import { AlertTriangle, ChevronRight } from 'lucide-react'
 import { IconNovaMark, IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse } from '@/components/ui'
@@ -73,10 +73,46 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
       ? inspectedStep.index
       : null
 
+  // ── 右栏产物卡片 → 正文定位 ─────────────────────────────────────────────
+  // 本回合的定位目标（同样只认属于本回合的请求）。命中时：先确保过程步骤展开
+  // （折叠时锚点根本不渲染），再把该步滚到视野中间并短暂高亮。
+  const stepFocus = useChatStore((s) => s.stepFocus)
+  const focusIndex =
+    stepFocus && runKey != null && stepFocus.runKey === runKey
+      ? stepFocus.index
+      : null
+  const runRef = useRef<HTMLDivElement | null>(null)
+  const [highlightIndex, setHighlightIndex] = useState<number | null>(null)
+
   // 完成态折叠：过程步骤（思考 / 工具 / 子代理）收起，只留最终正文；流式期间始终展开全过程。
   const processSteps = useMemo(() => steps.filter((s) => s.kind !== 'text'), [steps])
   const collapsible = processSteps.length > 0
   const collapsed = !isStreaming && collapsible && !expanded
+
+  useEffect(() => {
+    if (focusIndex == null || !stepFocus) return
+    // 折叠时目标步骤不在 DOM 里：先展开，本次到此为止 —— collapsed 变化会让本效应
+    // 再跑一遍，那时锚点已渲染出来，才真正滚动。
+    if (collapsed) {
+      setExpanded(true)
+      return
+    }
+    const el = runRef.current?.querySelector<HTMLElement>(
+      `[data-step-key="${stepFocus.runKey}:${focusIndex}"]`
+    )
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightIndex(focusIndex)
+    // stepFocus 进依赖（而非只看 focusIndex）：连点同一张卡片要能重放定位与高亮。
+  }, [stepFocus, focusIndex, collapsed])
+
+  // 高亮自动退场。依赖 stepFocus 而非 highlightIndex：重复定位同一步时后者不变，
+  // 挂在这里才能把上一轮的定时器清掉、重新计时（否则第二次高亮会提前消失）。
+  useEffect(() => {
+    if (highlightIndex == null) return
+    const id = window.setTimeout(() => setHighlightIndex(null), 1600)
+    return () => window.clearTimeout(id)
+  }, [highlightIndex, stepFocus])
 
   // 折叠后时间线只渲染正文，但序号必须保留全量序号 —— 否则右栏会检视到另一步。
   const visible = useMemo(() => {
@@ -130,7 +166,7 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   }
 
   return (
-    <div className="flex flex-col gap-1.5 fade-in">
+    <div ref={runRef} className="flex flex-col gap-1.5 fade-in">
       {/* 回合头两行：第一行是 Nova 品牌标 + 名称，第二行是耗时 / 过程摘要；正文紧随其后。
           三者共用同一条左边界 —— 不再留头像槽位把正文整体右推，扫读时左边线是齐的。 */}
       <div className="flex items-center gap-2">
@@ -172,6 +208,7 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
           stepIndices={visible.map((p) => p.index)}
           runKey={runKey}
           selectedIndex={selectedIndex}
+          highlightedIndex={highlightIndex}
           onInspectStep={inspectStep}
           isStreaming={isStreaming}
         />
