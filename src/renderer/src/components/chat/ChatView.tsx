@@ -10,34 +10,18 @@ import { EmptyState } from './EmptyState'
 import { CheckpointList } from '@/components/workspace/CheckpointList'
 
 /**
- * 版式方案 —— 用户在对比两版，**切换只改这一个常量**（改完 HMR 立即生效）：
+ * 版式：宽屏下正文列与输入框**一起**放宽，两者始终左右严格对齐。
  *
- *   1 = 正文列与输入框一起放宽：三者（助手内容 / 用户气泡 / 输入框）左右仍严格对齐。
- *   2 = 输入框原地不动；助手内容只向左扩（右边界仍与输入框对齐）、
- *       用户气泡只向右扩（左边界不动）。两侧各外扩 (放宽量)/2，故整体框仍然居中。
- *
- * 两版共用的放宽量：列外留白一旦超过 EXTRA_BLANK_CAP，多出来的就让正文列吃掉，
- * 直到 WIDE_MAX 封顶 —— 用连续值而非「是否全屏」开关，避免跨阈值时跳变。
- *
- * 读它时用 `as number`：常量是字面量类型，若在调用处直接写 `LAYOUT_VARIANT === 1`，
- * TS 会以「类型 2 与 1 无重叠」报 TS2367 —— 与切哪个方案无关，纯类型收窄所致。
+ * 放宽量：列外留白一旦超过 EXTRA_BLANK_CAP，多出来的就让正文列吃掉，直到 WIDE_MAX
+ * 封顶 —— 用连续值而非「是否全屏」开关，避免跨阈值时跳变（拖右侧栏会一次差 300px）。
+ * 窄窗口下完全不触发，仍是 768px。
  */
-export const LAYOUT_VARIANT: 1 | 2 = 2
-
-/** 方案 1 时输入框跟随正文列一起放宽；方案 2 输入框原地不动。 */
-const WIDE_INPUT = (LAYOUT_VARIANT as number) === 1
-
 /** 窄窗口保持的正文列宽（与 Tailwind max-w-3xl 一致）。 */
 const BASE_MAX_PX = 768
 /** 宽屏下的正文列上限。 */
 const WIDE_MAX_PX = 1080
 /** 列外留白上限：超过就让正文列吃掉（288 = 2 × 144）。 */
 const EXTRA_BLANK_CAP_PX = 144
-/**
- * 方案 2 里用户气泡向右扩时与右侧星标轨的最小间距。
- * 星标轨左缘距正文可用区右缘约 16px，故留 30px 即不会压到星。
- */
-const RAIL_CLEARANCE_PX = 30
 
 export const ChatView: FC = () => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
@@ -75,32 +59,23 @@ export const ChatView: FC = () => {
     return { count: list.length, tools, files, interrupted }
   }, [messages])
 
-  // ── 版式：把放宽量算成三个 CSS 变量，供 MessageList / ChatInput 消费 ──────────
+  // ── 版式：把放宽后的宽度算成一个 CSS 变量，供 MessageList / ChatInput 消费 ──────
   // 量的是本组件根节点（它同时包住正文区与输入框，宽度即画布可用宽）。
-  // 用变量而不是直接传数字：正文列与输入框在两个组件里，变量能保证两者取到同一个值。
-  //   --nova-content-max  放宽后的正文列上限（方案 1 的列与输入框共用）
-  //   --nova-ext          方案 2 的单侧外扩量 = (放宽量)/2，助手向左、用户向右
+  // 用变量而不是直接传数字：正文列与输入框在两个组件里，变量能保证两者取到同一个值，
+  // 否则「一起放宽」就变成两边各算各的、对不齐。
+  //   --nova-content-max  放宽后的正文列上限（正文列与输入框共用）
   const rootRef = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
     const measure = (): void => {
       const avail = el.clientWidth
-      // 正文列实际可用宽：外层 px-6 占掉两侧各 24px。
-      const base = Math.min(BASE_MAX_PX, Math.max(0, avail - 48))
       // 列外留白超过上限就把多出来的让给正文列，直到 WIDE_MAX 封顶。
       const wide = Math.min(
         WIDE_MAX_PX,
         Math.max(BASE_MAX_PX, avail - EXTRA_BLANK_CAP_PX * 2)
       )
-      const gutter = Math.max(0, (avail - base) / 2)
-      // 两侧各外扩一半，整体框仍居中；右侧再夹一道「别撞上星标轨」。
-      const ext = Math.min(
-        Math.max(0, (wide - base) / 2),
-        Math.max(0, gutter - RAIL_CLEARANCE_PX)
-      )
       el.style.setProperty('--nova-content-max', `${wide}px`)
-      el.style.setProperty('--nova-ext', `${ext}px`)
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -196,12 +171,9 @@ export const ChatView: FC = () => {
       )}
 
       <div className="min-h-0 flex-1">
-        <MessageList conversationId={conversationId} variant={LAYOUT_VARIANT} />
+        <MessageList conversationId={conversationId} />
       </div>
-      <ChatInput
-        conversationId={conversationId}
-        wide={WIDE_INPUT}
-      />
+      <ChatInput conversationId={conversationId} />
     </div>
   )
 }
