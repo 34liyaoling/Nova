@@ -14,6 +14,7 @@ import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
+import { MessageNavigator } from './MessageNavigator'
 import { FileChangeCard } from './FileChangeCard'
 import { ApprovalCard } from '@/components/tools/ApprovalCard'
 import { splitRuns } from './StepTimeline'
@@ -62,6 +63,13 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const items = useMemo(() => splitRuns(messages), [messages])
   const hasMessages = messages.length > 0
 
+  // 右侧星标轨要导航的用户消息：按时间顺序，来自同一套分组结果。
+  const userMessages = useMemo(
+    () =>
+      items.flatMap((item) => (item.kind === 'user' ? [item.message] : [])),
+    [items]
+  )
+
   // The current turn is "live" from the moment the user sends a message until
   // the next message resets streaming state. While it's live, the assistant
   // side is rendered from the streaming bubble alone — the persisted copy of
@@ -102,6 +110,37 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     isNearBottomRef.current = false
     setIsNearBottom(false)
   }, [stepFocus])
+
+  // 星标轨跳转命中高亮的用户消息。用 {id, nonce} 而非裸 id：连点同一颗星时 id 不变，
+  // 状态没变化就不会重跑计时器，高亮会「不刷新」。nonce 保证每次点击都是新对象。
+  const [highlightUser, setHighlightUser] = useState<{
+    id: number
+    nonce: number
+  } | null>(null)
+  useEffect(() => {
+    if (!highlightUser) return
+    const id = window.setTimeout(() => setHighlightUser(null), 1600)
+    return () => window.clearTimeout(id)
+  }, [highlightUser])
+
+  const handleJumpToUser = useCallback(
+    (messageId: number) => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(
+        `[data-user-key="${messageId}"]`
+      )
+      if (!el) return
+      // 读者明确要看这条消息：同样退出自动贴底，别让新内容把视口拽走。
+      isNearBottomRef.current = false
+      setIsNearBottom(false)
+      setHasNewWhileAway(false)
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setHighlightUser((prev) => ({
+        id: messageId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }))
+    },
+    []
+  )
 
   // ── Auto-scroll to bottom when new content arrives ────────────────────
   // 流式期间跟随用「瞬时贴底」：直接赋值 scrollTop，一帧一次、不会像反复启动的
@@ -235,7 +274,11 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
           {displayItems.map((item) =>
             item.kind === 'user' ? (
-              <MessageBubble key={item.message.id} message={item.message} />
+              <MessageBubble
+                key={item.message.id}
+                message={item.message}
+                highlighted={highlightUser?.id === item.message.id}
+              />
             ) : (
               <AgentRunBubble
                 key={`run-${item.runKey}`}
@@ -266,6 +309,14 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         {/* Bottom anchor for auto-scroll */}
         <div ref={bottomRef} className="h-1 w-full" />
       </div>
+
+      {/* 用户消息星标轨：贴在画布右侧、垂直居中（横向留白不足时自隐）。 */}
+      <MessageNavigator
+        key={conversationId}
+        messages={userMessages}
+        scrollRef={scrollRef}
+        onJump={handleJumpToUser}
+      />
 
       {/* 「回到底部」：仅在读者离开底部时出现；点它才用平滑滚动，并清掉新内容提示 */}
       {!isNearBottom ? (

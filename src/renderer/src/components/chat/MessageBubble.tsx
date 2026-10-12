@@ -10,6 +10,8 @@ import { formatDuration, getRunDuration } from '@/utils/runDuration'
 
 export interface MessageBubbleProps {
   message: Message
+  /** 用户消息定位命中：给气泡描一圈主色（见 MessageList 的星标轨）。 */
+  highlighted?: boolean
 }
 
 const formatTime = (iso: string): string => {
@@ -24,12 +26,20 @@ const formatTime = (iso: string): string => {
   }
 }
 
-const UserMessage: FC<{ message: Message }> = ({ message }) => (
-  <div className="flex flex-col items-end gap-1 fade-in">
+const UserMessage: FC<{ message: Message; highlighted?: boolean }> = ({
+  message,
+  highlighted,
+}) => (
+  // data-user-key 是右侧星标轨的滚动锚点：点击某颗星时按它反查这条消息。
+  <div
+    data-user-key={message.id}
+    className="flex flex-col items-end gap-1 fade-in"
+  >
     <div
       className={cn(
         'max-w-[80%] whitespace-pre-wrap break-words',
-        'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground'
+        'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground',
+        highlighted && 'ring-2 ring-primary/45'
       )}
     >
       {message.content}
@@ -268,13 +278,16 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
   )
 }
 
-export const MessageBubble: FC<MessageBubbleProps> = ({ message }) => {
+export const MessageBubble: FC<MessageBubbleProps> = ({
+  message,
+  highlighted,
+}) => {
   if (message.role === 'system') {
     return null
   }
 
   if (message.role === 'user') {
-    return <UserMessage message={message} />
+    return <UserMessage message={message} highlighted={highlighted} />
   }
 
   if (message.role === 'tool') {

@@ -1,4 +1,4 @@
-import type { FC, ImgHTMLAttributes, SVGProps } from 'react'
+import { useId, type FC, type ImgHTMLAttributes, type SVGProps } from 'react'
 import novaMarkUrl from '@/assets/nova-mark.png'
 
 /**
@@ -283,3 +283,45 @@ export const IconNovaMark: FC<NovaMarkProps> = ({ className, ...rest }) => (
     {...rest}
   />
 )
+
+/**
+ * Nova 星标：四角星芒 + 应用图标同款蓝→青渐变。用作消息导航的刻度。
+ *
+ * 形状与配色都取自应用图标右上角那枚星芒（实测渐变为左蓝 #00BEFB → 右青 #0BFEEF），
+ * 四角对称、凹边收腰。与 {@link IconNovaMark} 一样不套 {@link Base}：它是彩色实心的
+ * 记号，不着一 currentColor，也不按 16 视框起稿。
+ *
+ * 渐变 id 逐实例生成：一页里会渲染十几枚星标，id 撞车时浏览器会把 `url(#id)` 都解析到
+ * 第一处，依赖这种巧合太脆。
+ */
+export const IconNovaStar: NovaIcon = (props) => {
+  const gradientId = `novaStar-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
+  return (
+    <svg
+      viewBox="0 0 32 32"
+      width={32}
+      height={32}
+      fill="none"
+      aria-hidden="true"
+      {...props}
+    >
+      <defs>
+        <linearGradient
+          id={gradientId}
+          x1="5"
+          y1="22"
+          x2="27"
+          y2="10"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0" stopColor="#00BEFB" />
+          <stop offset="1" stopColor="#0BFEEF" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M16 2C16.7 10.4 21.6 15.3 30 16 21.6 16.7 16.7 21.6 16 30 15.3 21.6 10.4 16.7 2 16 10.4 15.3 15.3 10.4 16 2Z"
+        fill={`url(#${gradientId})`}
+      />
+    </svg>
+  )
+}
