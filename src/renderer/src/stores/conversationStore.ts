@@ -62,6 +62,19 @@ export interface ConversationState {
   // ── Refresh messages after streaming completes ───────────────────────
   refreshCurrentMessages: () => Promise<void>
 
+  /**
+   * 中断 / 出错后的「交接守卫」：等待这一轮真正落库进 messages（有界重试）。
+   *
+   * 中断路径存在竞态：`/cancel` 端点只翻取消标志就返回，真正的落库发生在流循环的
+   * finalizeRound 里（之后才发 done，而客户端已 abort 掉连接，收不到）。所以取消后
+   * 立即刷新多半拉不到那条 interrupted 消息。此处轮询到它出现或尝试耗尽为止，
+   * 返回是否等到 —— 调用方（sendMessage）据此在重置流式状态前完成交接。
+   */
+  refreshUntilTurnLands: (
+    conversationId: number,
+    opts?: { attempts?: number; delayMs?: number }
+  ) => Promise<boolean>
+
   /** 乐观更新：发送时把用户消息立即追加到当前会话列表，等待后端落库后由 refresh 覆盖 */
   appendLocalUserMessage: (message: Message) => void
 
@@ -90,6 +103,10 @@ export interface ConversationState {
  * 用户消息）盖掉。代次守卫让过期结果直接作废，避免这类回退。
  */
 let refreshCurrentMessagesToken = 0
+
+/** 重试间隔用的一拍等待。 */
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
 
 export const useConversationStore = create<ConversationState>((set, get) => ({
   // ── Initial state ────────────────────────────────────────────────────
@@ -343,6 +360,48 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     } catch {
       // Silently fail — the UI still has the streamed content
     }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
+  // refreshUntilTurnLands
+  //
+  // 中断 / 出错后的交接守卫。见接口处注释：取消是「异步落库」，取消后立刻的刷新
+  // 多半早于落库，拉回来的列表缺少那条 interrupted 消息。若此时用户再次发送，
+  // chatStore.sendMessage 会清空 run.steps —— 内存里唯一一份过程被销毁、messages
+  // 里又没有，整轮内容在界面上凭空消失（刷新后才回来）。
+  //
+  // 落库信号：消息列表末尾不再是 user 消息（最后一条 user 之后出现了 assistant/tool）。
+  // 轮询到出现即落地并返回 true；尝试耗尽返回 false —— 后端对「毫无产出」的中断刻意
+  // 不落库，此时本就没有内容可丢，不应无限等待。
+  // ──────────────────────────────────────────────────────────────────────
+  refreshUntilTurnLands: async (conversationId, opts) => {
+    const attempts = opts?.attempts ?? 5
+    const delayMs = opts?.delayMs ?? 250
+
+    for (let i = 0; i < attempts; i++) {
+      const current = get().currentConversation
+      if (!current || current.id !== conversationId) return false
+
+      const token = ++refreshCurrentMessagesToken
+      try {
+        const detail = await getConversationDetail(conversationId, {
+          pageSize: DEFAULTS.PAGE_SIZE,
+        })
+        // 期间已有更新的刷新发起：本次结果过期，不再下判断（交由那次负责）。
+        if (token !== refreshCurrentMessagesToken) return false
+
+        const tail = detail.messages[detail.messages.length - 1]
+        if (tail && tail.role !== 'user') {
+          set({ currentConversation: detail, hasOlder: detail.hasOlder })
+          return true
+        }
+      } catch {
+        // 网络抖动：留给下一拍重试，别把一次失败当成「没产出」。
+      }
+
+      if (i < attempts - 1) await sleep(delayMs)
+    }
+    return false
   },
 
   appendLocalUserMessage: (message) => {
