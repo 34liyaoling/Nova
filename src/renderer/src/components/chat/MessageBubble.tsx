@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { AlertTriangle, ChevronRight } from 'lucide-react'
-import { IconNovaMark, IconToolGeneric } from '@/components/icons/NovaIcons'
+import { AlertTriangle, ChevronRight, Cpu } from 'lucide-react'
+import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message } from '@shared/types'
@@ -159,7 +159,9 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
     return (
       <div className="flex flex-col gap-1.5 fade-in">
         <div className="flex items-center gap-2">
-          <IconNovaMark className="h-6 w-6 shrink-0 object-contain" />
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+            <Cpu className="h-4 w-4 text-foreground" />
+          </span>
           <span className="text-sm font-semibold text-foreground">Nova</span>
         </div>
         <div className="flex items-center gap-2">
@@ -177,10 +179,13 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
 
   return (
     <div ref={runRef} className="flex flex-col gap-1.5 fade-in">
-      {/* 回合头两行：第一行是 Nova 品牌标 + 名称，第二行是耗时 / 过程摘要；正文紧随其后。
-          三者共用同一条左边界 —— 不再留头像槽位把正文整体右推，扫读时左边线是齐的。 */}
+      {/* 回合头两行：第一行是头像图标 + 名称，第二行是耗时 / 过程摘要；正文紧随其后。
+          三者共用同一条左边界 —— 不再留头像槽位把正文整体右推，扫读时左边线是齐的。
+          槽位固定 24px：换图标不改变「Nova」与正文的横向位置。 */}
       <div className="flex items-center gap-2">
-        <IconNovaMark className="h-6 w-6 shrink-0 object-contain" />
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+          <Cpu className="h-4 w-4 text-foreground" />
+        </span>
         <span className="text-sm font-semibold text-foreground">Nova</span>
       </div>
       {!isStreaming && (durationMs != null || collapsible) ? (

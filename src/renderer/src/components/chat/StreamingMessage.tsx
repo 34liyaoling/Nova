@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { AlertTriangle, Bot, Loader2, Play } from 'lucide-react'
+import { AlertTriangle, Bot, Cpu, Loader2, Play } from 'lucide-react'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { showToast } from '@/components/ui'
-import { IconNovaMark, IconWallet } from '@/components/icons/NovaIcons'
+import { IconWallet } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import { formatDuration } from '@/utils/runDuration'
 import { StepTimeline, buildStreamingSteps, LIVE_RUN_KEY } from './StepTimeline'
@@ -191,9 +191,9 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
       <div className="flex items-center gap-2">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center">
           {running ? (
-            <span className="h-5 w-5 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
+            <span className="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
           ) : (
-            <IconNovaMark className="h-6 w-6 object-contain" />
+            <Cpu className="h-4 w-4 text-foreground" />
           )}
         </span>
         <span className="text-sm font-semibold text-foreground">Nova</span>
