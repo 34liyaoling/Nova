@@ -103,8 +103,11 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
   // ── 滚动联动（scroll-spy）────────────────────────────────────────────────
   // 直接观察容器里**实际存在**的锚点，而不是按 items 逐个去找 —— 未加载的消息没有
   // 锚点，按 items 找会漏掉、且新加载的页面需要重建。取「带内 id 最大的一颗」为当前：
-  // 消息 id 随时间递增，等价于「已滚过的最后一条」。只关心视口顶部那条窄带，
-  // 因为长消息的气泡能横跨大半个视口，用整块视口判定会让当前项反复跳。
+  // 消息 id 随时间递增，等价于「已滚过的最后一条」。
+  //
+  // 判定带取**视口上半屏**（-50%）：读者把某条用户消息滚到页面正中时，它的上半仍在
+  // 带内 ⇒ 亮的就是它自己。早先用顶部 20% 的窄带，居中后落在带里的是它上面那一条，
+  // 于是「点 A 的星标，亮的却是 A 上一轮的星标」。
   useEffect(() => {
     const root = scrollRef.current
     if (!root) return
@@ -122,7 +125,7 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
         // 带内一条都没有（正好落在消息之间的空白）时保留上一次，避免来回抖。
         if (intersecting.size > 0) setActiveId(Math.max(...intersecting))
       },
-      { root, rootMargin: '0px 0px -80% 0px', threshold: 0 }
+      { root, rootMargin: '0px 0px -50% 0px', threshold: 0 }
     )
 
     anchors.forEach((el) => observer.observe(el))
@@ -176,6 +179,8 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
       {items.map((item) => {
         const active = item.id === activeId
         return (
+          // group 供星标读「按钮被悬停」；悬停在按钮上而不是星标本体上，
+          // 命中区才是完整的 16×18，而不是那枚 12px 的星。
           <button
             key={item.id}
             type="button"
@@ -184,12 +189,33 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
             title={item.label}
             aria-label={`定位到用户消息：${item.label}`}
             aria-current={active ? 'true' : undefined}
-            className="flex h-[18px] w-full shrink-0 items-center justify-center rounded transition-opacity duration-fast ease-standard hover:opacity-90"
+            className="group relative flex h-[18px] w-full shrink-0 items-center justify-center rounded"
           >
+            {/*
+              三级视觉，一档一档更深：
+                普通 40% 透明 → 悬停 100% + 放大 110%（＝早先「定位置」的程度）
+                → 定位置 100% + 放大 125% + 一圈光晕（比早先更深）
+
+              加深用「圆底光晕」而不是 drop-shadow：轨道是 overflow-y:auto，按 CSS
+              规则此时 overflow-x 也会变成 auto，滤镜的外溢会被横向裁掉，光晕只剩半个。
+              光晕做在按钮内（16×16 圆），正好落在盒内不被裁。
+
+              激活态**不给 group-hover 类**：否则悬停会把 125% 反压回 110%，
+              等于悬停一个已点亮的星反而变小。
+            */}
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute left-0 top-1/2 h-4 w-4 -translate-y-1/2 rounded-full transition-opacity duration-fast ease-standard',
+                active ? 'bg-[#00BEFB]/30 opacity-100' : 'opacity-0'
+              )}
+            />
             <IconNovaStar
               className={cn(
-                'h-3 w-3 transition-transform duration-fast ease-standard',
-                active ? 'scale-110 opacity-100' : 'opacity-40'
+                'relative h-3 w-3 transition-[transform,opacity] duration-fast ease-standard',
+                active
+                  ? 'scale-125 opacity-100'
+                  : 'opacity-40 group-hover:scale-110 group-hover:opacity-100'
               )}
             />
           </button>
