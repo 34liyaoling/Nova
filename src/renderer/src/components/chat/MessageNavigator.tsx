@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,19 +17,33 @@ import type { Message } from '@shared/types'
 // 一次任务往往几十上百步，想回头找「我当初是怎么说的」只能一路滚。这里在正文区
 // 右侧竖一条星标轨：一颗星 = 一条用户消息，点击滚过去。
 //
-// 位置与形态：贴着画布右边缘内缩一点、垂直居中（Trae 把同类导航放在左边，这里按
-// 用户要求放右边）。星标用 Nova 那枚蓝→青四角星芒，与回合头的品牌标同族。
+// 位置（用户明确口径）：**距最右边固定距离**，不随正文列走。此前把它贴在正文列右
+// 边缘（紧挨用户气泡）是错的 —— 那一版在宽窗口下会离右边很远。
+//
+// 但固定贴边有个前提：左边不能压到正文。正文列是 `mx-auto max-w-3xl`（768px）且自带
+// `px-4`，于是「文字右缘 → 画布右缘」这条带子只剩 列外留白 + 16px 内边距。星标钉在
+// 右边固定位置，若这条带子不够宽（画布太窄），宁可不给导航也不遮字 ——
+// 这就是 MIN_TEXT_GAP_PX 这条守卫的来由。
 // ──────────────────────────────────────────────────────────────────────────
 
 /** 轨道最多同时摆下 15 颗星；超出时轨道自身可上下滚动（wheel 仍可用，只是不画滚动条）。 */
 const MAX_VISIBLE = 15
-/** 每颗星占的行高：按钮 18px + gap 2px。maxHeight 由它推算，改尺寸要同步改这里。 */
+/** 每颗星占的行高：按钮高 18px + gap 2px。maxHeight 由它推算，改尺寸要同步改这里。 */
 const ROW_PX = 20
+/** 星标按钮宽度（命中区）。星标在其中居中，故中心距按钮左缘为星标尺寸的一半。 */
+const STAR_BOX_PX = 16
+/** 星标实际绘制尺寸。 */
+const STAR_GLYPH_PX = 12
 /**
- * 正文列是 `mx-auto max-w-3xl`（768px）。画布比它宽不出 26px 时右侧就没有可用留白，
- * 星标会直接压在正文上 —— 那时整条轨隐藏，宁可不给导航也不遮字。
+ * 星标距「正文可用区右缘」的固定距离 —— 可用区右缘 = 画布右缘再减去滚动条。
+ * 刻意用这个基准而不是画布右缘：滚动条存在与否会改变画布右缘到内容的距离，
+ * 以可用区为准则星标始终落在滚动条左侧、不压它，观感距离也稳定。
  */
-const MIN_GUTTER_PX = 26
+const RAIL_INSET_PX = 2
+/** 星标左缘与正文文字右缘的最小净间距；给不出就整条隐藏，绝不压字。 */
+const MIN_TEXT_GAP_PX = 2
+/** 正文列的 `px-4`：也是文字右侧那条没有字的空带宽度。 */
+const COLUMN_PAD_PX = 16
 const CONTENT_COLUMN_PX = 768
 
 export interface MessageNavigatorProps {
@@ -53,26 +68,50 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
 }) => {
   const railRef = useRef<HTMLDivElement | null>(null)
   const [activeId, setActiveId] = useState<number | null>(null)
-  const [roomy, setRoomy] = useState(false)
+  // 量出来的两个结果：距画布右缘的像素偏移、以及放不放得下。初值让首帧不渲染，
+  // 量测在 layout 效应里跑，会在浏览器绘制前刷上真值。
+  const [layout, setLayout] = useState<{ right: number; fits: boolean }>({
+    right: RAIL_INSET_PX,
+    fits: false,
+  })
 
   const ids = useMemo(() => messages.map((m) => m.id), [messages])
   // 依赖用字符串而不是数组：数组每次渲染都是新引用，会让观察者反复重建。
   const idKey = ids.join(',')
 
-  // ── 横向留白够不够 ──────────────────────────────────────────────────────
-  // 绝对定位元素的 offsetParent 就是 MessageList 里那层 relative 容器，量它即可。
-  useEffect(() => {
-    const host = railRef.current?.offsetParent as HTMLElement | null
-    if (!host) return
+  // ── 定位与可用性判定 ────────────────────────────────────────────────────
+  // 注意这里**不能**拿轨道自身的 ref 去量 parentElement —— 轨道是本组件渲染的，
+  // 首帧尚未存在（且判定不过就不渲染），量不到就会永远判为放不下、轨道再也不出现。
+  // 量测只依赖正文滚动容器，与轨道互不相干。
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+
     const measure = (): void => {
-      const w = host.clientWidth
-      setRoomy((w - Math.min(CONTENT_COLUMN_PX, w)) / 2 >= MIN_GUTTER_PX)
+      // clientWidth 已扣掉滚动条 —— 正是正文列居中时所用的宽度。
+      const contentW = scroller.clientWidth
+      const host = scroller.parentElement
+      const scrollbarW = host ? Math.max(0, host.clientWidth - contentW) : 0
+      const col = Math.min(CONTENT_COLUMN_PX, contentW)
+      const gutter = Math.max(0, (contentW - col) / 2)
+      // 文字右缘 → 可用区右缘 = 列外留白 + 列内边距（两者都以可用区右缘为基准，
+      // 与内缩同基准，才能直接相减）。再扣掉内缩与「星标中心到其左缘」的距离。
+      const gap =
+        gutter +
+        COLUMN_PAD_PX -
+        RAIL_INSET_PX -
+        (STAR_BOX_PX + STAR_GLYPH_PX) / 2
+      setLayout({
+        right: scrollbarW + RAIL_INSET_PX,
+        fits: gap >= MIN_TEXT_GAP_PX,
+      })
     }
+
     measure()
     const observer = new ResizeObserver(measure)
-    observer.observe(host)
+    observer.observe(scroller)
     return () => observer.disconnect()
-  }, [])
+  }, [scrollRef])
 
   // ── 滚动联动（scroll-spy）────────────────────────────────────────────────
   // 只关心视口顶部那条窄带：长消息的气泡能横跨大半个视口，用整块视口判定会让
@@ -111,8 +150,8 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
   // 这里手动算 scrollTop 而不用 scrollIntoView：后者会连同正文滚动容器一起滚，
   // 点一颗星把正文也带走，是最糟的副作用。
   //
-  // roomy 必须在依赖里：留白是量出来的，首帧为 false 时轨道根本没挂载，本次
-  // 初始化滚动会落空；等它翻成 true 挂载出来时要再跑一次，否则初始停在最旧的 15 条。
+  // fits 必须在依赖里：量测首帧为 false 时轨道还没挂载，本次初始化滚动会落空，
+  // 等它翻成 true 挂载出来时要再跑一次，否则初始停在最旧的 15 条。
   useEffect(() => {
     const rail = railRef.current
     if (!rail) return
@@ -131,19 +170,23 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
     } else if (bottom > rail.scrollTop + rail.clientHeight) {
       rail.scrollTop = bottom - rail.clientHeight
     }
-  }, [activeId, idKey, roomy])
+  }, [activeId, idKey, layout.fits])
 
-  // 一条用户消息时不摆导航：单颗星既指不出「你在哪」，也谈不上跳转。
-  if (ids.length <= 1 || !roomy) return null
+  // 放不下（会压到正文）或只有一条消息（单颗星指不出「你在哪」）时不摆导航。
+  if (ids.length <= 1 || !layout.fits) return null
 
   return (
     <div
       ref={railRef}
       role="navigation"
       aria-label="用户消息导航"
-      style={{ maxHeight: MAX_VISIBLE * ROW_PX + 8 }}
+      style={{
+        right: layout.right,
+        width: STAR_BOX_PX,
+        maxHeight: MAX_VISIBLE * ROW_PX + 8,
+      }}
       className={cn(
-        'absolute right-2 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center',
+        'absolute top-1/2 z-10 flex -translate-y-1/2 flex-col items-center',
         'gap-0.5 overflow-y-auto py-1',
         // 轨道本身只有十几像素宽，画滚动条会把星标挤变形；隐掉但保留滚动能力。
         '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
@@ -160,11 +203,11 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
             title={snippet(m.content)}
             aria-label={`定位到用户消息：${snippet(m.content)}`}
             aria-current={active ? 'true' : undefined}
-            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded transition-opacity duration-fast ease-standard hover:opacity-90"
+            className="flex h-[18px] w-full shrink-0 items-center justify-center rounded transition-opacity duration-fast ease-standard hover:opacity-90"
           >
             <IconNovaStar
               className={cn(
-                'h-[13px] w-[13px] transition-transform duration-fast ease-standard',
+                'h-3 w-3 transition-transform duration-fast ease-standard',
                 active ? 'scale-110 opacity-100' : 'opacity-40'
               )}
             />
