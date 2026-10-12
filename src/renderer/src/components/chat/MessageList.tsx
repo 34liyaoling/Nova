@@ -298,7 +298,12 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto"
+        // px-6（两侧各 24px）是**正文两侧留白的下限**，也是右侧星标与正文的最小间距：
+        // 正文列是 mx-auto max-w-3xl，宽度恒为 min(768, 可用宽 − 48)，故列外留白
+        // = (可用宽 − 列宽)/2 ≥ 24px；而星标左缘距可用区右缘恒为 16px、文字右缘恒为
+        // 列外留白 + 16px，两者相减**恰等于列外留白** —— 于是这条 padding 直接把
+        // 「星标 ↔ 正文」的间距钉在 ≥24px，且窗口够宽时正文列仍是满 768、居中不变。
+        className="h-full overflow-y-auto px-6"
       >
         {/* Top sentinel + load-older indicator */}
         <div ref={topSentinelRef} className="h-1 w-full" />
