@@ -30,6 +30,13 @@ import { Dropdown, showToast } from '@/components/ui'
 
 export interface ChatInputProps {
   conversationId: number
+  /**
+   * 方案 1：输入框跟随正文列一起放宽。
+   * 此时内层宽度取 --nova-content-max（与正文列同一个值），外层内边距也从 px-4 提到
+   * px-6 —— 正文列的量宽基准正是 px-6 之后的内容盒，口径一致才能左右严格对齐。
+   * 方案 2 传 false：输入框原地不动（px-4 + max-w-3xl），作为助手右边界对齐的基准。
+   */
+  wide?: boolean
 }
 
 const MIN_HEIGHT = 44
@@ -49,7 +56,7 @@ const PLACEHOLDER =
 /** 一次最多附加的文件数（与主进程上限保持一致）。 */
 const MAX_ATTACHMENTS = 10
 
-export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
+export const ChatInput: FC<ChatInputProps> = ({ conversationId, wide }) => {
   // 忙不忙只看「当前这个会话」的运行态：别的会话在后台跑，不该禁用这里的输入框。
   const run = useRun(conversationId)
   const isStreaming = run.isStreaming
@@ -473,8 +480,13 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     // 底色跟随正文画布（bg-card）：此前铺的是 bg-background，比画布沉一档，在画布
     // 底部压出一条灰带。这里也不画上边界横线 —— 输入框本体的圆角描边 + 投影已足以
     // 把自己从画布里抬起来，再加一条横线只是凭空多一道分割。
-    <div className="shrink-0 bg-card px-4 pb-3 pt-2.5">
-      <div className="mx-auto w-full max-w-3xl">
+    <div
+      className={cn('shrink-0 bg-card pb-3 pt-2.5', wide ? 'px-6' : 'px-4')}
+    >
+      <div
+        className="mx-auto w-full max-w-3xl"
+        style={wide ? { maxWidth: 'var(--nova-content-max, 48rem)' } : undefined}
+      >
         {/* ── Composer container ─────────────────────────────────────────
             输入框是正文画布上唯一「抬起来」的容器：画布是白的，它也白，所以靠
             加重的描边 + 投影与画布分开；聚焦时投影再加一档，让当前焦点所在有物理感。 */}

@@ -22,9 +22,15 @@ import { splitRuns } from './StepTimeline'
 export interface MessageListProps {
   /** Id of the active conversation. */
   conversationId: number
+  /**
+   * 版式方案（见 ChatView 的 LAYOUT_VARIANT）：
+   *   1 = 列随可用宽放宽（助手与用户两侧同时外扩）
+   *   2 = 列保持 768；助手内容只向左扩、用户气泡只向右扩，输入框不动
+   */
+  variant: 1 | 2
 }
 
-export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
+export const MessageList: FC<MessageListProps> = ({ conversationId, variant }) => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
   const isLoadingOlder = useConversationStore((s) => s.isLoadingOlder)
   const hasOlder = useConversationStore((s) => s.hasOlder)
@@ -320,27 +326,61 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           </div>
         ) : null}
 
-        {/* Rendered messages */}
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
-          {displayItems.map((item) =>
-            item.kind === 'user' ? (
-              <MessageBubble
-                key={item.message.id}
-                message={item.message}
-                highlighted={highlightUser?.id === item.message.id}
-              />
-            ) : (
-              <AgentRunBubble
-                key={`run-${item.runKey}`}
-                runKey={item.runKey}
-                messages={item.messages}
-              />
-            )
-          )}
+        {/* Rendered messages。列宽与「单侧外扩」都由 ChatView 下发 CSS 变量：
+              方案 1 → max-width 取 --nova-content-max（两侧对称放宽）
+              方案 2 → 列仍 768，改由每个消息行用负 margin 单侧外扩（助手向左 / 用户向右）。
+            px-6 的最小留白下限在两种方案下都继续生效。 */}
+        <div
+          className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4"
+          style={
+            variant === 1
+              ? { maxWidth: 'var(--nova-content-max, 48rem)' }
+              : undefined
+          }
+        >
+          {displayItems.map((item) => (
+            <div
+              key={
+                item.kind === 'user'
+                  ? item.message.id
+                  : `run-${item.runKey}`
+              }
+              style={
+                variant === 2
+                  ? item.kind === 'user'
+                    ? // 用户气泡：右边界向外扩，左边界不动（外层 px-4 仍兜住左侧）
+                      { marginRight: 'calc(-1 * var(--nova-ext, 0px))' }
+                    : // 助手内容：左边界向外扩，右边界不动（仍与输入框右对齐）
+                      { marginLeft: 'calc(-1 * var(--nova-ext, 0px))' }
+                  : undefined
+              }
+            >
+              {item.kind === 'user' ? (
+                <MessageBubble
+                  message={item.message}
+                  highlighted={highlightUser?.id === item.message.id}
+                />
+              ) : (
+                <AgentRunBubble
+                  runKey={item.runKey}
+                  messages={item.messages}
+                />
+              )}
+            </div>
+          ))}
 
-          {/* Virtual streaming message at the bottom */}
+          {/* Virtual streaming message at the bottom。进行中的这一轮同样属于助手内容，
+              方案 2 下要与已落库回合一样向左扩，否则任务结束前后会横跳一下。 */}
           {showStreaming ? (
-            <StreamingMessage conversationId={conversationId} />
+            <div
+              style={
+                variant === 2
+                  ? { marginLeft: 'calc(-1 * var(--nova-ext, 0px))' }
+                  : undefined
+              }
+            >
+              <StreamingMessage conversationId={conversationId} />
+            </div>
           ) : null}
 
           {/* 工具授权卡片：内联在对话流末尾（Trae 式），仅在等待授权时出现 */}
