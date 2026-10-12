@@ -24,6 +24,26 @@ export interface MessageListProps {
   conversationId: number
 }
 
+/**
+ * 正文列宽上限（纯 CSS，随可用宽自适应）：
+ *
+ *   max-width = min(1080px, max(768px, 100% − 288px))
+ *
+ * 含义：窄窗口维持 768 不变；**列外留白一旦超过 144px，多出来的就让正文列吃掉**
+ * （288 = 2×144），直到 1080px 封顶。于是宽屏/全屏下：助手内容左缘向左扩、
+ * 用户气泡右缘向右扩，**中心不动**（仍居中），两侧空白变少。
+ * 换算：列外留白开始增长 于可用宽 ≈1104px，达上限 于 ≈1416px；
+ * 例如可用宽 1314（全屏 + 右栏展开）→ 列宽 978、单侧留白 168（改前 768 / 273）。
+ *
+ * 用「连续增长」而不是「按窗口是否全屏切换档位」：后者跨过阈值时列宽会从 768
+ * 一步跳到 1080，拖动右侧栏（可用宽一次差 300px）时会明显闪跳。
+ *
+ * 注：`100%` 解析的是滚动容器**内容盒**（可用宽 − 48，即 px-6 之后），
+ * 故 288 直接就是「留白上限 ×2」，无需再减去 padding。
+ */
+const CONTENT_COLUMN_CLASS =
+  'max-w-[min(1080px,max(48rem,calc(100%_-_288px)))]'
+
 export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
   const isLoadingOlder = useConversationStore((s) => s.isLoadingOlder)
@@ -320,8 +340,10 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           </div>
         ) : null}
 
-        {/* Rendered messages */}
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
+        {/* Rendered messages。列宽随可用宽自适应；外层 px-6 保证两侧留白恒 ≥24px。 */}
+        <div
+          className={`mx-auto flex flex-col gap-4 px-4 py-4 ${CONTENT_COLUMN_CLASS}`}
+        >
           {displayItems.map((item) =>
             item.kind === 'user' ? (
               <MessageBubble
