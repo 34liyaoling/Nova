@@ -1,6 +1,6 @@
 import { useMemo, useState, type FC } from 'react'
-import { Cpu, AlertTriangle, ChevronRight } from 'lucide-react'
-import { IconToolGeneric } from '@/components/icons/NovaIcons'
+import { AlertTriangle, ChevronRight } from 'lucide-react'
+import { IconNovaMark, IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message } from '@shared/types'
@@ -111,72 +111,72 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   if (steps.length === 0) {
     if (!interrupted || !first) return null
     return (
-      <div className="flex flex-col gap-1 fade-in">
-        <div className="flex items-start gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-            <Cpu className="h-3.5 w-3.5 text-foreground" />
-          </div>
-          <div className="flex items-center gap-2 pt-2">
-            <span className="text-xs text-muted-foreground">
-              {formatTime(first.createTime)}
-            </span>
-            <span className="flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-500">
-              <AlertTriangle className="h-3 w-3" />
-              已中断
-            </span>
-          </div>
+      <div className="flex flex-col gap-1.5 fade-in">
+        <div className="flex items-center gap-2">
+          <IconNovaMark className="h-5 w-5 shrink-0" />
+          <span className="text-sm font-semibold text-foreground">Nova</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            {formatTime(first.createTime)}
+          </span>
+          <span className="flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-500">
+            <AlertTriangle className="h-3 w-3" />
+            已中断
+          </span>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="flex flex-col gap-1 fade-in">
-      <div className="flex items-start gap-2.5">
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-          <Cpu className="h-3.5 w-3.5 text-foreground" />
-        </div>
-        <div className="min-w-0 flex-1 pt-0.5">
-          {!isStreaming && (durationMs != null || collapsible) ? (
-            <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-              {collapsible ? (
-                <button
-                  type="button"
-                  onClick={() => setExpanded((v) => !v)}
-                  title={expanded ? '收起执行过程' : '展开执行过程'}
-                  className="flex items-center gap-1.5 transition-colors duration-fast ease-standard hover:text-foreground"
-                >
-                  <ChevronRight
-                    className={cn(
-                      'h-3.5 w-3.5 shrink-0 transition-transform duration-fast ease-standard',
-                      expanded && 'rotate-90'
-                    )}
-                  />
-                  <span className="font-mono">
-                    {durationMs != null ? `用时 ${formatDuration(durationMs)}` : '已完成'}
-                  </span>
-                  {processSummary ? (
-                    <span className="text-muted-foreground/70">· {processSummary}</span>
-                  ) : null}
-                </button>
-              ) : (
-                <span className="font-mono">用时 {durationMs != null ? formatDuration(durationMs) : '—'}</span>
-              )}
-            </div>
-          ) : null}
-          <div key={collapsed ? 'collapsed' : 'expanded'} className="motion-pop-in">
-            <StepTimeline
-              steps={visible.map((p) => p.step)}
-              stepIndices={visible.map((p) => p.index)}
-              runKey={runKey}
-              selectedIndex={selectedIndex}
-              onInspectStep={inspectStep}
-              isStreaming={isStreaming}
-            />
-          </div>
-        </div>
+    <div className="flex flex-col gap-1.5 fade-in">
+      {/* 回合头两行：第一行是 Nova 品牌标 + 名称，第二行是耗时 / 过程摘要；正文紧随其后。
+          三者共用同一条左边界 —— 不再留头像槽位把正文整体右推，扫读时左边线是齐的。 */}
+      <div className="flex items-center gap-2">
+        <IconNovaMark className="h-5 w-5 shrink-0" />
+        <span className="text-sm font-semibold text-foreground">Nova</span>
       </div>
-      <div className="flex items-center gap-2 pl-9">
+      {!isStreaming && (durationMs != null || collapsible) ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          {collapsible ? (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              title={expanded ? '收起执行过程' : '展开执行过程'}
+              className="flex items-center gap-1.5 transition-colors duration-fast ease-standard hover:text-foreground"
+            >
+              <ChevronRight
+                className={cn(
+                  'h-3.5 w-3.5 shrink-0 transition-transform duration-fast ease-standard',
+                  expanded && 'rotate-90'
+                )}
+              />
+              <span className="font-mono">
+                {durationMs != null ? `用时 ${formatDuration(durationMs)}` : '已完成'}
+              </span>
+              {processSummary ? (
+                <span className="text-muted-foreground/70">· {processSummary}</span>
+              ) : null}
+            </button>
+          ) : (
+            <span className="font-mono">
+              用时 {durationMs != null ? formatDuration(durationMs) : '—'}
+            </span>
+          )}
+        </div>
+      ) : null}
+      <div key={collapsed ? 'collapsed' : 'expanded'} className="motion-pop-in">
+        <StepTimeline
+          steps={visible.map((p) => p.step)}
+          stepIndices={visible.map((p) => p.index)}
+          runKey={runKey}
+          selectedIndex={selectedIndex}
+          onInspectStep={inspectStep}
+          isStreaming={isStreaming}
+        />
+      </div>
+      <div className="flex items-center gap-2">
         <span className="text-xs text-muted-foreground">
           {first ? formatTime(first.createTime) : ''}
         </span>

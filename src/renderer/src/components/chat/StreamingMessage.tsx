@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react'
-import { AlertTriangle, Bot, Cpu, Loader2, Play } from 'lucide-react'
+import { AlertTriangle, Bot, Loader2, Play } from 'lucide-react'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { showToast } from '@/components/ui'
-import { IconWallet } from '@/components/icons/NovaIcons'
+import { IconNovaMark, IconWallet } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import { formatDuration } from '@/utils/runDuration'
 import { StepTimeline, buildStreamingSteps, LIVE_RUN_KEY } from './StepTimeline'
@@ -116,7 +116,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   )
 
   // When the turn finishes we "定格" into the exact layout of the persisted
-  // run (Cpu avatar + timestamp), so its timestamp comes from the last user
+  // run (Nova 品牌标 + timestamp), so its timestamp comes from the last user
   // message that started this turn.
   const currentConversation = useConversationStore((s) => s.currentConversation)
   const turnTime = useMemo(() => {
@@ -159,127 +159,130 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const elapsedMs = useElapsedMs(running, runStartedAt)
 
   return (
-    <div className="flex flex-col gap-1 fade-in">
-      <div className="flex items-start gap-2.5">
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+    <div className="flex flex-col gap-1.5 fade-in">
+      {/* 回合头与已落库回合同一版式：进行中把品牌标换成转圈，名称始终在第一行，
+          正文与头共用同一条左边界。 */}
+      <div className="flex items-center gap-2">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center">
           {running ? (
-            <span className="h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
+            <span className="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
           ) : (
-            <Cpu className="h-3.5 w-3.5 text-foreground" />
+            <IconNovaMark className="h-5 w-5" />
           )}
-        </div>
-        <div className="min-w-0 flex-1 pt-0.5">
-          {/* 并行子代理总览：≥2 个时才出现，让用户一眼知道「同时几件事在做、几个在等」 */}
-          {activeAgents.length >= 2 ? (
-            <div className="motion-pop-in mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5">
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Bot className="h-3.5 w-3.5 shrink-0" />
-                {queuedCount > 0
-                  ? `${activeAgents.length} 个子代理 · ${queuedCount} 个排队中`
-                  : `${activeAgents.length} 个子代理执行中`}
-              </span>
-              <span className="flex flex-wrap items-center gap-1">
-                {activeAgents.map((node) => {
-                  const queued = node.status === 'queued'
-                  return (
+        </span>
+        <span className="text-sm font-semibold text-foreground">Nova</span>
+      </div>
+      <div className="min-w-0">
+        {/* 并行子代理总览：≥2 个时才出现，让用户一眼知道「同时几件事在做、几个在等」 */}
+        {activeAgents.length >= 2 ? (
+          <div className="motion-pop-in mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5">
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Bot className="h-3.5 w-3.5 shrink-0" />
+              {queuedCount > 0
+                ? `${activeAgents.length} 个子代理 · ${queuedCount} 个排队中`
+                : `${activeAgents.length} 个子代理执行中`}
+            </span>
+            <span className="flex flex-wrap items-center gap-1">
+              {activeAgents.map((node) => {
+                const queued = node.status === 'queued'
+                return (
+                  <span
+                    key={node.instanceId}
+                    className={cn(
+                      'flex items-center gap-1 rounded-full bg-card px-1.5 py-0.5 text-[11px]',
+                      queued ? 'text-muted-foreground' : 'text-foreground'
+                    )}
+                  >
                     <span
-                      key={node.instanceId}
                       className={cn(
-                        'flex items-center gap-1 rounded-full bg-card px-1.5 py-0.5 text-[11px]',
-                        queued ? 'text-muted-foreground' : 'text-foreground'
+                        'h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-base ease-standard',
+                        queued ? 'bg-muted-foreground/40' : 'animate-pulse bg-primary'
                       )}
-                    >
-                      <span
-                        className={cn(
-                          'h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-base ease-standard',
-                          queued ? 'bg-muted-foreground/40' : 'animate-pulse bg-primary'
-                        )}
-                      />
-                      <span className="max-w-[140px] truncate">{node.agentName}</span>
-                    </span>
-                  )
-                })}
-              </span>
-            </div>
-          ) : null}
-
-          <StepTimeline
-            steps={steps}
-            isStreaming={running && isStreaming}
-            agentMap={agentMap}
-            runKey={LIVE_RUN_KEY}
-            selectedIndex={selectedIndex}
-            onInspectStep={inspectStep}
-          />
-
-          {running ? (
-            <div className="mt-1 pl-0">
-              <span
-                className={`flex items-center gap-1.5 text-xs transition-colors duration-base ease-standard ${config.text}`}
-              >
-                {config.label}
-                {/* 进行中的已用时：长思考 / 长工具调用时用来区分「还在动」和「已卡住」。
-                    等宽数字避免每秒刷新时宽度抖动。 */}
-                {elapsedMs != null ? (
-                  <span className="font-mono text-muted-foreground">
-                    · {formatDuration(elapsedMs)}
+                    />
+                    <span className="max-w-[140px] truncate">{node.agentName}</span>
                   </span>
-                ) : null}
-              </span>
-            </div>
-          ) : null}
+                )
+              })}
+            </span>
+          </div>
+        ) : null}
 
-          {/* 中断：保留已产出的过程，并给出续作入口 */}
-          {cancelled ? (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="flex items-center gap-1.5 text-xs text-yellow-600 dark:text-yellow-500">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                已中断
-              </span>
-              <RecoveryButton
-                onClick={() => void handleContinue()}
-                disabled={continuing}
-                loading={continuing}
-                icon={<Play className="h-3 w-3" />}
-              >
-                继续
-              </RecoveryButton>
-            </div>
-          ) : null}
+        <StepTimeline
+          steps={steps}
+          isStreaming={running && isStreaming}
+          agentMap={agentMap}
+          runKey={LIVE_RUN_KEY}
+          selectedIndex={selectedIndex}
+          onInspectStep={inspectStep}
+        />
 
-          {/* 出错：错误信息与续作入口同在一行，动作落在用户视线已经所在处。
-              这里不再是「重试」——重试会把原回合挪去兄弟分支、界面上直接消失；
-              「继续」是追加一条用户消息接着上次写，已产出的半成品始终留在对话里。 */}
-          {failed && error ? (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-red-500">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 break-words">{error}</span>
-              </span>
-              {/* 余额不足（402）：给出直达充值的按钮，打开钱包面板，而不是让用户自己找入口。 */}
-              {errorStatus === 402 ? (
-                <RecoveryButton
-                  onClick={() => window.dispatchEvent(new CustomEvent('billing:open-wallet'))}
-                  icon={<IconWallet className="h-3 w-3" />}
-                >
-                  去充值
-                </RecoveryButton>
+        {running ? (
+          <div className="mt-1 pl-0">
+            <span
+              className={`flex items-center gap-1.5 text-xs transition-colors duration-base ease-standard ${config.text}`}
+            >
+              {config.label}
+              {/* 进行中的已用时：长思考 / 长工具调用时用来区分「还在动」和「已卡住」。
+                  等宽数字避免每秒刷新时宽度抖动。 */}
+              {elapsedMs != null ? (
+                <span className="font-mono text-muted-foreground">
+                  · {formatDuration(elapsedMs)}
+                </span>
               ) : null}
+            </span>
+          </div>
+        ) : null}
+
+        {/* 中断：保留已产出的过程，并给出续作入口 */}
+        {cancelled ? (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1.5 text-xs text-yellow-600 dark:text-yellow-500">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              已中断
+            </span>
+            <RecoveryButton
+              onClick={() => void handleContinue()}
+              disabled={continuing}
+              loading={continuing}
+              icon={<Play className="h-3 w-3" />}
+            >
+              继续
+            </RecoveryButton>
+          </div>
+        ) : null}
+
+        {/* 出错：错误信息与续作入口同在一行，动作落在用户视线已经所在处。
+            这里不再是「重试」——重试会把原回合挪去兄弟分支、界面上直接消失；
+            「继续」是追加一条用户消息接着上次写，已产出的半成品始终留在对话里。 */}
+        {failed && error ? (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span className="flex min-w-0 items-center gap-1.5 text-xs text-red-500">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{error}</span>
+            </span>
+            {/* 余额不足（402）：给出直达充值的按钮，打开钱包面板，而不是让用户自己找入口。 */}
+            {errorStatus === 402 ? (
               <RecoveryButton
-                onClick={() => void handleContinue()}
-                disabled={continuing}
-                loading={continuing}
-                icon={<Play className="h-3 w-3" />}
+                onClick={() => window.dispatchEvent(new CustomEvent('billing:open-wallet'))}
+                icon={<IconWallet className="h-3 w-3" />}
               >
-                继续
+                去充值
               </RecoveryButton>
-            </div>
-          ) : null}
-        </div>
+            ) : null}
+            <RecoveryButton
+              onClick={() => void handleContinue()}
+              disabled={continuing}
+              loading={continuing}
+              icon={<Play className="h-3 w-3" />}
+            >
+              继续
+            </RecoveryButton>
+          </div>
+        ) : null}
       </div>
 
       {isTerminal ? (
-        <div className="flex items-center gap-2 pl-9">
+        <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">
             {turnTime ? formatTime(turnTime) : ''}
           </span>
