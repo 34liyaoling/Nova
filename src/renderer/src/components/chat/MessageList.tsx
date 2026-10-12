@@ -14,7 +14,7 @@ import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
-import { MessageNavigator } from './MessageNavigator'
+import { MessageNavigator, type NavigatorItem } from './MessageNavigator'
 import { FileChangeCard } from './FileChangeCard'
 import { ApprovalCard } from '@/components/tools/ApprovalCard'
 import { splitRuns } from './StepTimeline'
@@ -63,12 +63,39 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const items = useMemo(() => splitRuns(messages), [messages])
   const hasMessages = messages.length > 0
 
-  // 右侧星标轨要导航的用户消息：按时间顺序，来自同一套分组结果。
-  const userMessages = useMemo(
-    () =>
-      items.flatMap((item) => (item.kind === 'user' ? [item.message] : [])),
-    [items]
-  )
+  // 星标轨的导航项 = 该会话**全部**用户消息，取自检查点（全量、不分页）。
+  // 不用已加载消息：首屏 20 条里常常只有 1 条 user，那样星标只会剩一颗。
+  const checkpoints = useConversationStore((s) => s.checkpoints)
+  const loadCheckpoints = useConversationStore((s) => s.loadCheckpoints)
+  useEffect(() => {
+    if (conversationId > 0) void loadCheckpoints(conversationId)
+  }, [conversationId, loadCheckpoints])
+
+  const navItems = useMemo(() => {
+    const loadedIds = new Set(messages.map((m) => m.id))
+    const users = checkpoints.filter(
+      (c) => c.checkpointType === 'user_message' && c.messageId != null
+    )
+    // 只取当前活动分支：由「已加载消息命中的那个检查点」反推其 branchId。
+    // 回溯过之后其他分支的用户消息也在检查点里，不筛会画出点不到的幽灵星标。
+    const activeBranchId =
+      users.find((c) => loadedIds.has(c.messageId as number))?.branchId ?? null
+
+    const seen = new Set<number>()
+    const out: NavigatorItem[] = []
+    for (const c of users) {
+      if ((c.branchId ?? null) !== (activeBranchId ?? null)) continue
+      const id = c.messageId as number
+      if (seen.has(id)) continue
+      seen.add(id)
+      out.push({
+        id,
+        label: c.label.replace(/^用户消息[:：]\s*/, '') || '用户消息',
+      })
+    }
+    out.sort((a, b) => a.id - b.id)
+    return out
+  }, [checkpoints, messages])
 
   // The current turn is "live" from the moment the user sends a message until
   // the next message resets streaming state. While it's live, the assistant
@@ -124,16 +151,34 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   }, [highlightUser])
 
   const handleJumpToUser = useCallback(
-    (messageId: number) => {
-      const el = scrollRef.current?.querySelector<HTMLElement>(
-        `[data-user-key="${messageId}"]`
-      )
-      if (!el) return
-      // 读者明确要看这条消息：同样退出自动贴底，别让新内容把视口拽走。
+    async (messageId: number) => {
+      const scroller = scrollRef.current
+      if (!scroller) return
+      // 读者明确要看这条消息：退出自动贴底，别让新内容把视口拽走。
       isNearBottomRef.current = false
       setIsNearBottom(false)
       setHasNewWhileAway(false)
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+
+      const findAnchor = (): HTMLElement | null =>
+        scroller.querySelector<HTMLElement>(`[data-user-key="${messageId}"]`)
+
+      // 目标很可能落在尚未加载的历史页里（星标来自全量检查点，正文是分页的）。
+      // 逐页往前加载直到锚点出现；每页加载后等一帧，让 React 把新消息提交进 DOM
+      // 再查询，否则查到的永远是空。
+      // 上限 40 页兜住异常：正常情况按页数就该命中，命中不了说明这条消息不在当前分支。
+      let anchor = findAnchor()
+      for (let i = 0; i < 40 && !anchor; i++) {
+        const store = useConversationStore.getState()
+        if (!store.hasOlder || store.isLoadingOlder) break
+        await store.loadOlderMessages()
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve())
+        )
+        anchor = findAnchor()
+      }
+      if (!anchor) return
+
+      anchor.scrollIntoView({ behavior: 'smooth', block: 'center' })
       setHighlightUser((prev) => ({
         id: messageId,
         nonce: (prev?.nonce ?? 0) + 1,
@@ -310,11 +355,12 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         <div ref={bottomRef} className="h-1 w-full" />
       </div>
 
-      {/* 用户消息星标轨：贴在画布右侧、垂直居中（横向留白不足时自隐）。 */}
+      {/* 用户消息星标轨：贴在画布右侧固定距离、垂直居中。 */}
       <MessageNavigator
         key={conversationId}
-        messages={userMessages}
+        items={navItems}
         scrollRef={scrollRef}
+        loadedCount={messages.length}
         onJump={handleJumpToUser}
       />
 

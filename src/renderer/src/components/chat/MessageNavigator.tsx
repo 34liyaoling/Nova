@@ -9,7 +9,6 @@ import {
 } from 'react'
 import { IconNovaStar } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
-import type { Message } from '@shared/types'
 
 // ──────────────────────────────────────────────────────────────────────────
 // 用户消息星标轨
@@ -17,13 +16,18 @@ import type { Message } from '@shared/types'
 // 一次任务往往几十上百步，想回头找「我当初是怎么说的」只能一路滚。这里在正文区
 // 右侧竖一条星标轨：一颗星 = 一条用户消息，点击滚过去。
 //
-// 位置（用户明确口径）：**距最右边固定距离**，不随正文列走。此前把它贴在正文列右
-// 边缘（紧挨用户气泡）是错的 —— 那一版在宽窗口下会离右边很远。
+// 数据源是**检查点**而不是已加载的消息：会话消息是分页懒加载的（首屏只有 20 条），
+// 而那 20 条里常常只有 1 条 user —— 实测会话语义上 30 条用户消息，首屏只有 1 条，
+// 按已加载消息画星标就只剩一颗，导航等于没有。检查点接口返回**全量**且每条
+// user_message 都带 message_id，正好是这条轨需要的坐标。
 //
-// 但固定贴边有个前提：左边不能压到正文。正文列是 `mx-auto max-w-3xl`（768px）且自带
-// `px-4`，于是「文字右缘 → 画布右缘」这条带子只剩 列外留白 + 16px 内边距。星标钉在
-// 右边固定位置，若这条带子不够宽（画布太窄），宁可不给导航也不遮字 ——
-// 这就是 MIN_TEXT_GAP_PX 这条守卫的来由。
+// 位置（用户明确口径）：**距最右边固定距离**，不随正文列走。以「正文可用区右缘」
+// （画布右缘 − 滚动条）为基准固定内缩，故星标右缘恒在画布右缘内 10px。
+//
+// 关于「会不会压到正文」：星标左缘距画布右缘恒为 滚动条 + 内缩 + 星标按钮，
+// 而文字右缘距画布右缘为 滚动条 + 列外留白 + 列内边距(16)。两者相减恰等于
+// 「列外留白」≥ 0 —— 也就是说星标在设计上永远落在列内边距或更右，不可能压字，
+// 因此不需要「放不下就隐藏」这类守卫（早先那版守卫正是「看不到」的元凶之一）。
 // ──────────────────────────────────────────────────────────────────────────
 
 /** 轨道最多同时摆下 15 颗星；超出时轨道自身可上下滚动（wheel 仍可用，只是不画滚动条）。 */
@@ -40,71 +44,54 @@ const STAR_GLYPH_PX = 12
  * 以可用区为准则星标始终落在滚动条左侧、不压它，观感距离也稳定。
  */
 const RAIL_INSET_PX = 2
-/** 星标左缘与正文文字右缘的最小净间距；给不出就整条隐藏，绝不压字。 */
-const MIN_TEXT_GAP_PX = 2
-/** 正文列的 `px-4`：也是文字右侧那条没有字的空带宽度。 */
-const COLUMN_PAD_PX = 16
-const CONTENT_COLUMN_PX = 768
+
+/** 轨道上的一颗星。 */
+export interface NavigatorItem {
+  /** 用户消息 id —— 与正文里 UserMessage 的 data-user-key 一致。 */
+  id: number
+  /** 悬浮提示用的摘要。 */
+  label: string
+}
 
 export interface MessageNavigatorProps {
-  /** 参与导航的用户消息，按时间顺序。 */
-  messages: Message[]
-  /** 正文滚动容器：滚动联动以它为 root，跳转也按它反查锚点。 */
+  /** 该会话**全部**用户消息（来自检查点，不受分页限制），按时间顺序。 */
+  items: NavigatorItem[]
+  /** 正文滚动容器：滚动联动以它为 root。 */
   scrollRef: RefObject<HTMLDivElement | null>
-  /** 点击某颗星：滚动与短暂高亮交给列表做（它才持有滚动容器的即时状态）。 */
+  /** 已加载消息数。变化时重建观察者 —— 新加载的页面会带来新的锚点。 */
+  loadedCount: number
+  /** 点击某颗星：加载目标所在页、滚动与高亮都交给列表做。 */
   onJump: (messageId: number) => void
 }
 
-/** 悬浮提示用的单行摘要。 */
-function snippet(content: string): string {
-  const flat = content.replace(/\s+/g, ' ').trim()
-  return flat.length > 60 ? `${flat.slice(0, 60)}…` : flat
-}
-
 export const MessageNavigator: FC<MessageNavigatorProps> = ({
-  messages,
+  items,
   scrollRef,
+  loadedCount,
   onJump,
 }) => {
   const railRef = useRef<HTMLDivElement | null>(null)
   const [activeId, setActiveId] = useState<number | null>(null)
-  // 量出来的两个结果：距画布右缘的像素偏移、以及放不放得下。初值让首帧不渲染，
-  // 量测在 layout 效应里跑，会在浏览器绘制前刷上真值。
-  const [layout, setLayout] = useState<{ right: number; fits: boolean }>({
-    right: RAIL_INSET_PX,
-    fits: false,
-  })
+  // 距画布右缘的像素偏移（滚动条宽 + 内缩）。初值先给内缩，layout 效应会在绘制前补正。
+  const [rightPx, setRightPx] = useState(RAIL_INSET_PX)
 
-  const ids = useMemo(() => messages.map((m) => m.id), [messages])
+  const ids = useMemo(() => items.map((i) => i.id), [items])
   // 依赖用字符串而不是数组：数组每次渲染都是新引用，会让观察者反复重建。
   const idKey = ids.join(',')
 
-  // ── 定位与可用性判定 ────────────────────────────────────────────────────
-  // 注意这里**不能**拿轨道自身的 ref 去量 parentElement —— 轨道是本组件渲染的，
-  // 首帧尚未存在（且判定不过就不渲染），量不到就会永远判为放不下、轨道再也不出现。
-  // 量测只依赖正文滚动容器，与轨道互不相干。
+  // ── 定位：量出滚动条宽，让星标落在它左侧且距右缘恒定 ──────────────────────
+  // 只依赖正文滚动容器。拿轨道自身去量是不行的：它可能尚未挂载，量不到就永远是 0。
   useLayoutEffect(() => {
     const scroller = scrollRef.current
     if (!scroller) return
 
     const measure = (): void => {
-      // clientWidth 已扣掉滚动条 —— 正是正文列居中时所用的宽度。
-      const contentW = scroller.clientWidth
       const host = scroller.parentElement
-      const scrollbarW = host ? Math.max(0, host.clientWidth - contentW) : 0
-      const col = Math.min(CONTENT_COLUMN_PX, contentW)
-      const gutter = Math.max(0, (contentW - col) / 2)
-      // 文字右缘 → 可用区右缘 = 列外留白 + 列内边距（两者都以可用区右缘为基准，
-      // 与内缩同基准，才能直接相减）。再扣掉内缩与「星标中心到其左缘」的距离。
-      const gap =
-        gutter +
-        COLUMN_PAD_PX -
-        RAIL_INSET_PX -
-        (STAR_BOX_PX + STAR_GLYPH_PX) / 2
-      setLayout({
-        right: scrollbarW + RAIL_INSET_PX,
-        fits: gap >= MIN_TEXT_GAP_PX,
-      })
+      // clientWidth 已扣掉滚动条，故二者之差就是滚动条宽（0 = 覆盖式或无滚动条）。
+      const scrollbarW = host
+        ? Math.max(0, host.clientWidth - scroller.clientWidth)
+        : 0
+      setRightPx(scrollbarW + RAIL_INSET_PX)
     }
 
     measure()
@@ -114,11 +101,15 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
   }, [scrollRef])
 
   // ── 滚动联动（scroll-spy）────────────────────────────────────────────────
-  // 只关心视口顶部那条窄带：长消息的气泡能横跨大半个视口，用整块视口判定会让
-  // 「当前在第几条」反复跳。带内取文档顺序最靠后的那条，等于「已滚过的最后一条」。
+  // 直接观察容器里**实际存在**的锚点，而不是按 items 逐个去找 —— 未加载的消息没有
+  // 锚点，按 items 找会漏掉、且新加载的页面需要重建。取「带内 id 最大的一颗」为当前：
+  // 消息 id 随时间递增，等价于「已滚过的最后一条」。只关心视口顶部那条窄带，
+  // 因为长消息的气泡能横跨大半个视口，用整块视口判定会让当前项反复跳。
   useEffect(() => {
     const root = scrollRef.current
-    if (!root || ids.length === 0) return
+    if (!root) return
+    const anchors = root.querySelectorAll<HTMLElement>('[data-user-key]')
+    if (anchors.length === 0) return
 
     const intersecting = new Set<number>()
     const observer = new IntersectionObserver(
@@ -128,30 +119,20 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
           if (entry.isIntersecting) intersecting.add(key)
           else intersecting.delete(key)
         }
-        let next: number | null = null
-        for (const id of ids) if (intersecting.has(id)) next = id
         // 带内一条都没有（正好落在消息之间的空白）时保留上一次，避免来回抖。
-        if (next != null) setActiveId(next)
+        if (intersecting.size > 0) setActiveId(Math.max(...intersecting))
       },
       { root, rootMargin: '0px 0px -80% 0px', threshold: 0 }
     )
 
-    for (const id of ids) {
-      const el = root.querySelector(`[data-user-key="${id}"]`)
-      if (el) observer.observe(el)
-    }
+    anchors.forEach((el) => observer.observe(el))
     return () => observer.disconnect()
-    // ids 用 idKey 代指；scrollRef 是稳定引用。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idKey, scrollRef])
+  }, [scrollRef, loadedCount])
 
   // ── 轨道自身的滚动 ──────────────────────────────────────────────────────
   // 无激活星时贴到轨道底部 —— 即「先显示最近 15 条」；有激活星则把它带回可视区。
   // 这里手动算 scrollTop 而不用 scrollIntoView：后者会连同正文滚动容器一起滚，
   // 点一颗星把正文也带走，是最糟的副作用。
-  //
-  // fits 必须在依赖里：量测首帧为 false 时轨道还没挂载，本次初始化滚动会落空，
-  // 等它翻成 true 挂载出来时要再跑一次，否则初始停在最旧的 15 条。
   useEffect(() => {
     const rail = railRef.current
     if (!rail) return
@@ -170,10 +151,10 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
     } else if (bottom > rail.scrollTop + rail.clientHeight) {
       rail.scrollTop = bottom - rail.clientHeight
     }
-  }, [activeId, idKey, layout.fits])
+  }, [activeId, idKey])
 
-  // 放不下（会压到正文）或只有一条消息（单颗星指不出「你在哪」）时不摆导航。
-  if (ids.length <= 1 || !layout.fits) return null
+  // 没有任何用户消息时不摆导航。
+  if (items.length === 0) return null
 
   return (
     <div
@@ -181,7 +162,7 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
       role="navigation"
       aria-label="用户消息导航"
       style={{
-        right: layout.right,
+        right: rightPx,
         width: STAR_BOX_PX,
         maxHeight: MAX_VISIBLE * ROW_PX + 8,
       }}
@@ -192,16 +173,16 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
         '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
       )}
     >
-      {messages.map((m) => {
-        const active = m.id === activeId
+      {items.map((item) => {
+        const active = item.id === activeId
         return (
           <button
-            key={m.id}
+            key={item.id}
             type="button"
-            data-star-key={m.id}
-            onClick={() => onJump(m.id)}
-            title={snippet(m.content)}
-            aria-label={`定位到用户消息：${snippet(m.content)}`}
+            data-star-key={item.id}
+            onClick={() => onJump(item.id)}
+            title={item.label}
+            aria-label={`定位到用户消息：${item.label}`}
             aria-current={active ? 'true' : undefined}
             className="flex h-[18px] w-full shrink-0 items-center justify-center rounded transition-opacity duration-fast ease-standard hover:opacity-90"
           >
