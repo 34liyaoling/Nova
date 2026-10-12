@@ -884,6 +884,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ? conversationId
         : await createConversationForFirstMessage(options)
 
+    // 0a. 中断 / 出错后的「交接守卫」：上一条终态回合若还只活在内存里（run.steps 有内容、
+    //     但其落库副本尚未进 messages），必须先等它落库再往下走 —— 否则下面第 1 步把
+    //     steps 清空，界面上唯一一份过程记录被销毁、messages 里又没有，整轮内容会消失
+    //     （刷新后才回来）。原因：/cancel 只翻取消标志就返回，真正落库在流循环的
+    //     finalizeRound，取消后立刻的刷新会早于落库（详见 refreshUntilTurnLands）。
+    //
+    //     只对 cancelled / error 生效：done 路径无需守卫 —— 后端发 done 之前已落库，
+    //     且客户端未 abort，onDone 的刷新必然带得回来；因此正常连发零额外请求、零延迟。
+    const prevRun = get().runs[id]
+    if (
+      prevRun &&
+      (prevRun.status === 'cancelled' || prevRun.status === 'error') &&
+      prevRun.steps.length > 0
+    ) {
+      await useConversationStore.getState().refreshUntilTurnLands(id)
+    }
+
     // 0b. 解析本会话的有效工作目录（幂等申请/复用）。后端 system prompt 的工作目录注入
     //     取的是请求里的 projectPath 而非会话记录，所以每次发消息都要带上，统一在这里算。
     const effectiveProjectPath =
