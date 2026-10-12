@@ -18,8 +18,14 @@ import { CheckpointList } from '@/components/workspace/CheckpointList'
  *
  * 两版共用的放宽量：列外留白一旦超过 EXTRA_BLANK_CAP，多出来的就让正文列吃掉，
  * 直到 WIDE_MAX 封顶 —— 用连续值而非「是否全屏」开关，避免跨阈值时跳变。
+ *
+ * 读它时用 `as number`：常量是字面量类型，若在调用处直接写 `LAYOUT_VARIANT === 1`，
+ * TS 会以「类型 2 与 1 无重叠」报 TS2367 —— 与切哪个方案无关，纯类型收窄所致。
  */
-export const LAYOUT_VARIANT: 1 | 2 = 1
+export const LAYOUT_VARIANT: 1 | 2 = 2
+
+/** 方案 1 时输入框跟随正文列一起放宽；方案 2 输入框原地不动。 */
+const WIDE_INPUT = (LAYOUT_VARIANT as number) === 1
 
 /** 窄窗口保持的正文列宽（与 Tailwind max-w-3xl 一致）。 */
 const BASE_MAX_PX = 768
@@ -194,7 +200,7 @@ export const ChatView: FC = () => {
       </div>
       <ChatInput
         conversationId={conversationId}
-        wide={LAYOUT_VARIANT === 1}
+        wide={WIDE_INPUT}
       />
     </div>
   )
