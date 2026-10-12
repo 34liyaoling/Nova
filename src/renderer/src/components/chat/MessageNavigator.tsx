@@ -189,33 +189,21 @@ export const MessageNavigator: FC<MessageNavigatorProps> = ({
             title={item.label}
             aria-label={`定位到用户消息：${item.label}`}
             aria-current={active ? 'true' : undefined}
-            className="group relative flex h-[18px] w-full shrink-0 items-center justify-center rounded"
+            className="group flex h-[18px] w-full shrink-0 items-center justify-center rounded"
           >
             {/*
               三级视觉，一档一档更深：
-                普通 40% 透明 → 悬停 100% + 放大 110%（＝早先「定位置」的程度）
-                → 定位置 100% + 放大 125% + 一圈光晕（比早先更深）
+                普通 25% 透明 → 悬停 100% + 放大 110% → 定位置 100% + 放大 125%
 
-              加深用「圆底光晕」而不是 drop-shadow：轨道是 overflow-y:auto，按 CSS
-              规则此时 overflow-x 也会变成 auto，滤镜的外溢会被横向裁掉，光晕只剩半个。
-              光晕做在按钮内（16×16 圆），正好落在盒内不被裁。
-
-              激活态**不给 group-hover 类**：否则悬停会把 125% 反压回 110%，
-              等于悬停一个已点亮的星反而变小。
+              激活态**不给 group-hover 类**：Tailwind 变体排在基础工具类之后，
+              悬停会把 125% 反压回 110%，等于悬停一个已点亮的星反而变小。
             */}
-            <span
-              aria-hidden="true"
-              className={cn(
-                'pointer-events-none absolute left-0 top-1/2 h-4 w-4 -translate-y-1/2 rounded-full transition-opacity duration-fast ease-standard',
-                active ? 'bg-[#00BEFB]/30 opacity-100' : 'opacity-0'
-              )}
-            />
             <IconNovaStar
               className={cn(
-                'relative h-3 w-3 transition-[transform,opacity] duration-fast ease-standard',
+                'h-3 w-3 transition-[transform,opacity] duration-fast ease-standard',
                 active
                   ? 'scale-125 opacity-100'
-                  : 'opacity-40 group-hover:scale-110 group-hover:opacity-100'
+                  : 'opacity-25 group-hover:scale-110 group-hover:opacity-100'
               )}
             />
           </button>
