@@ -163,11 +163,11 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
       {/* 回合头与已落库回合同一版式：进行中把品牌标换成转圈，名称始终在第一行，
           正文与头共用同一条左边界。 */}
       <div className="flex items-center gap-2">
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center">
           {running ? (
-            <span className="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
+            <span className="h-5 w-5 rounded-full border-2 border-current border-t-transparent animate-spin text-foreground" />
           ) : (
-            <IconNovaMark className="h-5 w-5" />
+            <IconNovaMark className="h-6 w-6 object-contain" />
           )}
         </span>
         <span className="text-sm font-semibold text-foreground">Nova</span>

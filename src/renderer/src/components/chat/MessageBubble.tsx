@@ -113,7 +113,7 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
     return (
       <div className="flex flex-col gap-1.5 fade-in">
         <div className="flex items-center gap-2">
-          <IconNovaMark className="h-5 w-5 shrink-0" />
+          <IconNovaMark className="h-6 w-6 shrink-0 object-contain" />
           <span className="text-sm font-semibold text-foreground">Nova</span>
         </div>
         <div className="flex items-center gap-2">
@@ -134,7 +134,7 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
       {/* 回合头两行：第一行是 Nova 品牌标 + 名称，第二行是耗时 / 过程摘要；正文紧随其后。
           三者共用同一条左边界 —— 不再留头像槽位把正文整体右推，扫读时左边线是齐的。 */}
       <div className="flex items-center gap-2">
-        <IconNovaMark className="h-5 w-5 shrink-0" />
+        <IconNovaMark className="h-6 w-6 shrink-0 object-contain" />
         <span className="text-sm font-semibold text-foreground">Nova</span>
       </div>
       {!isStreaming && (durationMs != null || collapsible) ? (

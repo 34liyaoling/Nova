@@ -1,4 +1,5 @@
-import { useId, type FC, type SVGProps } from 'react'
+import type { FC, ImgHTMLAttributes, SVGProps } from 'react'
+import novaMarkUrl from '@/assets/nova-mark.png'
 
 /**
  * Nova 自定义图标集 —— 只服务「关键动作」，界面其余部分继续用 Lucide。
@@ -258,47 +259,27 @@ export const IconWallet: NovaIcon = (props) => (
 // 品牌标
 // ──────────────────────────────────────────────────────────────────────────
 
+/** {@link IconNovaMark} 的属性：它渲染的是位图，不是 SVG。 */
+export type NovaMarkProps = ImgHTMLAttributes<HTMLImageElement>
+
 /**
- * Nova 品牌标：32 视框圆角方章 + 蓝→青渐变 + 白色四角星与一颗粒。
+ * Nova 品牌标。
  *
- * 与 website/public/favicon.svg 同源，这里内联的是那份原始路径，不是重画的近似图。
- * 它不套 {@link Base}：品牌标是彩色实心的，既不用 currentColor、也不按 16 视框起稿。
+ * 素材取自设计原图《玻璃质感渐变星芒应用图标.png》：入库前已裁到白色圆角方章
+ * 的边界，并把方章之外的部分（外圈辉光与四周留白）置为透明，产物见
+ * `src/assets/nova-mark.png`。
  *
- * 渐变 id 用 {@link useId} 逐实例生成 —— 一页里会有多个回合各渲染一枚，id 撞车时
- * 浏览器会把 `url(#id)` 解析到第一个同名渐变（值虽相同，但依赖这种巧合太脆）。
+ * 用位图而非矢量：这枚标带玻璃质感、内阴影与渐变高光，描边式重画会失真。
+ * 它也因此不套 {@link Base} —— 品牌标是彩色实心的，既不着 currentColor、
+ * 也不按 16 视框起稿，与上面那套动作图标属于两个体系。
  */
-export const IconNovaMark: NovaIcon = (props) => {
-  const gradientId = `novaMark-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
-  return (
-    <svg
-      viewBox="0 0 32 32"
-      width={32}
-      height={32}
-      fill="none"
-      aria-hidden="true"
-      {...props}
-    >
-      <defs>
-        <linearGradient
-          id={gradientId}
-          x1="4"
-          y1="3"
-          x2="28"
-          y2="29"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0" stopColor="#2F86EF" />
-          <stop offset="0.55" stopColor="#1D6BD4" />
-          <stop offset="1" stopColor="#16B173" />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="9" fill={`url(#${gradientId})`} />
-      <path
-        d="M16 6.4c.62 4.2 2.1 6.7 5.6 7.6-3.5.9-4.98 3.4-5.6 7.6-.62-4.2-2.1-6.7-5.6-7.6 3.5-.9 4.98-3.4 5.6-7.6Z"
-        fill="#fff"
-        fillOpacity={0.96}
-      />
-      <circle cx="23.4" cy="22.6" r="2.1" fill="#fff" fillOpacity={0.7} />
-    </svg>
-  )
-}
+export const IconNovaMark: FC<NovaMarkProps> = ({ className, ...rest }) => (
+  <img
+    src={novaMarkUrl}
+    alt=""
+    aria-hidden="true"
+    draggable={false}
+    className={className}
+    {...rest}
+  />
+)
