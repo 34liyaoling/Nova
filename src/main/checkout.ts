@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
+import { join } from 'node:path'
 import { DEFAULT_BACKEND_ORIGIN } from '../shared/backend'
 
 /**
@@ -35,8 +36,25 @@ const BACKEND_BASE = app.isPackaged ? BACKEND_ORIGIN : 'http://localhost:8080'
 /** 后端支付完成后的回跳结果页前缀。命中即视为支付流程结束。 */
 const RETURN_PATH = '/api/billing/return'
 
+/**
+ * 开发模式下的窗口图标，与 `main/index.ts` 的 DEV_ICON 保持同一来源。
+ *
+ * 打包产物不需要它：Windows 上图标由 electron-builder 从 build/icon.png 生成。
+ * 判据使用 ELECTRON_RENDERER_URL 而非 app.isPackaged —— 本机未打包运行时后者会误返回
+ * true，导致漏设图标、窗口回落成 Electron 默认图标。
+ */
+const DEV_ICON = join(app.getAppPath(), 'build', 'icon.png')
+
 /** 当前进行中的收银台窗口；同一时刻只允许一个。 */
 let activeWindow: BrowserWindow | null = null
+
+/**
+ * 当前收银台窗口对应的订单号。
+ *
+ * 窗口会被复用（见 {@link openCheckout}），复用时订单号随之更新，因此它不能是闭包里的常量 ——
+ * 否则「已开窗口时再次发起充值」会把完成事件推给过期订单号，渲染层就会去查一笔作废的单。
+ */
+let activeOutTradeNo: string | null = null
 
 /** 通知所有窗口：一次充值流程已结束，渲染层应刷新余额与流水。 */
 function notifyFinished(outTradeNo: string): void {
@@ -52,8 +70,13 @@ function notifyFinished(outTradeNo: string): void {
  * @param outTradeNo   该笔订单号，随完成事件一并回推给渲染层
  */
 export function openCheckout(checkoutPath: string, outTradeNo: string): void {
-  // 同一时刻只允许一个收银台：已存在则聚焦复用，不叠加多个收银台窗口。
+  activeOutTradeNo = outTradeNo
+
+  // 同一时刻只允许一个收银台窗口：已存在则复用，但**必须重新加载新订单的收银台页面**。
+  // 只 focus 而不刷新的话，后端已按新订单参数生成收银台，用户眼前却仍是旧订单 —— 会出现
+  // 「改了金额却按旧金额付款」。同时更新 activeOutTradeNo，保证完成事件推的是当前这笔。
   if (activeWindow && !activeWindow.isDestroyed()) {
+    void activeWindow.loadURL(`${BACKEND_BASE}${checkoutPath}`)
     activeWindow.focus()
     return
   }
@@ -65,6 +88,8 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
     width: 480,
     height: 720,
     title: '充值',
+    // dev 下显式设图标，避免窗口标题栏/任务栏回落成 Electron 默认图标（同 main/index.ts）
+    ...(process.env['ELECTRON_RENDERER_URL'] ? { icon: DEV_ICON } : {}),
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: false,
@@ -79,9 +104,14 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
   const finish = (): void => {
     if (finished) return
     finished = true
-    if (activeWindow === win) activeWindow = null
+    // 先取当前订单号再清理：窗口被复用过的场景下，它已不再是入参的 outTradeNo
+    const doneTradeNo = activeOutTradeNo ?? outTradeNo
+    if (activeWindow === win) {
+      activeWindow = null
+      activeOutTradeNo = null
+    }
     if (!win.isDestroyed()) win.close()
-    notifyFinished(outTradeNo)
+    notifyFinished(doneTradeNo)
   }
 
   // 命中后端回跳结果页 → 支付流程结束。will-navigate 覆盖页面内跳转，
@@ -94,10 +124,14 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
 
   // 用户手动关闭窗口 → 同样视为流程结束（可能付款中途放弃，也让渲染层刷新一次）。
   win.on('closed', () => {
-    if (activeWindow === win) activeWindow = null
+    const doneTradeNo = activeOutTradeNo ?? outTradeNo
+    if (activeWindow === win) {
+      activeWindow = null
+      activeOutTradeNo = null
+    }
     if (!finished) {
       finished = true
-      notifyFinished(outTradeNo)
+      notifyFinished(doneTradeNo)
     }
   })
 
