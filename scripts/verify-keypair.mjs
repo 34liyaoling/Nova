@@ -59,8 +59,8 @@ if (paired) {
 }
 
 // 4. 指纹核对（checklist 第 9 节基准）
-console.log(`[verify] 客户端公钥指纹: ${fp}（checklist 基准: 324917df47921efd）`)
-if (fp !== '324917df47921efd') {
+console.log(`[verify] 客户端公钥指纹: ${fp}（checklist 基准: 2350dfa20df79d5b）`)
+if (fp !== '2350dfa20df79d5b') {
   console.warn('[verify] ⚠️ 指纹与 checklist 基准不符——若为有意轮换请同步更新基准值')
 }
 
