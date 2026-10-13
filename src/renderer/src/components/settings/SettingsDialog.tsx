@@ -1,9 +1,10 @@
 import { useState, type ComponentType, type ReactElement } from 'react'
-import { SlidersHorizontal, Sparkles } from 'lucide-react'
+import { RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { Modal } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ModelSettingsPanel } from './ModelSettingsPanel'
 import { SkillSettingsPanel } from './SkillSettingsPanel'
+import { UpdateSettingsPanel } from '@/components/update/UpdateSettingsPanel'
 
 interface SettingsSection {
   id: string
@@ -25,6 +26,12 @@ const SECTIONS: SettingsSection[] = [
     label: '技能',
     icon: Sparkles,
     render: () => <SkillSettingsPanel />
+  },
+  {
+    id: 'update',
+    label: '软件更新',
+    icon: RefreshCw,
+    render: () => <UpdateSettingsPanel />
   }
 ]
 

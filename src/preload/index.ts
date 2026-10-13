@@ -11,6 +11,7 @@ import type {
   McpStatusInfo,
   SelectFilesResult,
 } from '../shared/types'
+import type { UpdateStatus } from '../shared/update'
 
 /** 网页登录的结果：成功 / 失败（带原因） */
 interface WebLoginResult {
@@ -202,6 +203,32 @@ const nova = {
       ipcRenderer.on('billing:checkout-finished', listener)
       return () => {
         ipcRenderer.removeListener('billing:checkout-finished', listener)
+      }
+    }
+  },
+
+  // 自动更新：状态走 updater:status 事件流（主进程单向推送），
+  // 挂载时先 getStatus() 对齐快照再订阅，避免错过窗口创建前的状态。
+  updater: {
+    /** 手动触发一次检查（结果经 onStatus 推送）。 */
+    check: (): Promise<void> => ipcRenderer.invoke('updater:check'),
+    /** 开始下载（available 态有效；强制更新由主进程自动下载）。 */
+    download: (): Promise<void> => ipcRenderer.invoke('updater:download'),
+    /** 退出并安装（仅 downloaded 态有效）。 */
+    install: (): Promise<void> => ipcRenderer.invoke('updater:install'),
+    /** 「忽略此版本」（仅可选更新生效，主进程持久化）。 */
+    dismiss: (version: string): Promise<void> => ipcRenderer.invoke('updater:dismiss', version),
+    /** 公告已展示（按 id 去重）。 */
+    seenAnnouncement: (id: string): Promise<void> =>
+      ipcRenderer.invoke('updater:seen-announcement', id),
+    /** 取当前状态快照。 */
+    getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updater:get-status'),
+    /** 订阅状态机事件流，返回取消订阅函数。 */
+    onStatus: (cb: (status: UpdateStatus) => void): (() => void) => {
+      const listener = (_e: IpcRendererEvent, status: UpdateStatus): void => cb(status)
+      ipcRenderer.on('updater:status', listener)
+      return () => {
+        ipcRenderer.removeListener('updater:status', listener)
       }
     }
   },

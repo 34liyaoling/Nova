@@ -20,6 +20,8 @@ import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
 import { registerWebLoginHandlers } from './webLogin'
 import { registerCheckoutHandlers } from './checkout'
+import { registerUpdaterHandlers } from './ipc/updaterHandlers'
+import { initUpdater } from './updater'
 
 // 注册 nova:// 自定义协议（必须在 app ready 之前调用）：
 // standard 使渲染进程获得确定性的 Origin（nova://renderer），替代 file:// 的
@@ -379,6 +381,8 @@ app.whenReady().then(async () => {
   registerTokenStoreHandlers()
   registerWebLoginHandlers()
   registerCheckoutHandlers()
+  // 自动更新：仅注册 IPC（initUpdater 在窗口创建后调用，见 createWindow() 下方）
+  registerUpdaterHandlers()
   // 顶栏菜单（编辑 / 查看 / 帮助）的真实动作。
   registerAppHandlers()
 
@@ -447,6 +451,10 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
 
   createWindow()
+
+  // 自动更新初始化：必须在 app ready + 窗口创建之后（事件才有监听者）；
+  // 内部自带 app.isPackaged 守卫，dev 下是 no-op（联调用 forceDevUpdateConfig）。
+  initUpdater()
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

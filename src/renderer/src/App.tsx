@@ -5,6 +5,8 @@ import { ChatView } from '@/components/chat/ChatView'
 import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
 import { ToastContainer } from '@/components/ui'
+import { MandatoryUpdateOverlay } from '@/components/update/MandatoryUpdateOverlay'
+import { useUpdateStore } from '@/stores/updateStore'
 import { cn } from '@/utils/cn'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -96,6 +98,12 @@ function MainApp(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 自动更新：挂载即对齐主进程状态快照并订阅事件流（init 幂等，store 内防重订阅）。
+  // 强制更新遮罩在最外层渲染，盖过登录页在内的全部界面（不更新不可用）。
+  useEffect(() => {
+    useUpdateStore.getState().init()
+  }, [])
+
   // ── 窄窗口下自动收拢两侧栏 ──────────────────────────────────────────────
   // 轨道是「250px + 自适应 + 340px」的三栏，且两侧栏都是 shrink-0：视口窄到 600px
   // 附近时，中间画布的弹性宽度会被挤成 0（画布整个消失）、右栏还会被 overflow-hidden
@@ -149,6 +157,9 @@ function MainApp(): JSX.Element {
     // 角上会被斜切，留下「断线 + 硬角」——去掉后系统圆角才能干净显现。窗口自身的
     // 边界交给系统，界面内部不再用最外层框线去「闭合」。
     <div className="mica-surface flex h-screen flex-col overflow-hidden bg-background text-foreground transition-colors duration-slow ease-standard">
+      {/* 强制更新遮罩：mandatory 时接管全部界面（含登录页），必须最先渲染 */}
+      <MandatoryUpdateOverlay />
+
       {/* Top Bar */}
       <TopBar />
 

@@ -1,0 +1,12 @@
+# dev 更新联调清单（设计 §9）：NOVA_DEV_UPDATE=1 时 electron-updater 的
+# forceDevUpdateConfig 会读本文件（electron-builder.yml 已排除其进安装包）。
+#
+# 本地联调步骤：
+#   1. 在 release/（或任意静态目录）放好 latest.yml + policy.json + 安装包，
+#      起静态服务：npx http-server release -p 8787 -c-1
+#      （-c-1 禁缓存，模拟 no-cache 行为）
+#   2. NOVA_DEV_UPDATE=1 npm run dev
+#   3. 应用启动 5s 后自动检查；也可设置页手动触发
+# 注意：url 必须以 / 结尾；换端口改这里即可。
+provider: generic
+url: http://127.0.0.1:8787/

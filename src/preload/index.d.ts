@@ -10,6 +10,7 @@ import {
   McpStatusInfo,
   SelectFilesResult,
 } from '../shared/types'
+import type { UpdateStatus } from '../shared/update'
 
 interface NovaAPI {
   isElectron: boolean
@@ -95,6 +96,8 @@ interface NovaAPI {
   tokenStore: TokenStore
   /** 内嵌网页收银台：以应用内子窗口打开后端 checkoutPath，完成后回推事件。 */
   billing: BillingApi
+  /** 自动更新：状态走 updater:status 事件流（主进程单向推送）。 */
+  updater: UpdaterApi
   /** 应用级菜单动作（顶栏编辑 / 查看 / 帮助）。 */
   app: AppApi
 }
@@ -138,6 +141,24 @@ interface TokenStore {
   getRefresh(): Promise<string | null>
   setRefresh(token: string | null): Promise<void>
   clear(): Promise<void>
+}
+
+/** 自动更新 IPC（设计 §4.2）。状态机相位见 shared/update.ts 的 UpdateStatus。 */
+interface UpdaterApi {
+  /** 手动触发一次检查（结果经 onStatus 推送）。 */
+  check(): Promise<void>
+  /** 开始下载（available 态有效；强制更新由主进程自动下载）。 */
+  download(): Promise<void>
+  /** 退出并静默安装（仅 downloaded 态有效）。 */
+  install(): Promise<void>
+  /** 「忽略此版本」（仅可选更新生效，主进程持久化）。 */
+  dismiss(version: string): Promise<void>
+  /** 公告已展示（按 id 去重）。 */
+  seenAnnouncement(id: string): Promise<void>
+  /** 取当前状态快照（挂载时对齐，不依赖事件回放）。 */
+  getStatus(): Promise<UpdateStatus>
+  /** 订阅状态机事件流，返回取消订阅函数。 */
+  onStatus(cb: (status: UpdateStatus) => void): () => void
 }
 
 // Legacy API kept for backwards compatibility
