@@ -188,6 +188,13 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const running = !isTerminal && !failed
   const elapsedMs = useElapsedMs(running, runStartedAt)
 
+  // 首字节之前：请求已发出，但模型一个字都还没吐出来 —— 这段时间花在排队、
+  // 读上下文（prefill / 读 KV cache）上。此时沿用「生成中…」是误导：用户会以为
+  // 模型已经在写、只是前端没渲染。如实改为「思考中…」，配合上面的已用时长，
+  // 让用户知道系统还活着、且知道卡在哪个阶段。
+  const awaitingFirstByte =
+    running && steps.length === 0 && Object.keys(agentMap).length === 0
+
   return (
     <div ref={rootRef} className="flex flex-col gap-1.5 fade-in">
       {/* 回合头与已落库回合同一版式：进行中把品牌标换成转圈，名称始终在第一行，
@@ -252,7 +259,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
             <span
               className={`flex items-center gap-1.5 text-xs transition-colors duration-base ease-standard ${config.text}`}
             >
-              {config.label}
+              {awaitingFirstByte ? '思考中…' : config.label}
               {/* 进行中的已用时：长思考 / 长工具调用时用来区分「还在动」和「已卡住」。
                   等宽数字避免每秒刷新时宽度抖动。 */}
               {elapsedMs != null ? (
