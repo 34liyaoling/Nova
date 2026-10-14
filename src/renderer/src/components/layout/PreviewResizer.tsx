@@ -1,5 +1,4 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
-import { cn } from '@/utils/cn'
 import { useChatStore } from '@/stores/chatStore'
 
 /** 右栏拖拽最小宽度；再窄检视器/diff 都没法读。 */
@@ -11,9 +10,10 @@ const CHAT_MIN_WIDTH = 420
  * 聊天画布与右栏之间的拖拽分隔条。
  *
  * 视觉约束：右栏必须保持「无容器」观感（无描边/底色/圆角卡片），所以分隔条本身
- * 是一个 **零宽 flex 锚点 + 12px 透明命中条**：命中条骑在画布 m-2 留出的 8px
+ * 是一个 **零宽 flex 锚点 + 12px 全透明命中条**：命中条骑在画布 m-2 留出的 8px
  * 间隙正中（向左侵入 10px、向右侵入 2px），不占据任何布局空间，也不包裹右栏。
- * 悬停/拖动时仅在间隙正中浮现一条主题色细线作为反馈。
+ * 不画任何可见分割线——唯一反馈是鼠标进入命中区时切换为系统自带横向双箭头
+ * （ew-resize，Windows 即 IDC_SIZEWE 纯左右箭头；col-resize 中间会多一竖杠）。
  *
  * DOM 约定：该组件在 App 的横向 flex 行中必须紧跟 <main>、位于右栏 <aside> 之前，
  * 宽度换算靠这两个兄弟节点，不依赖标签选择器（侧栏根节点同样是 <aside>）。
@@ -90,19 +90,9 @@ export function PreviewResizer() {
         title="拖动调整宽度，双击恢复默认"
         onPointerDown={handlePointerDown}
         onDoubleClick={() => setPreviewWidth(null)}
-        className="group absolute inset-y-0 z-20 cursor-col-resize touch-none"
+        className="absolute inset-y-0 z-20 cursor-ew-resize touch-none"
         style={{ left: '-10px', width: '12px' }}
-      >
-        {/* 反馈线：零事件，全部交给命中条。两档类互斥，避免 hover/dragging 抢色。 */}
-        <div
-          className={cn(
-            'pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2',
-            resizing
-              ? 'w-[2px] bg-primary'
-              : 'w-px bg-transparent transition-colors duration-fast group-hover:bg-primary/70'
-          )}
-        />
-      </div>
+      />
     </div>
   )
 }

@@ -799,11 +799,11 @@
 
 /* ──────────────────────────────────────────────────────────────────────────
    右栏分隔条拖拽中：PreviewResizer 给 <body> 临时挂 .nova-pane-resizing。
-   光标移出命中条也保持 col-resize，并压住正文/代码的文本选择，避免拖一下
-   选蓝一片。仅拖拽期间存在，普通态不影响任何点击与光标。
+   光标移出命中条也保持系统横向双箭头（ew-resize），并压住正文/代码的文本
+   选择，避免拖一下选蓝一片。仅拖拽期间存在，普通态不影响任何点击与光标。
    ────────────────────────────────────────────────────────────────────────── */
 .nova-pane-resizing,
 .nova-pane-resizing * {
-  cursor: col-resize !important;
+  cursor: ew-resize !important;
   user-select: none !important;
 }
