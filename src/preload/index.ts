@@ -68,6 +68,11 @@ const nova = {
   ): Promise<ToolExecutionResult> =>
     ipcRenderer.invoke('tool:run-command', command, cwd, conversationId),
 
+  // 取消链路：杀掉该会话全部在跑的 run_command（kill 进程树）。
+  // 返回击杀数量：0 = 当前没有在跑的命令（回合可能卡在 LLM 流或审批上）。
+  cancelRunningCommands: (conversationId: number): Promise<{ killed: number }> =>
+    ipcRenderer.invoke('tool:cancel-running-commands', conversationId),
+
   listDirectory: (
     path: string,
     conversationId?: number
@@ -129,6 +134,12 @@ const nova = {
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }> =>
     ipcRenderer.invoke('sandbox:set-permission', level),
 
+  // 查询主进程当前沙箱档位（权威值）：启动对齐用。主进程持久化了用户的
+  // 授权决策（full 含一次原生弹窗确认），查它而不是推入，才不会每次启动
+  // 都重新弹确认框。
+  getSandboxPermission: (): Promise<{ permission: 'readonly' | 'standard' | 'full' }> =>
+    ipcRenderer.invoke('sandbox:get-permission'),
+
   setSessionWorkspace: (
     conversationId: number
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }> =>
@@ -150,6 +161,13 @@ const nova = {
     ): Promise<McpCallResult> => ipcRenderer.invoke('mcp:call-tool', name, args, conversationId),
     /** MCP 客户端运行状态（诊断用）。 */
     status: (): Promise<McpStatusInfo> => ipcRenderer.invoke('mcp:status'),
+    /**
+     * 取消链路：取消该会话全部在途 MCP 调用（主进程向各 server 发
+     * notifications/cancelled，本地在途调用立即以「已取消」收尾）。
+     * 返回取消数量：0 = 当前没有在跑的 MCP 调用。
+     */
+    cancelTools: (conversationId: number): Promise<{ cancelled: number }> =>
+      ipcRenderer.invoke('mcp:cancel-tools', conversationId),
     /** 服务全部就绪通知：渲染层收到后应重新 listTools 刷新缓存。返回取消订阅函数。 */
     onReady: (cb: (info: McpStatusInfo) => void): (() => void) => {
       const listener = (_e: IpcRendererEvent, info: McpStatusInfo): void => cb(info)
@@ -157,6 +175,17 @@ const nova = {
       return () => {
         ipcRenderer.removeListener('mcp:ready', listener)
       }
+    }
+  },
+
+  // 关窗确认：主进程 intercept close 后询问渲染层（主进程无从知晓运行态）。
+  // 回调里查 chatStore：有活跃任务则弹确认 UI；用户确认退出时逐会话
+  // cancelStream 再调 app.quit() 放行。渲染层无响应时主进程 5s 超时放行。
+  onConfirmQuit: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('app:confirm-quit', listener)
+    return () => {
+      ipcRenderer.removeListener('app:confirm-quit', listener)
     }
   },
 

@@ -35,6 +35,11 @@ interface NovaAPI {
     cwd?: string,
     conversationId?: number
   ): Promise<ToolExecutionResult>
+  /**
+   * 取消链路：杀掉该会话全部在跑的 run_command（kill 进程树）。
+   * killed=0 表示当前没有在跑的命令。
+   */
+  cancelRunningCommands(conversationId: number): Promise<{ killed: number }>
   listDirectory(path: string, conversationId?: number): Promise<ToolExecutionResult>
   /** 扫描全局 + 局部技能目录（合并去重，局部覆盖全局）。 */
   scanSkills(projectPath?: string | null): Promise<SkillInfo[]>
@@ -74,6 +79,8 @@ interface NovaAPI {
   setSandboxPermission(
     level: 'readonly' | 'standard' | 'full'
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }>
+  /** 查询主进程当前沙箱档位（权威值，启动对齐用）。 */
+  getSandboxPermission(): Promise<{ permission: 'readonly' | 'standard' | 'full' }>
   setSessionWorkspace(
     conversationId: number
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
@@ -82,10 +89,20 @@ interface NovaAPI {
   mcp: {
     listTools(): Promise<McpToolInfo[]>
     callTool(name: string, args: Record<string, unknown>, conversationId?: number): Promise<McpCallResult>
+    /**
+     * 取消链路：取消该会话全部在途 MCP 调用（notifications/cancelled）。
+     * cancelled=0 表示当前没有在跑的 MCP 调用。
+     */
+    cancelTools(conversationId: number): Promise<{ cancelled: number }>
     status(): Promise<McpStatusInfo>
     /** 订阅服务就绪通知（就绪后应重新 listTools 刷新缓存），返回取消订阅函数。 */
     onReady(cb: (info: McpStatusInfo) => void): () => void
   }
+  /**
+   * 关窗确认订阅：主进程 intercept close 后询问渲染层。有活跃任务时弹确认
+   * UI，用户确认退出（逐会话 cancelStream 后）调 app.quit() 放行。
+   */
+  onConfirmQuit(cb: () => void): () => void
   setNativeTheme(theme: 'light' | 'dark' | 'system'): Promise<void>
   /** 网页登录：打开系统浏览器去官网登录。返回值只表示"浏览器已打开"。 */
   startWebLogin(): Promise<WebLoginResult>
@@ -131,6 +148,8 @@ interface AppApi {
   toggleDevTools(): Promise<void>
   /** 在系统文件管理器中打开日志目录（用户数据目录）。 */
   openLogs(): Promise<string>
+  /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
+  quit(): Promise<void>
   /** 取应用版本号。 */
   getVersion(): Promise<string>
 }

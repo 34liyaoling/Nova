@@ -146,7 +146,14 @@ export function buildStreamingSteps(
             : tc.arguments,
       },
       result: outcome?.content,
-      status: outcome ? (outcome.success ? 'success' : 'error') : 'executing',
+      // 取消不是故障：单独一档，卡片显示「已取消」而非红色错误。
+      status: !outcome
+        ? 'executing'
+        : outcome.cancelled
+          ? 'cancelled'
+          : outcome.success
+            ? 'success'
+            : 'error',
       showStatus: Boolean(outcome),
       isStreaming: !outcome,
     })

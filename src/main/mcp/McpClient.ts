@@ -43,6 +43,11 @@ export class McpClient {
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
+  /**
+   * 在途调用的会话归属：conversationId → 该会话发起的 requestId 集合。
+   * 取消链路据此按会话批量取消（cancelByConversation）。
+   */
+  private readonly inflightByConv = new Map<number, Set<number>>()
   private buffer = ''
   private ready = false
   private closed = false
@@ -102,9 +107,15 @@ export class McpClient {
   /** 调用一个 MCP 工具，返回拼接后的文本内容。 */
   async callTool(
     name: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    conversationId?: number
   ): Promise<{ text: string; isError: boolean }> {
-    const res = (await this.request('tools/call', { name, arguments: args ?? {} })) as {
+    const res = (await this.request(
+      'tools/call',
+      { name, arguments: args ?? {} },
+      DEFAULT_TIMEOUT_MS,
+      conversationId
+    )) as {
       content?: Array<{ type?: string; text?: string }>
       isError?: boolean
     }
@@ -113,6 +124,32 @@ export class McpClient {
       .map((c) => c.text as string)
       .join('\n')
     return { text: text || '(空结果)', isError: Boolean(res?.isError) }
+  }
+
+  /**
+   * 取消某会话全部在途调用（用户停止任务时由 McpManager 调用）。
+   *
+   * 两步走，与 MCP 规范一致：
+   * 1. 向 server 发 `notifications/cancelled`（stdio 传输的标准取消路径，
+   *    即发即弃）—— server SHOULD 停止处理，但 MAY 忽略（请求未知 /
+   *    已完成 / 不可取消），这是协议内的预期竞态；
+   * 2. 本地立即 reject 在途 Promise —— 不等 server 回应，取消语义对
+   *    调用方同步生效（server 内部是否真停不影响客户端收尾）。
+   *
+   * @returns 实际取消的在途调用数（0 = 该会话当前没有在跑的 MCP 调用）。
+   */
+  cancelByConversation(conversationId: number, reason = '用户取消任务'): number {
+    const ids = this.inflightByConv.get(conversationId)
+    if (!ids || ids.size === 0) return 0
+    let cancelled = 0
+    for (const id of Array.from(ids)) {
+      const p = this.pending.get(id)
+      if (!p) continue // 已落定（resolve/reject 会自行清理 inflight）
+      this.notify('notifications/cancelled', { requestId: id, reason })
+      p.reject(new Error(`MCP 调用已取消：${reason}`))
+      cancelled++
+    }
+    return cancelled
   }
 
   /** 关闭子进程并让所有在途请求失败。 */
@@ -124,6 +161,7 @@ export class McpClient {
       p.reject(new Error('MCP 连接已关闭'))
     }
     this.pending.clear()
+    this.inflightByConv.clear()
     try {
       this.child?.kill()
     } catch {
@@ -134,10 +172,28 @@ export class McpClient {
 
   // ── JSON-RPC 内核 ──────────────────────────────────────────────────────
 
+  /** 登记一条在途调用的会话归属。 */
+  private rememberInflight(conversationId: number | undefined, id: number): void {
+    if (typeof conversationId !== 'number') return
+    const ids = this.inflightByConv.get(conversationId) ?? new Set<number>()
+    ids.add(id)
+    this.inflightByConv.set(conversationId, ids)
+  }
+
+  /** 注销在途登记（resolve / reject / cancel / 子进程退出，全部路径都经这里）。 */
+  private forgetInflight(conversationId: number | undefined, id: number): void {
+    if (typeof conversationId !== 'number') return
+    const ids = this.inflightByConv.get(conversationId)
+    if (!ids) return
+    ids.delete(id)
+    if (ids.size === 0) this.inflightByConv.delete(conversationId)
+  }
+
   private request(
     method: string,
     params: unknown,
-    timeoutMs: number = DEFAULT_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_TIMEOUT_MS,
+    conversationId?: number
   ): Promise<unknown> {
     if (!this.child) return Promise.reject(new Error('MCP 子进程未启动'))
     const id = this.nextId++
@@ -145,13 +201,30 @@ export class McpClient {
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
+        this.forgetInflight(conversationId, id)
         reject(new Error(`MCP 调用超时：${method}`))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+
+      // 统一经 settle* 出口：无论被响应、取消还是进程退出命中，
+      // inflight 登记都随之清理，不会残留悬空 requestId。
+      const settleResolve = (value: unknown): void => {
+        this.pending.delete(id)
+        this.forgetInflight(conversationId, id)
+        resolve(value)
+      }
+      const settleReject = (error: Error): void => {
+        this.pending.delete(id)
+        this.forgetInflight(conversationId, id)
+        reject(error)
+      }
+
+      this.pending.set(id, { resolve: settleResolve, reject: settleReject, timer })
+      this.rememberInflight(conversationId, id)
       this.child!.stdin.write(`${payload}\n`, (err) => {
         if (err) {
           clearTimeout(timer)
           this.pending.delete(id)
+          this.forgetInflight(conversationId, id)
           reject(err)
         }
       })

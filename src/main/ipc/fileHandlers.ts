@@ -7,6 +7,7 @@ import {
   realpath,
   open
 } from 'fs/promises'
+import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
@@ -176,8 +177,12 @@ export const IPC_CHANNELS = {
   SELECT_FILES: 'dialog:select-files',
   SET_PROJECT: 'sandbox:set-project',
   SET_PERMISSION: 'sandbox:set-permission',
+  /** 查询主进程当前沙箱档位（权威值，启动对齐用）。 */
+  GET_PERMISSION: 'sandbox:get-permission',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
-  GET_FILE_CHANGES: 'tracking:get-file-changes'
+  GET_FILE_CHANGES: 'tracking:get-file-changes',
+  /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
+  CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands'
 } as const
 
 // ---------------------------------------------------------------------------
@@ -231,6 +236,47 @@ const sandboxPolicy = {
   /** 工作目录变更后重新起算授权。 */
   resetGrant(): void {
     this.escapeGranted = false
+  }
+}
+
+/** 沙箱档位持久化文件（userData 下）。 */
+function permissionStorePath(): string {
+  return join(app.getPath('userData'), 'sandbox-permission.json')
+}
+
+/**
+ * 落盘当前档位。解决「每次启动都重新弹一次 full 确认框」：用户在原生弹窗上
+ * 点过「允许」是一次真实的授权决策，重启后应当免重复确认。
+ *
+ * 为什么不破坏信任模型：恶意渲染层只能走 {@link handleSetPermission} 的 IPC ——
+ * 主进程当前非 full 时照样弹原生窗（它伪造不了系统对话框上的点击）；而这条
+ * 「主进程启动自恢复」路径只读主进程自己的 userData 文件，渲染层碰不到。
+ * 持久化只免「重复问」，不放「提权」。
+ */
+function persistPermission(level: SandboxPermission): void {
+  try {
+    writeFileSync(permissionStorePath(), JSON.stringify({ permission: level }), 'utf-8')
+  } catch (e) {
+    console.warn('[sandbox] 档位持久化失败（不影响本次运行）:', e)
+  }
+}
+
+/** 启动时恢复上次档位（文件缺失 / 损坏时保持默认 standard）。 */
+function restorePermission(): void {
+  try {
+    if (!existsSync(permissionStorePath())) return
+    const parsed = JSON.parse(readFileSync(permissionStorePath(), 'utf-8')) as {
+      permission?: unknown
+    }
+    if (
+      parsed?.permission === 'readonly' ||
+      parsed?.permission === 'standard' ||
+      parsed?.permission === 'full'
+    ) {
+      sandboxPolicy.setPermission(parsed.permission)
+    }
+  } catch (e) {
+    console.warn('[sandbox] 档位恢复失败，沿用默认档位:', e)
   }
 }
 
@@ -756,13 +802,47 @@ async function handleSetProject(
   return { ok: true, projectPath: userSelectedRoot }
 }
 
-function handleSetPermission(
-  _event: Electron.IpcMainInvokeEvent,
+/**
+ * 切换沙箱档位。升级到「完全访问」必须经主进程原生确认弹窗。
+ *
+ * <p><b>为什么不能只信渲染层</b>：档位状态虽由主进程持有，但入口若无条件执行，
+ * 渲染层一旦被攻破即可静默把沙箱开到 full，整个路径/命令沙箱形同虚设
+ * （2026-10-13 审查 W-6）。原生弹窗在主进程弹出、由用户在系统对话框上点击，
+ * 被攻破的渲染层无法伪造这一次点击 —— 与 {@link confirmEscape} 同一信任模型。
+ * 降级（full → standard/readonly）是收紧，无需确认。
+ */
+async function handleSetPermission(
+  event: Electron.IpcMainInvokeEvent,
   level: SandboxPermission
-): { ok: boolean; permission: SandboxPermission } {
-  if (level === 'readonly' || level === 'standard' || level === 'full') {
-    sandboxPolicy.setPermission(level)
+): Promise<{ ok: boolean; permission: SandboxPermission }> {
+  if (level !== 'readonly' && level !== 'standard' && level !== 'full') {
+    return { ok: false, permission: sandboxPolicy.permission }
   }
+
+  // 升级到 full：主进程原生确认（拒绝则保持当前档位不变）。
+  if (level === 'full' && sandboxPolicy.permission !== 'full') {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      title: '沙箱级别确认',
+      message: '允许切换到「完全访问」模式？',
+      detail:
+        '该模式下 AI 可读写工作目录之外的文件、在工作目录外执行命令' +
+        '（首次越界时仍会逐次弹窗确认）。确认切换吗？',
+      buttons: ['允许', '取消'],
+      defaultId: 1,
+      cancelId: 1
+    }
+    const result = win
+      ? await dialog.showMessageBox(win, opts)
+      : await dialog.showMessageBox(opts)
+    if (result.response !== 0) {
+      return { ok: false, permission: sandboxPolicy.permission }
+    }
+  }
+
+  sandboxPolicy.setPermission(level)
+  persistPermission(sandboxPolicy.permission)
   return { ok: true, permission: sandboxPolicy.permission }
 }
 
@@ -939,6 +1019,76 @@ function killProcessTree(child: ChildProcess): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 运行中命令注册表（取消链路）
+//
+// 用途：用户「停止任务」或「关闭窗口」时，把该会话还在跑的命令整组杀掉。
+// 没有它，用户点停止只断得掉 SSE 流，主进程里的 shell 子进程会一路跑到
+// 自然结束或超时（最长 10 分钟），关窗时更会随主进程一起变成孤儿。
+//
+// 为什么按 conversationId 分组：取消的语义是「中止这个会话的这一回合」，
+// 而同一会话同时只有一个流式回合、工具串行执行，会话粒度恰好且不易泄漏。
+// ---------------------------------------------------------------------------
+
+/** 一条在跑命令的登记项。cancelled 是可变标记：kill 时置位，exec 回调据此区分死因。 */
+interface RunningCommandEntry {
+  child: ChildProcess
+  cancelled: { value: boolean }
+}
+
+/** 会话 → 该会话全部在跑命令。 */
+const runningCommands = new Map<number, Set<RunningCommandEntry>>()
+
+function registerRunningCommand(
+  conversationId: number | undefined,
+  entry: RunningCommandEntry
+): void {
+  if (typeof conversationId !== 'number') return
+  const set = runningCommands.get(conversationId) ?? new Set<RunningCommandEntry>()
+  set.add(entry)
+  runningCommands.set(conversationId, set)
+}
+
+function unregisterRunningCommand(
+  conversationId: number | undefined,
+  entry: RunningCommandEntry
+): void {
+  if (typeof conversationId !== 'number') return
+  const set = runningCommands.get(conversationId)
+  if (!set) return
+  set.delete(entry)
+  if (set.size === 0) runningCommands.delete(conversationId)
+}
+
+/**
+ * 杀掉某会话全部在跑命令（用户取消回合时调用）。返回实际击杀数量，
+ * 0 = 该会话当前没有在跑的命令（正常：回合可能正卡在 LLM 流或审批上）。
+ */
+export function killRunningCommandsForConversation(conversationId: number): number {
+  const set = runningCommands.get(conversationId)
+  if (!set || set.size === 0) return 0
+  let killed = 0
+  for (const entry of Array.from(set)) {
+    entry.cancelled.value = true
+    killProcessTree(entry.child)
+    killed++
+  }
+  return killed
+}
+
+/**
+ * 兜底：杀掉所有会话的全部在跑命令（应用退出 / 渲染进程崩溃时调用）。
+ * 这两条路径都不该留下孤儿进程 —— 关窗确认流程可能被用户拒绝，
+ * 但 will-quit 是进程生命的最后时刻，无论用户点没点确认都必须收敛。
+ */
+export function killAllRunningCommands(): number {
+  let killed = 0
+  for (const conversationId of Array.from(runningCommands.keys())) {
+    killed += killRunningCommandsForConversation(conversationId)
+  }
+  return killed
+}
+
 /**
  * 解码子进程 / 文件内容的原始字节：优先严格 UTF-8，失败则回退 GBK。
  *
@@ -978,11 +1128,14 @@ function decodeOutput(buf: Buffer | undefined, truncated = false): string {
  * Execute a shell command with a timeout. Resolves (never rejects) with
  * stdout, stderr, and exitCode. On timeout the whole process tree is killed
  * and exitCode is null with a note appended to stderr.
+ *
+ * @param conversationId 会话 id：命令登记进该会话的注册表，取消回合时可整组杀。
  */
 function execWithTimeout(
   command: string,
   cwd: string | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  conversationId?: number
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
     let settled = false
@@ -1012,12 +1165,16 @@ function execWithTimeout(
         if (settled) return
         settled = true
         if (timer) clearTimeout(timer)
+        unregisterRunningCommand(conversationId, entry)
         const out = decodeOutput(stdout)
         let err = decodeOutput(stderr)
         if (error) {
           // error.code can be a number (exit code) or a string (signal name)
           const exitCode = typeof error.code === 'number' ? error.code : null
           if (timedOut) err += '\n[Process terminated: timeout]'
+          // 用户取消（killRunningCommandsForConversation 置位）与普通信号区分开：
+          // 卡片要把「用户主动中断」和异常死亡显示成不同语义。
+          else if (entry.cancelled.value) err += '\n[Process terminated: user cancelled]'
           else if (error.killed) err += '\n[Process terminated: signal]'
           resolve({ stdout: out, stderr: err, exitCode })
         } else {
@@ -1025,6 +1182,11 @@ function execWithTimeout(
         }
       }
     )
+
+    // 登记：exec 同步返回 child，注册后即可被取消链路命中。
+    // entry.cancelled 供回调区分死因（见上方注释）。
+    const entry: RunningCommandEntry = { child, cancelled: { value: false } }
+    registerRunningCommand(conversationId, entry)
 
     timer = setTimeout(() => {
       timedOut = true
@@ -1082,7 +1244,7 @@ async function handleRunCommand(
       MAX_COMMAND_TIMEOUT_MS
     )
 
-    const result = await execWithTimeout(command, effectiveCwd, timeout)
+    const result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
 
     // 仅 git 仓库目录：命令执行后用 git status/diff 捕获工作区变更（异步，不阻塞返回）。
     // 非 git 目录的命令改动不追踪（避免误报，等第 4 步回溯回退文件时再细化）。
@@ -1331,5 +1493,22 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SELECT_FILES, handleSelectFiles)
   ipcMain.handle(IPC_CHANNELS.SET_PROJECT, handleSetProject)
   ipcMain.handle(IPC_CHANNELS.SET_PERMISSION, handleSetPermission)
+
+  // 查询当前档位（权威值）：启动时渲染层用它对齐 UI，避免把已确认过的 full
+  // 档位再推一遍、重复弹原生确认框。
+  ipcMain.handle(IPC_CHANNELS.GET_PERMISSION, () => ({
+    permission: sandboxPolicy.permission
+  }))
+
+  // 启动自恢复上次档位（在窗口创建前，渲染层首次查询即得权威值）。
+  restorePermission()
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
+
+  // 取消链路：用户「停止任务」时由渲染层调用，杀掉该会话全部在跑命令。
+  // 返回击杀数量：0 表示没有在跑的命令（回合可能卡在 LLM 流或审批上），
+  // 调用方据此提示「已取消」还是「没有可取消的执行」。
+  ipcMain.handle(IPC_CHANNELS.CANCEL_RUNNING_COMMANDS, (_event, conversationId: unknown) => {
+    if (typeof conversationId !== 'number') return { killed: 0 }
+    return { killed: killRunningCommandsForConversation(conversationId) }
+  })
 }

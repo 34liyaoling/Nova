@@ -19,12 +19,26 @@ import { isMcpTool } from '@/services/mcp'
  *   flow can still be demonstrated.
  *
  * `conversationId` 用于让主进程按会话解析沙箱根，避免多会话共用同一工作目录。
+ *
+ * `signal` 是本回合的取消信号（chatStore.run.abortController.signal）：
+ * - 执行前检查：回合已取消时**尚未启动的工具不启动**（对齐 Claude Code 的
+ *   「每个要开始新工作的位置先查 signal」）；
+ * - 执行中的 IPC invoke 本身不可中断（Electron invoke 语义），真正终止在跑的
+ *   进程 / MCP 调用由主进程的取消通道完成（cancelRunningCommands /
+ *   mcp.cancelTools）—— signal 负责「不开始」与「不提交」两道闸。
  */
 export async function executeTool(
   toolName: string,
   args: Record<string, unknown>,
-  conversationId?: number
+  conversationId?: number,
+  signal?: AbortSignal
 ): Promise<ToolExecutionResult> {
+  // 取消检查点一：工具未启动则不启动。取消与完成竞态时可能误判——无害：
+  // 回合已终结，结果不会被提交（见 executeAndSubmitTool 检查点三）。
+  if (signal?.aborted) {
+    return { success: false, error: '任务已取消，工具未执行' }
+  }
+
   if (window.nova?.isElectron) {
     // LLM 可能用 path / dirPath / filePath 等不同 key 表达路径，统一兼容取第一个非空。
     const pathArg = (): string | undefined => {
@@ -122,6 +136,11 @@ export interface ToolRunOutcome {
   data: unknown
   /** 执行成功时的原始结果。 */
   result?: ToolExecutionResult
+  /**
+   * 因任务取消而未执行 / 未提交。UI 据此把工具卡片标为「已取消」
+   * （而非 error——取消不是故障）。
+   */
+  cancelled?: boolean
 }
 
 /**
@@ -132,26 +151,46 @@ export interface ToolRunOutcome {
  * - 执行抛错不算「提交失败」：转成 `success=false` + 结构化错误后**照常提交**；
  * - 提交失败（`submit` 抛出）向上抛，由调用方决定收尾策略（主管中止回合并报错、子代理静默）。
  *
+ * 取消语义（signal 三道闸）：
+ * - 检查点一（executeTool 入口）：未启动的工具不启动；
+ * - 检查点二（本方法入口）：事件在飞行途中被取消时不执行；
+ * - 检查点三（提交前）：已取消的回合不提交结果 —— 后端 /cancel 后已落库
+ *   interrupted、不再等待 tool_result，提交只会成为无效流量。
+ *
  * @param argumentsRaw 原始 arguments（JSON 字符串或对象）
  * @param submit       提交函数：`(success, data) => Promise<void>`，由调用方注入以复用其会话/状态处理
+ * @param signal       本回合取消信号（chatStore.run.abortController.signal）
  */
 export async function executeAndSubmitTool(
   toolName: string,
   argumentsRaw: unknown,
   conversationId: number | undefined,
-  submit: (success: boolean, data: unknown) => Promise<void>
+  submit: (success: boolean, data: unknown) => Promise<void>,
+  signal?: AbortSignal
 ): Promise<ToolRunOutcome> {
+  // 检查点二：事件可能在 SSE 断前的飞行途中到达，执行前再拦一道。
+  if (signal?.aborted) {
+    return { success: false, data: '用户已取消该任务，工具未执行', cancelled: true }
+  }
+
   let success = false
   let result: ToolExecutionResult | undefined
   let caughtError: unknown = null
 
   try {
     const args = parseToolArguments(argumentsRaw as string | Record<string, unknown> | undefined)
-    result = await executeTool(toolName, args as Record<string, unknown>, conversationId)
+    result = await executeTool(toolName, args as Record<string, unknown>, conversationId, signal)
     success = result.success
   } catch (err) {
     caughtError = err
     success = false
+  }
+
+  // 检查点三：取消后不提交。注意这同时覆盖「工具执行中被杀」的路径——
+  // run_command 被 kill 后主进程照常 resolve（stderr 带 user cancelled 标记），
+  // 走到这里时 signal 已 aborted，结果不进后端，由 UI 的 cancelled 标记呈现。
+  if (signal?.aborted) {
+    return { success: false, data: '用户已取消该任务', cancelled: true, result }
   }
 
   const data = buildToolResultData(success, result, caughtError)

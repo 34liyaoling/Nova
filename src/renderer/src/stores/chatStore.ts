@@ -26,6 +26,12 @@ export type StreamingStatus =
   | 'streaming'
   | 'awaiting_tool'
   | 'awaiting_approval'
+  /**
+   * 取消收尾中：已通知主进程杀本地工具、正在等后端确认。中间态而非直接
+   * 跳 cancelled —— 停止按钮在此期间显示「正在取消…」且再点一次可强制
+   * 收尾（跳过等待，对齐两段式停止）。
+   */
+  | 'cancelling'
   | 'error'
   /** 用户主动中断：终态，与 done 一样让流式气泡定格保留已产出的过程。 */
   | 'cancelled'
@@ -45,6 +51,8 @@ export interface SendMessageOptions {
 export interface ToolExecOutcome {
   content: string
   success: boolean
+  /** 任务取消导致未执行 / 未提交：卡片显示「已取消」而非错误。 */
+  cancelled?: boolean
 }
 
 /**
@@ -112,7 +120,7 @@ export interface InspectedToolInfo {
   name: string
   argumentsText?: string
   result?: string
-  status: 'pending' | 'executing' | 'success' | 'error'
+  status: 'pending' | 'executing' | 'success' | 'error' | 'cancelled'
   isStreaming?: boolean
 }
 
@@ -534,7 +542,9 @@ function createStreamCallbacks(
           event.arguments,
           conversationId,
           (success, data) =>
-            get().submitToolResult(conversationId, event.toolCallId as string, success, data)
+            get().submitToolResult(conversationId, event.toolCallId as string, success, data),
+          // 本回合取消信号：用户点停止时，未启动的工具不启动、执行结果不提交
+          get().runs[conversationId]?.abortController?.signal
         )
       } catch {
         // 提交失败：中止本轮并报错（子代理路径则是静默，见 onAgentToolExecute）
@@ -559,6 +569,7 @@ function createStreamCallbacks(
                 ? outcome.data
                 : JSON.stringify(outcome.data, null, 2),
             success: outcome.success,
+            cancelled: outcome.cancelled,
           },
         },
       }))
@@ -768,7 +779,9 @@ function createStreamCallbacks(
           event.arguments,
           conversationId,
           (success, data) =>
-            get().submitToolResult(conversationId, event.toolCallId as string, success, data)
+            get().submitToolResult(conversationId, event.toolCallId as string, success, data),
+          // 子代理同样吃取消信号：回合停了，子代理的在跑工具一并终止
+          get().runs[conversationId]?.abortController?.signal
         )
       } catch {
         // 子代理工具结果提交失败：不打断流，仅静默（卡片由 onAgentToolResult 已有记录）
@@ -1096,13 +1109,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // ──────────────────────────────────────────────────────────────────────
   cancelStream: async (conversationId) => {
     const run = get().runs[conversationId]
-    const abortController = run?.abortController
-    const runStartedAt = run?.runStartedAt ?? null
+    if (!run) return
+    const abortController = run.abortController
+    const runStartedAt = run.runStartedAt ?? null
 
-    // Abort the SSE connection client-side
+    // 两段式停止：首次点击进入 cancelling，等本地工具取消 + 后端确认；
+    // 收尾未完成时再点一次（force）跳过等待直接断 —— 兜的是取消流程本身
+    // 卡死的极端情况（正常路径下杀进程 / MCP 通知都是同步 IPC，瞬间完成）。
+    const force = run.status === 'cancelling'
+
+    // 1. 先取消本机正在执行的工具（杀 run_command 进程树 / 通知 MCP server），
+    //    必须在断 SSE 之前：工具结果走 IPC invoke 回路，主进程先杀掉，
+    //    executeAndSubmitTool 才会尽快走到「signal 已 aborted → 不提交」。
+    if (!force && window.nova?.isElectron) {
+      set((state) => withRun(state, conversationId, { status: 'cancelling' }))
+      try {
+        await Promise.all([
+          window.nova.cancelRunningCommands(conversationId),
+          window.nova.mcp.cancelTools(conversationId)
+        ])
+      } catch {
+        // 忽略：IPC 失败不阻断取消（abort + 后端 /cancel 仍会执行）
+      }
+    }
+
+    // 2. Abort the SSE connection client-side.
+    //    signal 同时传播给后续取消检查点：未启动的工具不启动、结果不提交。
     abortController?.abort()
 
-    // Cancel on the server side (best-effort)
+    // 3. Cancel on the server side (best-effort)
     try {
       await cancelConversation(conversationId)
     } catch {

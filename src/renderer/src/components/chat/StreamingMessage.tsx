@@ -27,6 +27,10 @@ const statusConfig: Record<StreamingStatus, { label: string; text: string }> = {
   idle: { label: '等待中', text: 'text-muted-foreground' },
   streaming: { label: '生成中…', text: 'text-muted-foreground' },
   awaiting_tool: { label: '调用工具中…', text: 'text-accent-foreground' },
+  cancelling: {
+    label: '正在取消…',
+    text: 'text-yellow-600 dark:text-yellow-500',
+  },
   awaiting_approval: {
     label: '等待确认',
     text: 'text-yellow-600 dark:text-yellow-500',
