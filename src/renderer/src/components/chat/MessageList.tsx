@@ -105,6 +105,11 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // re-rendered from reloaded data.
   const liveTurnActive = streamingStatus !== 'idle'
   const showStreaming = liveTurnActive
+  // 注意：任务到达终态后 status 会定格在 done / cancelled / error（刻意不回 idle，
+  // 否则定格气泡会凭空消失），所以「文件变更卡是否该出现」不能用 !showStreaming
+  // （它在定格态恒为 true，卡片将永远不显示），而要看推进位 isStreaming：
+  // 推进中（含等待授权）隐藏，一到终态立即显示。
+  const showFileChangeCard = !isStreaming && fileChanges != null && fileChanges.totalFiles > 0
 
   const displayItems = useMemo(() => {
     if (!liveTurnActive) return items
@@ -350,8 +355,10 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           {/* 工具授权卡片：内联在对话流末尾（Trae 式），仅在等待授权时出现 */}
           <ApprovalCard conversationId={conversationId} />
 
-          {/* 任务结束的文件变更汇总卡（紧跟最后一条消息下方，点击在右侧栏展开 diff） */}
-          {!showStreaming && fileChanges && fileChanges.totalFiles > 0 ? (
+          {/* 任务结束的文件变更汇总卡（紧跟定格气泡下方，点击在右侧栏展开 diff）。
+              门控用 !isStreaming 而非 !showStreaming：终态定格在 done/cancelled/error
+              时 showStreaming 恒真，用它卡片永远不会出现。 */}
+          {showFileChangeCard ? (
             <FileChangeCard
               summary={fileChanges}
               onOpen={openDiff}

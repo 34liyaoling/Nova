@@ -148,6 +148,10 @@ const nova = {
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
 
+  /** 新一轮任务发起前清空该会话累计的文件变更，使汇总卡只统计本轮。 */
+  resetFileChanges: (conversationId: number): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('tracking:reset-file-changes', conversationId),
+
   // ── MCP（Model Context Protocol）：本地 server 的工具发现与执行 ──────────
   // 工具名已由主进程前缀化为 mcp__<server>__<tool>，渲染层可当作普通客户端工具使用。
   mcp: {

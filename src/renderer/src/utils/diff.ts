@@ -59,8 +59,17 @@ function backtrack(
  * 保证不卡 UI，代价是统计粗粒度。
  */
 export function computeLineDiff(oldText: string, newText: string): DiffRow[] {
-  const a = (oldText ?? '').split('\n')
-  const b = (newText ?? '').split('\n')
+  // 空侧归一化为 0 行：''.split('\n') 会得到 [''] 幻行，使删除文件多一条
+  // 空「新增」、新建文件多一条空「删除」；再去掉结尾换行产生的尾部空串
+  // （"a\nb\n" 是 2 行而非 3 行，与 git 行数口径一致）。
+  const toLines = (text: string | null | undefined): string[] => {
+    if (!text) return []
+    const lines = text.split('\n')
+    if (lines[lines.length - 1] === '') lines.pop()
+    return lines
+  }
+  const a = toLines(oldText)
+  const b = toLines(newText)
 
   if (a.length > LCS_LINE_LIMIT || b.length > LCS_LINE_LIMIT) {
     let prefix = 0

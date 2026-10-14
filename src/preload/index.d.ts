@@ -85,6 +85,8 @@ interface NovaAPI {
     conversationId: number
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
+  /** 新一轮任务发起前清空该会话累计的文件变更，使汇总卡只统计本轮。 */
+  resetFileChanges(conversationId: number): Promise<{ ok: boolean }>
   /** MCP：本地 server 的工具发现与执行（工具名前缀化 mcp__<server>__<tool>）。 */
   mcp: {
     listTools(): Promise<McpToolInfo[]>

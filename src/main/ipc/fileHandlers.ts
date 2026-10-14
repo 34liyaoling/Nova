@@ -181,6 +181,8 @@ export const IPC_CHANNELS = {
   GET_PERMISSION: 'sandbox:get-permission',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
   GET_FILE_CHANGES: 'tracking:get-file-changes',
+  /** 清空某会话累计的文件变更（新一轮任务发起前调用，保证卡片只统计本轮）。 */
+  RESET_FILE_CHANGES: 'tracking:reset-file-changes',
   /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
   CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands'
 } as const
@@ -288,6 +290,9 @@ interface FileChangeRecord {
   newContent: string
   /** 记录该改动时的沙箱根：切换根后相对路径仍按当时的值计算。 */
   root: string
+  /** 增/删行数在写入时预计算一次：查询（任务结束）可能多次，避免每次 O(n·m) LCS。 */
+  additions: number
+  deletions: number
 }
 
 const conversationFileChanges = new Map<number, Map<string, FileChangeRecord>>()
@@ -310,11 +315,31 @@ function trackFileChange(
       const oldest = conv.keys().next().value
       if (oldest !== undefined) conv.delete(oldest)
     }
-    conv.set(absPath, { oldContent, newContent, root })
+    // 同一文件被多次写入时保留首次记录的 oldContent（diff 对轮起点），
+    // 但增删行按最新内容重算，避免每次查询重复跑 LCS。
+    const existing = conv.get(absPath)
+    const baseline = existing?.oldContent ?? oldContent
+    const { additions, deletions } = countDiffLines(baseline, newContent)
+    conv.set(absPath, {
+      oldContent: baseline,
+      newContent,
+      root,
+      additions,
+      deletions,
+    })
     conversationFileChanges.set(conversationId, conv)
   } catch (e) {
     console.warn('[trackFileChange] failed', e)
   }
+}
+
+/** 文本 → 逻辑行：空内容为 0 行，并去掉结尾换行产生的尾部空串
+ *  （"a\nb\n" 是 2 行而非 3 行；与 git 的行数口径一致）。 */
+function toLogicalLines(text: string | null): string[] {
+  if (!text) return []
+  const lines = text.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines
 }
 
 /** 简单逐行 LCS diff：统计新增/删除行数（用于汇总卡 "+x -y"）。 */
@@ -322,8 +347,8 @@ function countDiffLines(
   oldContent: string | null,
   newContent: string
 ): { additions: number; deletions: number } {
-  const oldLines = (oldContent ?? '').split('\n')
-  const newLines = newContent.split('\n')
+  const oldLines = toLogicalLines(oldContent)
+  const newLines = toLogicalLines(newContent)
   const n = oldLines.length
   const m = newLines.length
   // dp[i][j]：oldLines[0..i) 与 newLines[0..j) 的 LCS 长度（空间优化为两行滚动）
@@ -1316,7 +1341,9 @@ async function captureGitChanges(
       } catch {
         oldContent = null
       }
-      // 新内容：读磁盘（已删除文件读不到 → 跳过删除，后续第 4 步再处理）
+      // 新内容：读磁盘。读不到分两种：
+      //  - HEAD 有旧内容 → 文件在本轮被删除，记 newContent='' 让 diff 全红、计数为全删；
+      //  - HEAD 也没有（异常态，如未跟踪文件被命令清掉）→ 无可靠对比基线，跳过。
       let newContent: string | null = null
       try {
         newContent = await readFile(absPath, 'utf-8')
@@ -1325,6 +1352,8 @@ async function captureGitChanges(
       }
       if (newContent !== null) {
         trackFileChange(conversationId, root, absPath, oldContent, newContent)
+      } else if (oldContent !== null) {
+        trackFileChange(conversationId, root, absPath, oldContent, '')
       }
     }
   } catch (e) {
@@ -1391,6 +1420,22 @@ async function handleListDirectory(
 }
 
 // ---------------------------------------------------------------------------
+// Handler: tracking:reset-file-changes
+// 清空指定会话的文件变更记录。新一轮任务（发送 / 回溯续写）发起前调用，
+// 使「n 个文件已更改」卡片严格只统计本轮 —— 追踪表只增不清会跨轮累积，
+// 且首轮记录的 oldContent 会让后续轮次的 ±行数与 diff 全部失真。
+// ---------------------------------------------------------------------------
+
+async function handleResetFileChanges(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number
+): Promise<{ ok: boolean }> {
+  if (!Number.isInteger(conversationId)) return { ok: false }
+  conversationFileChanges.delete(conversationId)
+  return { ok: true }
+}
+
+// ---------------------------------------------------------------------------
 // Handler: tracking:get-file-changes
 // 返回指定会话累计的文件变更（路径 + 增删统计 + old/new 全文），供任务结束渲染
 // "n 个文件已更改" 汇总卡与右侧 diff 面板。
@@ -1420,14 +1465,13 @@ async function handleGetFileChanges(
     } catch {
       rel = absPath
     }
-    const { additions, deletions } = countDiffLines(rec.oldContent, rec.newContent)
     return {
       path: rel,
       absPath,
       oldContent: rec.oldContent,
       newContent: rec.newContent,
-      additions,
-      deletions,
+      additions: rec.additions,
+      deletions: rec.deletions,
     }
   })
 
@@ -1489,6 +1533,7 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.RUN_COMMAND, handleRunCommand)
   ipcMain.handle(IPC_CHANNELS.LIST_DIRECTORY, handleListDirectory)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES, handleGetFileChanges)
+  ipcMain.handle(IPC_CHANNELS.RESET_FILE_CHANGES, handleResetFileChanges)
   ipcMain.handle(IPC_CHANNELS.SELECT_FOLDER, handleSelectFolder)
   ipcMain.handle(IPC_CHANNELS.SELECT_FILES, handleSelectFiles)
   ipcMain.handle(IPC_CHANNELS.SET_PROJECT, handleSetProject)

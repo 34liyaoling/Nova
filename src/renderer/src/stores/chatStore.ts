@@ -948,6 +948,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       (await useWorkspaceStore.getState().ensureSessionWorkspace(id)) ??
       options?.projectPath
 
+    // 0c. 新一轮开始：清空主进程文件变更追踪与渲染层卡片状态。
+    //     追踪表只增不清会把上一轮文件累积进本轮卡片，且旧 oldContent 会让 diff 失真；
+    //     工具写入都发生在 SSE 建连之后，建连前先 await 清完不存在竞态。
+    await useConversationStore.getState().clearFileChanges(id)
+
     // 1. Reset this conversation's run state for the new message
     const abortController = new AbortController()
     set((state) =>
@@ -1047,6 +1052,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // 统一触发消息与检查点刷新。
   // ──────────────────────────────────────────────────────────────────────
   backtrackStream: async (conversationId, checkpointId, options) => {
+    // 0. 回溯 = 新一轮续写，文件变更追踪同样归零，卡片只统计分叉后的本轮。
+    await useConversationStore.getState().clearFileChanges(conversationId)
+
     // 1. Reset this conversation's run state (same as sendMessage, minus the optimistic user message)
     const abortController = new AbortController()
     set((state) =>

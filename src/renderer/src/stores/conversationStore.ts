@@ -50,6 +50,8 @@ export interface ConversationState {
 
   // ── File change actions ──────────────────────────────────────────────
   loadFileChanges: (conversationId: number) => Promise<void>
+  /** 新一轮任务发起前清空文件变更：同时清主进程追踪与本 store，防止卡片/右栏残留上一轮。 */
+  clearFileChanges: (conversationId: number) => Promise<void>
 
   // ── Checkpoint actions ───────────────────────────────────────────────
   loadCheckpoints: (conversationId: number) => Promise<void>
@@ -297,6 +299,21 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     try {
       const summary = await window.nova.getFileChanges(conversationId)
       set({ fileChanges: summary })
+    } catch {
+      // 追踪不可用时静默
+    }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
+  // clearFileChanges
+  // 新一轮任务（发送 / 回溯续写）发起前调用：主进程追踪表只增不清会跨轮累积，
+  // 旧的 oldContent 还会让 ±行数与 diff 失真；store 不清则卡片与右栏残留上一轮。
+  // ──────────────────────────────────────────────────────────────────────
+  clearFileChanges: async (conversationId) => {
+    set({ fileChanges: null })
+    if (!window.nova?.isElectron) return
+    try {
+      await window.nova.resetFileChanges(conversationId)
     } catch {
       // 追踪不可用时静默
     }
