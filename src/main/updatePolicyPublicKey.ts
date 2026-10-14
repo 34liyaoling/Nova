@@ -9,4 +9,4 @@
  *
  * 空串 = 未配置：客户端跳过验签并告警（仅限一期联调；发布 checklist 含核对项）。
  */
-export const UPDATE_POLICY_PUBLIC_KEY = 'MCowBQYDK2VwAyEA8LwuBhRCvdKtNN87AkFbdVu6qfM7achVIyJSDyfCPAE='
+export const UPDATE_POLICY_PUBLIC_KEY = 'MCowBQYDK2VwAyEAe9pk822zHGggdDb4k/PCKnZas0I+7+VxN9PLKKjLdLQ='
