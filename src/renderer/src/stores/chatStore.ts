@@ -10,6 +10,7 @@ import {
   backtrack as apiBacktrack,
 } from '@/services/conversation'
 import { executeAndSubmitTool } from '@/services/tools'
+import { STORAGE_KEYS } from '@/utils/constants'
 import type {
   SSEEvent,
   SendMessageRequest,
@@ -285,6 +286,10 @@ export interface ChatState {
   previewOpen: boolean
   /** 右栏当前展示哪一类内容（步骤检视器 / 文件变更 diff）。 */
   previewView: PreviewView
+  /** 右栏用户自定义宽度（px）；null = 用各视图自适应默认档。持久化在 localStorage。 */
+  previewWidth: number | null
+  /** 是否正在拖拽右栏分隔条（拖动中禁用宽度过渡与文本选择）。 */
+  previewResizing: boolean
 
   /** 主叙事区待处理的定位请求；null = 无。见 {@link StepFocusRequest}。 */
   stepFocus: StepFocusRequest | null
@@ -374,6 +379,14 @@ export interface ChatState {
 
   setPreviewOpen: (open: boolean) => void
   togglePreview: () => void
+
+  /**
+   * 设定右栏自定义宽度并持久化；传 null 清除偏好、回到各视图自适应默认档
+   * （分隔条双击即复位）。
+   */
+  setPreviewWidth: (width: number | null) => void
+  /** 标记分隔条拖拽中/结束（只驱动界面反馈，不持久化）。 */
+  setPreviewResizing: (resizing: boolean) => void
 
   /**
    * 打开右栏的文件变更 diff 视图（「n 个文件已更改」卡片点击）。
@@ -887,12 +900,22 @@ function createStreamCallbacks(
  */
 const CONTINUE_PROMPT = '继续'
 
+/** 读取持久化的右栏宽度；非有限数/非正数等脏值一律按无偏好处理。 */
+function readStoredPreviewWidth(): number | null {
+  const raw = localStorage.getItem(STORAGE_KEYS.PREVIEW_WIDTH)
+  if (raw == null) return null
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   // ── Initial state ─────────────────────────────────────────────────────
   runs: {},
   inspectedStep: null,
   previewOpen: true,
   previewView: 'inspector',
+  previewWidth: readStoredPreviewWidth(),
+  previewResizing: false,
   stepFocus: null,
   composerDraft: null,
 
@@ -1308,6 +1331,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPreviewOpen: (open) => set({ previewOpen: open }),
 
   togglePreview: () => set((state) => ({ previewOpen: !state.previewOpen })),
+
+  setPreviewWidth: (width) => {
+    if (width == null) {
+      localStorage.removeItem(STORAGE_KEYS.PREVIEW_WIDTH)
+    } else {
+      localStorage.setItem(STORAGE_KEYS.PREVIEW_WIDTH, String(Math.round(width)))
+    }
+    set({ previewWidth: width })
+  },
+
+  setPreviewResizing: (resizing) => set({ previewResizing: resizing }),
 
   // ──────────────────────────────────────────────────────────────────────
   // focusStepAt —— 产物卡片 → 正文定位

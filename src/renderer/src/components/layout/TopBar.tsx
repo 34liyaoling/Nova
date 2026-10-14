@@ -1,5 +1,6 @@
 import { useChatStore } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { usePreviewPaneWidth } from '@/hooks/usePreviewPaneWidth'
 import { cn } from '@/utils/cn'
 import { AppMenuBar } from './AppMenuBar'
 
@@ -24,8 +25,10 @@ import { AppMenuBar } from './AppMenuBar'
 const TRAFFIC_LIGHT_GUTTER = 'pl-[80px] pr-3'
 
 export function TopBar() {
-  // 右栏开合宽度要在这里复刻一份，顶栏右侧那一格才能和右栏边界对齐。
-  const previewOpen = useChatStore((s) => s.previewOpen)
+  // 右栏宽度直接共用唯一口径（含拖拽自定义值），顶栏右侧占位格与右栏边界
+  // 永远对齐——旧写法写死 340px，diff 加宽时本就对不齐。
+  const previewResizing = useChatStore((s) => s.previewResizing)
+  const previewPaneWidth = usePreviewPaneWidth()
   // 左栏折叠态：左格宽度需随之联动（展开对齐侧栏 250px，折叠收缩为内容宽度）。
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)
   const isMac = window.nova?.platform === 'darwin'
@@ -69,12 +72,12 @@ export function TopBar() {
       <div className="min-w-0 flex-1" />
 
       {/* ── Right: 宽度对齐右栏（仅占位，不画分界线）──────────────────── */}
-      {/* 宽度和过渡必须与 PreviewPane 的 aside 完全一致，否则开合动效会错位。 */}
+      {/* 宽度和过渡与 PreviewPane 的 aside 完全一致，开合/拖拽都不会错位。 */}
       <div
+        style={{ width: previewPaneWidth }}
         className={cn(
           'shrink-0',
-          'transition-[width] duration-base ease-standard',
-          previewOpen ? 'w-[340px]' : 'w-10'
+          !previewResizing && 'transition-[width] duration-base ease-standard'
         )}
       />
     </header>

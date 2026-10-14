@@ -17,6 +17,7 @@ import {
   type InspectedStepData,
   type InspectedToolInfo,
 } from '@/stores/chatStore'
+import { usePreviewPaneWidth } from '@/hooks/usePreviewPaneWidth'
 import { FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import {
   toolActionIcon,
@@ -375,6 +376,8 @@ export const PreviewPane: FC = () => {
   const inspectStep = useChatStore((s) => s.inspectStep)
   const previewOpen = useChatStore((s) => s.previewOpen)
   const previewView = useChatStore((s) => s.previewView)
+  const previewResizing = useChatStore((s) => s.previewResizing)
+  const paneWidth = usePreviewPaneWidth()
   const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
   const closeDiff = useChatStore((s) => s.closeDiff)
@@ -417,18 +420,16 @@ export const PreviewPane: FC = () => {
 
   return (
     <aside
+      style={{ width: paneWidth }}
       className={cn(
         // 右栏同左栏：与顶栏同底色连成一整块轨道、不画分界线，Mica 可用时一起让开
         // 材质（此前只有左栏让开、右栏铺实色，两栏观感本就不一致）。
+        // 注意：右栏刻意保持「无容器」观感，宽度拖拽只改这一个 width，
+        // 不套外框、不加底色/描边。宽度口径统一走 usePreviewPaneWidth：
+        // 折叠 40px / 检视器 340px / diff 360–660px 自适应 / 用户自定义 px。
         'mica-surface flex shrink-0 flex-col',
-        'transition-[width] duration-base ease-standard',
-        // 三档宽度：折叠 / 步骤检视器 / 文件变更 diff。diff 是要读代码的，340px 不够，
-        // 按视口给到 44vw（夹在 360–660px）—— 与 Trae 右侧变更面板同量级。
-        !previewOpen
-          ? 'w-10'
-          : previewView === 'diff'
-            ? 'w-[clamp(360px,44vw,660px)]'
-            : 'w-[340px]'
+        // 拖拽中关掉宽度过渡，否则宽度会迟滞于鼠标；开合/双击复位时保留动效。
+        !previewResizing && 'transition-[width] duration-base ease-standard'
       )}
     >
       <div className="flex h-11 shrink-0 items-center gap-1 px-2">

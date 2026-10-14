@@ -10,3 +10,5 @@ export type { ConversationItemProps } from './ConversationItem'
 export { ConversationList } from './ConversationList'
 
 export { TaskSearchModal } from './TaskSearchModal'
+
+export { PreviewResizer } from './PreviewResizer'

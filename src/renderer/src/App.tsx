@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AuthGate } from '@/components/auth/AuthGate'
-import { Sidebar, TopBar, TaskSearchModal } from '@/components/layout'
+import { Sidebar, TopBar, TaskSearchModal, PreviewResizer } from '@/components/layout'
 import { ChatView } from '@/components/chat/ChatView'
 import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
@@ -216,6 +216,9 @@ function MainApp(): JSX.Element {
         <main className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
           {isAuthenticated ? <ChatView /> : <LoginPage />}
         </main>
+
+        {/* 聊天画布 / 右栏之间的零宽拖拽分隔条（右栏保持无容器观感，见组件注释） */}
+        <PreviewResizer />
 
         {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步 */}
         <PreviewPane />

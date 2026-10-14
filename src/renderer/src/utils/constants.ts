@@ -27,7 +27,9 @@ export const STORAGE_KEYS = {
   BACKEND_URL: 'nova_backend_url',
   DISABLED_SKILLS: 'nova_disabled_skills',
   // 左侧任务栏折叠态（本地偏好，纯界面记忆，不依赖后端）。
-  SIDEBAR_COLLAPSED: 'nova_sidebar_collapsed'
+  SIDEBAR_COLLAPSED: 'nova_sidebar_collapsed',
+  // 右栏用户自定义宽度（px）；缺失时走各视图的自适应默认档。
+  PREVIEW_WIDTH: 'nova_preview_width'
 } as const
 
 // Default values
