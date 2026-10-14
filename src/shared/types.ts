@@ -17,6 +17,12 @@ export interface LoginRequest {
   password: string
 }
 
+/** 邮箱验证码登录（POST /api/auth/login/email-code） */
+export interface EmailCodeLoginRequest {
+  email: string
+  verifyCode: string
+}
+
 export interface RefreshRequest {
   refreshToken: string
 }

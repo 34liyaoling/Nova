@@ -4,9 +4,12 @@ import { Button, showToast } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { WEB_LOGIN_ENABLED } from '@/utils/constants'
 import { LoginForm } from './LoginForm'
+import { EmailCodeLoginForm } from './EmailCodeLoginForm'
 import { ForgotPasswordForm } from './ForgotPasswordForm'
 
 type AuthView = 'login' | 'forgot'
+/** 登录方式：账号密码 / 邮箱验证码 */
+type LoginMode = 'password' | 'email-code'
 
 /**
  * 登录页 —— 未登录时占据正文画布（中间容器）。
@@ -25,6 +28,7 @@ export function LoginPage() {
   const checkSession = useAuthStore((s) => s.checkSession)
   const clearError = useAuthStore((s) => s.clearError)
   const [view, setView] = useState<AuthView>('login')
+  const [loginMode, setLoginMode] = useState<LoginMode>('password')
   const [webLoginPending, setWebLoginPending] = useState(false)
 
   // 挂载时清掉上一次残留的错误提示（登出 / 会话过期后回到本页时）。
@@ -114,10 +118,41 @@ export function LoginPage() {
           {view === 'forgot' ? (
             <ForgotPasswordForm onBackToLogin={() => setView('login')} />
           ) : (
-            <LoginForm
-              onOpenRegister={() => void handleOpenRegister()}
-              onSwitchToForgot={() => setView('forgot')}
-            />
+            <>
+              {/* 登录方式切换：分段控件，与 weblogin 分隔线的「或使用账号密码」互不冲突 */}
+              <div className="mb-5 grid grid-cols-2 gap-1 rounded-lg bg-surface-sunken p-1">
+                <button
+                  type="button"
+                  onClick={() => setLoginMode('password')}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    loginMode === 'password'
+                      ? 'bg-card text-foreground shadow-elevation-1'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  账号密码
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLoginMode('email-code')}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    loginMode === 'email-code'
+                      ? 'bg-card text-foreground shadow-elevation-1'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  邮箱验证码
+                </button>
+              </div>
+              {loginMode === 'email-code' ? (
+                <EmailCodeLoginForm onOpenRegister={() => void handleOpenRegister()} />
+              ) : (
+                <LoginForm
+                  onOpenRegister={() => void handleOpenRegister()}
+                  onSwitchToForgot={() => setView('forgot')}
+                />
+              )}
+            </>
           )}
         </div>
 
@@ -125,7 +160,7 @@ export function LoginPage() {
         <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-border bg-surface-sunken px-3.5 py-3">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
           <p className="text-xs leading-relaxed text-muted-foreground">
-            首次使用 Nova？请先点击「注册账号」前往官网完成注册，再回到此处用账号密码登录；
+            首次使用 Nova？请先点击「注册账号」前往官网完成注册，再回到此处登录（支持账号密码或邮箱验证码）；
             忘记密码可通过绑定邮箱重置。
           </p>
         </div>
