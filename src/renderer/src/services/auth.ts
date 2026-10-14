@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '@/utils/constants'
-import type { UserInfo, LoginRequest, RefreshRequest } from '@shared/types'
+import type { UserInfo, LoginRequest, EmailCodeLoginRequest, RefreshRequest } from '@shared/types'
 import { apiPost, apiGet } from './api'
 import { setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
 
@@ -18,6 +18,31 @@ async function persistTokens(user: UserInfo): Promise<void> {
 export async function login(body: LoginRequest): Promise<UserInfo> {
   const user = await apiPost<UserInfo>(
     `${API_BASE_URL}/auth/login`,
+    body,
+    { skipRefresh: true }
+  )
+  await persistTokens(user)
+  return user
+}
+
+/**
+ * POST /api/auth/send-code — 发送邮箱登录验证码（purpose=login，与注册/重置密码键空间隔离）。
+ */
+export async function sendLoginCode(email: string): Promise<string> {
+  return apiPost<string>(
+    `${API_BASE_URL}/auth/send-code`,
+    { target: email, type: 'email', purpose: 'login' },
+    { skipRefresh: true }
+  )
+}
+
+/**
+ * POST /api/auth/login/email-code — 邮箱验证码登录。
+ * On success, saves accessToken + refreshToken to the secure token store.
+ */
+export async function loginByEmailCode(body: EmailCodeLoginRequest): Promise<UserInfo> {
+  const user = await apiPost<UserInfo>(
+    `${API_BASE_URL}/auth/login/email-code`,
     body,
     { skipRefresh: true }
   )

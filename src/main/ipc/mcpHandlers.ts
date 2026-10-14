@@ -10,6 +10,8 @@ export const MCP_CHANNELS = {
   LIST_TOOLS: 'mcp:list-tools',
   CALL_TOOL: 'mcp:call-tool',
   STATUS: 'mcp:status',
+  /** 取消某会话全部在途 MCP 调用（用户停止任务），返回取消数量。 */
+  CANCEL_TOOLS: 'mcp:cancel-tools',
   /** 主进程 → 渲染层：server 全部拉起后广播，渲染层收到后重新 listTools 刷新缓存。 */
   READY: 'mcp:ready'
 } as const
@@ -34,4 +36,12 @@ export function registerMcpHandlers(): void {
       conversationId?: number
     ): Promise<McpCallResult> => mcpManager.callTool(name, args ?? {}, conversationId)
   )
+
+  // 取消链路：用户「停止任务」时由渲染层调用。向各 server 发
+  // notifications/cancelled（MCP 标准取消路径），本地在途调用立即以
+  // 「已取消」收尾，不再把回合耗时在等待 server 回应上。
+  ipcMain.handle(MCP_CHANNELS.CANCEL_TOOLS, (_event, conversationId: unknown) => {
+    if (typeof conversationId !== 'number') return { cancelled: 0 }
+    return { cancelled: mcpManager.cancelConversationTools(conversationId) }
+  })
 }

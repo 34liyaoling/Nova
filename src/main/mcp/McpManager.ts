@@ -324,7 +324,7 @@ export class McpManager {
 
     const toolName = typeof args?.tool === 'string' ? args.tool : ''
     const callArgs = (args?.arguments as Record<string, unknown>) ?? {}
-    return this.dispatchCall(r.server, toolName, callArgs)
+    return this.dispatchCall(r.server, toolName, callArgs, conversationId)
   }
 
   /** describe：返回该 server 的能力清单（或单个子工具详情）。 */
@@ -404,14 +404,15 @@ export class McpManager {
     const invalid = validateArgs(def.inputSchema, effectiveArgs)
     if (invalid) return { success: false, error: `参数校验失败：${invalid}` }
 
-    return this.invoke(server, toolName, effectiveArgs, cfg)
+    return this.invoke(server, toolName, effectiveArgs, cfg, conversationId)
   }
 
   /** call 元工具：确定性校验（存在性 → 策略 → 限流 → 参数 schema）后转发。 */
   private async dispatchCall(
     server: string,
     toolName: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    conversationId?: number
   ): Promise<McpCallResult> {
     const client = this.clients.get(server)
     if (!client) return { success: false, error: `MCP server 不可用：${server}` }
@@ -434,7 +435,7 @@ export class McpManager {
     const invalid = validateArgs(def.inputSchema, args)
     if (invalid) return { success: false, error: `参数校验失败：${invalid}` }
 
-    return this.invoke(server, toolName, args, cfg)
+    return this.invoke(server, toolName, args, cfg, conversationId)
   }
 
   /** 限流 → 执行 → 审计（唯一出口，两条路径共用）。 */
@@ -442,7 +443,8 @@ export class McpManager {
     server: string,
     toolName: string,
     args: Record<string, unknown>,
-    cfg: McpServerConfig | undefined
+    cfg: McpServerConfig | undefined,
+    conversationId?: number
   ): Promise<McpCallResult> {
     const client = this.clients.get(server)
     if (!client) return { success: false, error: `MCP server 不可用：${server}` }
@@ -457,7 +459,7 @@ export class McpManager {
 
     const start = Date.now()
     try {
-      const r = await client.callTool(toolName, args)
+      const r = await client.callTool(toolName, args, conversationId)
       // 审计：记到 resolved 子工具粒度；只记参数键，不记值（避免泄露敏感内容）。
       console.info(
         `[mcp:${server}] ${toolName} ok=${!r.isError} argKeys=[${Object.keys(args).join(',')}] costMs=${Date.now() - start}`
@@ -475,6 +477,23 @@ export class McpManager {
     if (matchesAny(cfg.denyTools, toolName)) return false
     if (cfg.allowTools && cfg.allowTools.length > 0) return matchesAny(cfg.allowTools, toolName)
     return true
+  }
+
+  /**
+   * 取消某会话全部在途 MCP 调用（用户停止任务时由 IPC 层调用）。
+   *
+   * 向各 server 发 MCP 标准的 `notifications/cancelled`，并让本地在途
+   * invoke 立即以「已取消」收尾。server 是否真正中止内部处理由它自己
+   * 决定（规范允许 MAY ignore），客户端保证的是不再耗时间等待。
+   *
+   * @returns 实际取消的在途调用数（0 = 该会话没有在跑的 MCP 调用）。
+   */
+  cancelConversationTools(conversationId: number, reason = '用户取消任务'): number {
+    let cancelled = 0
+    for (const client of Array.from(this.clients.values())) {
+      cancelled += client.cancelByConversation(conversationId, reason)
+    }
+    return cancelled
   }
 
   /** 退出时收敛：停掉所有子进程。 */

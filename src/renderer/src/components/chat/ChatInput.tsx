@@ -106,7 +106,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       ? '等待你的授权…'
       : streamingStatus === 'awaiting_tool'
         ? '正在执行工具…'
-        : '正在生成回复…'
+        : streamingStatus === 'cancelling'
+          ? '正在取消任务…'
+          : '正在生成回复…'
   const inputPlaceholder = !isAuthenticated
     ? '请先登录后使用'
     : isBusy

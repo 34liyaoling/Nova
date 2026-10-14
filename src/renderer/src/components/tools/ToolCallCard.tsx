@@ -13,7 +13,7 @@ import type { SSEEvent } from '@shared/types'
 // Types
 // ──────────────────────────────────────────────────────────────────────────
 
-export type ToolCallStatus = 'pending' | 'executing' | 'success' | 'error'
+export type ToolCallStatus = 'pending' | 'executing' | 'success' | 'error' | 'cancelled'
 
 export interface ToolCallCardProps {
   event: SSEEvent
@@ -71,14 +71,16 @@ export const STATUS_VERB: Record<ToolCallStatus, string> = {
   pending: '待执行',
   executing: '正在执行',
   success: '已执行',
-  error: '执行失败'
+  error: '执行失败',
+  cancelled: '已取消'
 }
 
 export const STATUS_DOT: Record<ToolCallStatus, string> = {
   pending: 'text-muted-foreground',
   executing: 'text-yellow-500 dark:text-yellow-400',
   success: 'text-emerald-500',
-  error: 'text-red-500'
+  error: 'text-red-500',
+  cancelled: 'text-muted-foreground'
 }
 
 // ──────────────────────────────────────────────────────────────────────────

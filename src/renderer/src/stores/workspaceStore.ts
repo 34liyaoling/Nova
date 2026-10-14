@@ -55,6 +55,8 @@ export interface WorkspaceState {
     opts?: { syncToMain?: boolean }
   ) => Promise<{ ok: boolean; error?: string }>
   setSandboxLevel: (level: SandboxLevel) => void
+  /** 以主进程返回的档位对齐本地 UI 态（启动恢复用）：不触发 IPC 推回。 */
+  adoptSandboxLevel: (level: SandboxLevel) => void
   setTheme: (theme: Theme) => void
   /** 折叠 / 展开左侧任务栏，并持久化。 */
   toggleSidebar: () => void
@@ -269,8 +271,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ sandboxLevel: level })
     localStorage.setItem(STORAGE_KEYS.SANDBOX_LEVEL, level)
     if (window.nova?.isElectron) {
-      window.nova.setSandboxPermission(level).catch(() => {})
+      // 主进程升级到 full 会弹原生确认框。用户点「取消」时 ok=false —— 必须
+      // 回滚 UI 与持久化，否则界面显示 full 而主进程仍是 standard；下次启动
+      // 又以 full 去推、再弹一次，陷入「每次打开都问」的死循环。
+      void window.nova
+        .setSandboxPermission(level)
+        .then((res) => {
+          if (!res.ok && res.permission !== level) {
+            set({ sandboxLevel: res.permission })
+            localStorage.setItem(STORAGE_KEYS.SANDBOX_LEVEL, res.permission)
+          }
+        })
+        .catch(() => {})
     }
+  },
+
+  adoptSandboxLevel: (level) => {
+    // 只改内存 + localStorage，不调 IPC：主进程是档位权威，推回去可能
+    // 再弹一次原生确认框（full 档位正是这么设计的）。
+    set({ sandboxLevel: level })
+    localStorage.setItem(STORAGE_KEYS.SANDBOX_LEVEL, level)
   },
 
   setTheme: (theme) => {

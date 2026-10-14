@@ -1,10 +1,12 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { Sidebar, TopBar, TaskSearchModal } from '@/components/layout'
 import { ChatView } from '@/components/chat/ChatView'
 import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
-import { ToastContainer } from '@/components/ui'
+import { Modal, ToastContainer } from '@/components/ui'
+import { MandatoryUpdateOverlay } from '@/components/update/MandatoryUpdateOverlay'
+import { useUpdateStore } from '@/stores/updateStore'
 import { cn } from '@/utils/cn'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -18,7 +20,6 @@ function MainApp(): JSX.Element {
   const loadModels = useWorkspaceStore((s) => s.loadModels)
   const resetWorkspace = useWorkspaceStore((s) => s.reset)
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
-  const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
   const { loadConversations, reset: resetConversations } = useConversationStore()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const projectPath = useWorkspaceStore((s) => s.projectPath)
@@ -84,17 +85,56 @@ function MainApp(): JSX.Element {
   // 一次的话标题栏叠层会停在 nativeTheme 的默认值（system）上。
   useEffect(() => {
     const projectPath = useWorkspaceStore.getState().projectPath
-    const sandboxLevel = useWorkspaceStore.getState().sandboxLevel
     const theme = useWorkspaceStore.getState().theme
     if (window.nova?.isElectron) {
       if (projectPath) {
         void setProjectPath(projectPath, { syncToMain: true })
       }
-      setSandboxLevel(sandboxLevel)
+      // 沙箱档位以主进程为权威：它持久化了用户的授权决策（full 档位含一次
+      // 原生弹窗确认），启动时查询对齐即可。不要无条件推入 —— 那会让主进程
+      // 每次启动都把「升级到 full」重新确认一遍。
+      void window.nova.getSandboxPermission().then((res) => {
+        useWorkspaceStore.getState().adoptSandboxLevel(res.permission)
+      })
       window.nova.setNativeTheme(theme)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 自动更新：挂载即对齐主进程状态快照并订阅事件流（init 幂等，store 内防重订阅）。
+  // 强制更新遮罩在最外层渲染，盖过登录页在内的全部界面（不更新不可用）。
+  useEffect(() => {
+    useUpdateStore.getState().init()
+  }, [])
+
+  // ── 关窗确认（取消链路的一环） ──────────────────────────────────────────
+  // 主进程 intercept close 后询问这里：有活跃任务 → 弹确认框，用户确认后
+  // 逐会话 cancelStream（杀本地工具 + 后端落库 interrupted）再放行退出；
+  // 零任务 → 直接放行。主进程侧有 5s 无响应超时兜底，渲染层崩溃也关得掉。
+  const [quitConfirmOpen, setQuitConfirmOpen] = useState(false)
+  useEffect(() => {
+    if (!window.nova?.isElectron) return
+    return window.nova.onConfirmQuit(() => {
+      const activeCount = Object.values(useChatStore.getState().runs).filter(
+        (r) => r.isStreaming
+      ).length
+      if (activeCount > 0) setQuitConfirmOpen(true)
+      else void window.nova.app.quit()
+    })
+  }, [])
+
+  const handleQuitConfirm = async (): Promise<void> => {
+    setQuitConfirmOpen(false)
+    const activeIds = Object.entries(useChatStore.getState().runs)
+      .filter(([, r]) => r.isStreaming)
+      .map(([id]) => Number(id))
+    // 逐会话走完整取消链路（与点「停止」同一实现）：本地工具先杀，
+    // 后端 /cancel 落库 interrupted，然后才允许进程退出。
+    await Promise.allSettled(
+      activeIds.map((id) => useChatStore.getState().cancelStream(id))
+    )
+    await window.nova.app.quit()
+  }
 
   // ── 窄窗口下自动收拢两侧栏 ──────────────────────────────────────────────
   // 轨道是「250px + 自适应 + 340px」的三栏，且两侧栏都是 shrink-0：视口窄到 600px
@@ -149,6 +189,9 @@ function MainApp(): JSX.Element {
     // 角上会被斜切，留下「断线 + 硬角」——去掉后系统圆角才能干净显现。窗口自身的
     // 边界交给系统，界面内部不再用最外层框线去「闭合」。
     <div className="mica-surface flex h-screen flex-col overflow-hidden bg-background text-foreground transition-colors duration-slow ease-standard">
+      {/* 强制更新遮罩：mandatory 时接管全部界面（含登录页），必须最先渲染 */}
+      <MandatoryUpdateOverlay />
+
       {/* Top Bar */}
       <TopBar />
 
@@ -180,6 +223,35 @@ function MainApp(): JSX.Element {
 
       {/* Toast Notifications */}
       <ToastContainer />
+
+      {/* 关窗确认：有任务在跑时拦截退出（见 onConfirmQuit 订阅） */}
+      <Modal
+        isOpen={quitConfirmOpen}
+        onClose={() => setQuitConfirmOpen(false)}
+        title="退出确认"
+      >
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-foreground">
+            有任务正在执行，退出将中断这些任务。已生成的内容会保留，未执行完的操作会被终止。
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setQuitConfirmOpen(false)}
+              className="rounded-md border border-border bg-card px-3 py-1.5 text-sm text-foreground shadow-elevation-1 transition-colors hover:border-primary/40 hover:bg-accent/50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuitConfirm()}
+              className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground shadow-elevation-1 transition-colors hover:bg-primary/90"
+            >
+              退出并中断
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* 任务搜索弹窗：顶栏搜索按钮 / Ctrl+G 打开（取代侧栏常驻搜索框） */}
       <TaskSearchModal />

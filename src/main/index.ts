@@ -13,13 +13,15 @@ import { join, normalize, relative, isAbsolute } from 'path'
 import { tmpdir, release } from 'os'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
-import { registerFileHandlers } from './ipc/fileHandlers'
+import { registerFileHandlers, killAllRunningCommands } from './ipc/fileHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
 import { registerWebLoginHandlers } from './webLogin'
 import { registerCheckoutHandlers } from './checkout'
+import { registerUpdaterHandlers } from './ipc/updaterHandlers'
+import { initUpdater } from './updater'
 
 // 注册 nova:// 自定义协议（必须在 app ready 之前调用）：
 // standard 使渲染进程获得确定性的 Origin（nova://renderer），替代 file:// 的
@@ -171,6 +173,18 @@ function applyTitleBarOverlay(win: BrowserWindow): void {
  */
 const DEV_ICON = join(app.getAppPath(), 'build', 'icon.png')
 
+/** 关窗确认的超时上限：渲染层无响应时放行关闭，绝不卡死用户。 */
+const QUIT_CONFIRM_TIMEOUT_MS = 5000
+
+/**
+ * 关窗确认流程的放行回调（close 拦截期间挂起，由 app:quit IPC 触发）。
+ * 模块级单值：当前只有一个窗口，且同一时刻只会有一个待确认的关闭。
+ */
+let pendingCloseFinish: ((allow: boolean) => void) | null = null
+
+/** 已走完确认流程、允许真正关闭（防止 close 事件里递归触发确认）。 */
+let quitting = false
+
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
     width: 1280,
@@ -231,6 +245,33 @@ function createWindow(): void {
     mainWindow.show()
   })
 
+  // 关窗确认（取消链路的一环）：有任务在跑时先问过用户再关。
+  //
+  // 为什么不在主进程直接判「有没有任务」：运行态活在渲染层
+  // （chatStore.runs[convId]），主进程无从知晓；且确认框要跟随应用
+  // 主题，用渲染层 UI 而非原生 dialog。
+  //
+  // 时序：close → preventDefault → 问渲染层（app:confirm-quit）→
+  //   · 渲染层弹确认框 → 用户确认 → 逐会话 cancelStream（杀本地工具 +
+  //     后端落库 interrupted）→ 调 app:quit → 这里置 quitting 重新 close；
+  //   · 用户点「取消」→ 什么都不做，窗口留着；
+  //   · 渲染层崩溃 / 无响应 → 超时放行（兜底 kill 收敛子进程，不留孤儿）。
+  // 超时是硬约束：绝不能把用户卡死在关不掉的窗口上。
+  mainWindow.on('close', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    const finish = (allow: boolean): void => {
+      pendingCloseFinish = null
+      if (allow) {
+        quitting = true
+        mainWindow.close()
+      }
+    }
+    pendingCloseFinish = finish
+    mainWindow.webContents.send('app:confirm-quit')
+    setTimeout(() => finish(true), QUIT_CONFIRM_TIMEOUT_MS)
+  })
+
   // 叠层按钮由系统绘制，但其底色/字体色是应用给的静态值，不会自己跟随主题，
   // 因此窗口重建时要重新上一次色。
   applyTitleBarOverlay(mainWindow)
@@ -270,6 +311,8 @@ function createWindow(): void {
           details.exitCode
         }`
       )
+      // 渲染层已死：没人再触发取消链路，在跑的命令由主进程兜底收敛。
+      killAllRunningCommands()
     }
   )
   mainWindow.webContents.on('unresponsive', () => {
@@ -359,6 +402,13 @@ function registerAppHandlers(): void {
 
   // 关于：取应用版本号（package.json 的 version）。
   ipcMain.handle('app:get-version', () => app.getVersion())
+
+  // 关窗确认的「放行」信号：渲染层把全部活跃回合取消完（cancelStream 会杀
+  // 本地工具、让后端落库 interrupted）之后调用。无活跃任务时也会走到这里
+  // —— 渲染层的确认流程对「零任务」是直接放行的。
+  ipcMain.handle('app:quit', () => {
+    pendingCloseFinish?.(true)
+  })
 }
 
 app.whenReady().then(async () => {
@@ -379,6 +429,8 @@ app.whenReady().then(async () => {
   registerTokenStoreHandlers()
   registerWebLoginHandlers()
   registerCheckoutHandlers()
+  // 自动更新：仅注册 IPC（initUpdater 在窗口创建后调用，见 createWindow() 下方）
+  registerUpdaterHandlers()
   // 顶栏菜单（编辑 / 查看 / 帮助）的真实动作。
   registerAppHandlers()
 
@@ -448,6 +500,10 @@ app.whenReady().then(async () => {
 
   createWindow()
 
+  // 自动更新初始化：必须在 app ready + 窗口创建之后（事件才有监听者）；
+  // 内部自带 app.isPackaged 守卫，dev 下是 no-op（联调用 forceDevUpdateConfig）。
+  initUpdater()
+
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -462,4 +518,7 @@ app.on('window-all-closed', () => {
 // 退出时收敛 MCP 子进程，避免留下孤儿进程。
 app.on('will-quit', () => {
   mcpManager.stop()
+  // 兜底收敛命令进程：关窗确认流程之外的任何退出路径（超时放行、渲染层
+  // 崩溃、app.quit 直调）都不能把在跑的 run_command 留成孤儿。
+  killAllRunningCommands()
 })

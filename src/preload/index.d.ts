@@ -10,6 +10,7 @@ import {
   McpStatusInfo,
   SelectFilesResult,
 } from '../shared/types'
+import type { UpdateStatus } from '../shared/update'
 
 interface NovaAPI {
   isElectron: boolean
@@ -34,6 +35,11 @@ interface NovaAPI {
     cwd?: string,
     conversationId?: number
   ): Promise<ToolExecutionResult>
+  /**
+   * 取消链路：杀掉该会话全部在跑的 run_command（kill 进程树）。
+   * killed=0 表示当前没有在跑的命令。
+   */
+  cancelRunningCommands(conversationId: number): Promise<{ killed: number }>
   listDirectory(path: string, conversationId?: number): Promise<ToolExecutionResult>
   /** 扫描全局 + 局部技能目录（合并去重，局部覆盖全局）。 */
   scanSkills(projectPath?: string | null): Promise<SkillInfo[]>
@@ -73,6 +79,8 @@ interface NovaAPI {
   setSandboxPermission(
     level: 'readonly' | 'standard' | 'full'
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }>
+  /** 查询主进程当前沙箱档位（权威值，启动对齐用）。 */
+  getSandboxPermission(): Promise<{ permission: 'readonly' | 'standard' | 'full' }>
   setSessionWorkspace(
     conversationId: number
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
@@ -81,10 +89,20 @@ interface NovaAPI {
   mcp: {
     listTools(): Promise<McpToolInfo[]>
     callTool(name: string, args: Record<string, unknown>, conversationId?: number): Promise<McpCallResult>
+    /**
+     * 取消链路：取消该会话全部在途 MCP 调用（notifications/cancelled）。
+     * cancelled=0 表示当前没有在跑的 MCP 调用。
+     */
+    cancelTools(conversationId: number): Promise<{ cancelled: number }>
     status(): Promise<McpStatusInfo>
     /** 订阅服务就绪通知（就绪后应重新 listTools 刷新缓存），返回取消订阅函数。 */
     onReady(cb: (info: McpStatusInfo) => void): () => void
   }
+  /**
+   * 关窗确认订阅：主进程 intercept close 后询问渲染层。有活跃任务时弹确认
+   * UI，用户确认退出（逐会话 cancelStream 后）调 app.quit() 放行。
+   */
+  onConfirmQuit(cb: () => void): () => void
   setNativeTheme(theme: 'light' | 'dark' | 'system'): Promise<void>
   /** 网页登录：打开系统浏览器去官网登录。返回值只表示"浏览器已打开"。 */
   startWebLogin(): Promise<WebLoginResult>
@@ -95,6 +113,8 @@ interface NovaAPI {
   tokenStore: TokenStore
   /** 内嵌网页收银台：以应用内子窗口打开后端 checkoutPath，完成后回推事件。 */
   billing: BillingApi
+  /** 自动更新：状态走 updater:status 事件流（主进程单向推送）。 */
+  updater: UpdaterApi
   /** 应用级菜单动作（顶栏编辑 / 查看 / 帮助）。 */
   app: AppApi
 }
@@ -128,6 +148,8 @@ interface AppApi {
   toggleDevTools(): Promise<void>
   /** 在系统文件管理器中打开日志目录（用户数据目录）。 */
   openLogs(): Promise<string>
+  /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
+  quit(): Promise<void>
   /** 取应用版本号。 */
   getVersion(): Promise<string>
 }
@@ -138,6 +160,24 @@ interface TokenStore {
   getRefresh(): Promise<string | null>
   setRefresh(token: string | null): Promise<void>
   clear(): Promise<void>
+}
+
+/** 自动更新 IPC（设计 §4.2）。状态机相位见 shared/update.ts 的 UpdateStatus。 */
+interface UpdaterApi {
+  /** 手动触发一次检查（结果经 onStatus 推送）。 */
+  check(): Promise<void>
+  /** 开始下载（available 态有效；强制更新由主进程自动下载）。 */
+  download(): Promise<void>
+  /** 退出并静默安装（仅 downloaded 态有效）。 */
+  install(): Promise<void>
+  /** 「忽略此版本」（仅可选更新生效，主进程持久化）。 */
+  dismiss(version: string): Promise<void>
+  /** 公告已展示（按 id 去重）。 */
+  seenAnnouncement(id: string): Promise<void>
+  /** 取当前状态快照（挂载时对齐，不依赖事件回放）。 */
+  getStatus(): Promise<UpdateStatus>
+  /** 订阅状态机事件流，返回取消订阅函数。 */
+  onStatus(cb: (status: UpdateStatus) => void): () => void
 }
 
 // Legacy API kept for backwards compatibility

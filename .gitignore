@@ -5,6 +5,7 @@ node_modules/
 dist/
 out/
 release/
+release2/
 
 # Logs
 *.log
@@ -37,3 +38,6 @@ handoff-reasoning-toolcalls-persistence.md
 _pwd_check.js
 _reset_pwd.sql
 _update_pwd.sql
+
+# 更新清单签名私钥（严禁提交——泄露可推送恶意更新）
+scripts/.update-keys/

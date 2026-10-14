@@ -1,0 +1,14 @@
+{
+  "policyVersion": 1,
+  "channel": "stable",
+  "latestVersion": "1.0.2",
+  "minVersion": "1.0.1",
+  "maintenance": false,
+  "checkIntervalMinutes": 240,
+  "announcement": {
+    "id": "rel-1.0.2",
+    "title": "1.0.2 版本发布",
+    "body": "新增自动更新能力；本次为最后一次需要手动升级的版本。",
+    "url": "https://www.thenova.fun/release-notes/1.0.2"
+  }
+}
