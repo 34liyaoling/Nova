@@ -123,6 +123,26 @@ function isAbortError(err: unknown): boolean {
   return name === 'AbortError' || name === 'TimeoutError'
 }
 
+/**
+ * 给「数据加载失败态」用的可读文案（与「未登录」严格区分）。
+ * 拿不到具体信息时回落到 fallback。
+ */
+export function describeLoadError(
+  err: unknown,
+  fallback = '加载失败，请稍后重试'
+): string {
+  if (err instanceof ApiRequestError) {
+    return err.status === 0 ? '网络连接超时，请检查网络后重试' : err.message || fallback
+  }
+  if (err instanceof Error) {
+    if (/failed to fetch|networkerror|load failed/i.test(err.message)) {
+      return '网络不可用，请检查网络连接后重试'
+    }
+    return err.message || fallback
+  }
+  return fallback
+}
+
 // ---------------------------------------------------------------------------
 // Core fetch wrapper
 // ---------------------------------------------------------------------------

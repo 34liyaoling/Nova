@@ -28,6 +28,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
   const isLoadingOlder = useConversationStore((s) => s.isLoadingOlder)
   const hasOlder = useConversationStore((s) => s.hasOlder)
+  const olderError = useConversationStore((s) => s.olderError)
   const loadOlderMessages = useConversationStore((s) => s.loadOlderMessages)
 
   const run = useRun(conversationId)
@@ -317,6 +318,17 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           <div className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground">
             <Spinner size="sm" />
             <span>加载更早消息…</span>
+          </div>
+        ) : olderError ? (
+          <div className="flex items-center justify-center gap-2 py-3 text-xs">
+            <span className="text-muted-foreground">{olderError}</span>
+            <button
+              type="button"
+              onClick={() => void loadOlderMessages()}
+              className="rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-accent/60"
+            >
+              重试
+            </button>
           </div>
         ) : !hasOlder && hasMessages ? (
           <div className="flex items-center justify-center gap-1.5 py-3 text-xs text-muted-foreground">

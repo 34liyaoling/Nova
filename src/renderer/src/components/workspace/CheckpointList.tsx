@@ -235,6 +235,7 @@ export function CheckpointList({
 
   const checkpoints = useConversationStore((s) => s.checkpoints)
   const isLoading = useConversationStore((s) => s.isLoadingCheckpoints)
+  const loadError = useConversationStore((s) => s.checkpointsError)
   const loadCheckpoints = useConversationStore((s) => s.loadCheckpoints)
   const backtrack = useConversationStore((s) => s.backtrack)
   const refreshCurrentMessages = useConversationStore((s) => s.refreshCurrentMessages)
@@ -370,6 +371,19 @@ export function CheckpointList({
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <Spinner size="lg" />
+          </div>
+        ) : loadError ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+            <History className="h-8 w-8 text-muted-foreground/50" />
+            <p className="max-w-xs text-sm text-muted-foreground">{loadError}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+              onClick={() => void loadCheckpoints(conversationId)}
+            >
+              重试
+            </Button>
           </div>
         ) : checkpoints.length === 0 ? (
           <div className="py-12 text-center">

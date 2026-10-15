@@ -26,6 +26,8 @@ const EXTRA_BLANK_CAP_PX = 144
 export const ChatView: FC = () => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
   const isLoadingDetail = useConversationStore((s) => s.isLoadingDetail)
+  const detailError = useConversationStore((s) => s.detailError)
+  const retryLoadDetail = useConversationStore((s) => s.retryLoadDetail)
   const refreshCurrentMessages = useConversationStore(
     (s) => s.refreshCurrentMessages
   )
@@ -89,6 +91,24 @@ export const ChatView: FC = () => {
       <div className="flex h-full flex-col items-center justify-center gap-3">
         <Spinner size="lg" />
         <span className="text-sm text-muted-foreground">加载对话…</span>
+      </div>
+    )
+  }
+
+  // ── 详情加载失败态（断网 / 超时 / 服务错误）────────────────────────────
+  // 与「空会话」严格区分：不渲染输入框空态，给消息 + 重试，避免用户以为对话丢了。
+  if (detailError && !hasConversation) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+        <RefreshCw className="h-7 w-7 text-muted-foreground/60" />
+        <p className="max-w-xs text-sm text-muted-foreground">{detailError}</p>
+        <button
+          type="button"
+          onClick={() => void retryLoadDetail()}
+          className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-sm text-foreground shadow-elevation-1 transition-colors hover:bg-accent/60"
+        >
+          重试
+        </button>
       </div>
     )
   }

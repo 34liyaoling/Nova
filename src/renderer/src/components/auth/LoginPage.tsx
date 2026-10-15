@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Globe, Info } from 'lucide-react'
+import { Globe, Info, WifiOff } from 'lucide-react'
 import { Button, showToast } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { WEB_LOGIN_ENABLED } from '@/utils/constants'
@@ -27,6 +27,9 @@ type LoginMode = 'password' | 'email-code'
 export function LoginPage() {
   const checkSession = useAuthStore((s) => s.checkSession)
   const clearError = useAuthStore((s) => s.clearError)
+  // 冷启动时服务不可达（断网 / 超时）：明确提示网络问题，区别于「未登录」。
+  const sessionCheckError = useAuthStore((s) => s.sessionCheckError)
+  const isCheckingSession = useAuthStore((s) => s.isLoading)
   const [view, setView] = useState<AuthView>('login')
   const [loginMode, setLoginMode] = useState<LoginMode>('password')
   const [webLoginPending, setWebLoginPending] = useState(false)
@@ -94,6 +97,25 @@ export function LoginPage() {
           key={view}
           className="fade-in rounded-2xl border border-border bg-card p-5 shadow-elevation-2"
         >
+          {sessionCheckError && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-sunken px-3 py-2.5">
+              <div className="flex items-start gap-2">
+                <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {sessionCheckError}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isCheckingSession}
+                onClick={() => void checkSession()}
+                className="shrink-0 rounded-md border border-border bg-card px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent/60 disabled:opacity-50"
+              >
+                重试
+              </button>
+            </div>
+          )}
+
           {WEB_LOGIN_ENABLED && view === 'login' && (
             <div className="mb-5">
               <Button

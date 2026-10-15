@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, Folder, MessageSquare } from 'lucide-react'
+import { ChevronRight, Folder, MessageSquare, RefreshCw } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { Collapse } from '@/components/ui'
@@ -26,6 +26,7 @@ export function ConversationList() {
     conversations,
     currentConversation,
     isLoadingList,
+    listError,
     loadConversations,
     selectConversation,
     deleteConversation,
@@ -134,6 +135,23 @@ export function ConversationList() {
     )
   }
 
+  // ── 列表加载失败且无旧数据：失败卡片 + 重试（不是「还没有对话」空态）──────
+  if (listError && conversations.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 text-center">
+        <RefreshCw className="h-7 w-7 text-muted-foreground/60" />
+        <p className="max-w-[200px] text-sm text-muted-foreground">{listError}</p>
+        <button
+          type="button"
+          onClick={() => void loadConversations()}
+          className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground shadow-elevation-1 transition-colors hover:bg-accent/60"
+        >
+          重试
+        </button>
+      </div>
+    )
+  }
+
   // ── Empty state ──────────────────────────────────────────────────────
   if (conversations.length === 0) {
     return (
@@ -149,6 +167,18 @@ export function ConversationList() {
   // ── Grouped list ─────────────────────────────────────────────────────
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+      {/* 刷新失败但仍有旧列表：紧凑重试条，旧数据继续可用 */}
+      {listError && (
+        <button
+          type="button"
+          onClick={() => void loadConversations()}
+          title={listError}
+          className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-[11px] text-destructive transition-colors hover:bg-destructive/15"
+        >
+          <RefreshCw className="h-3 w-3" />
+          会话列表刷新失败，点击重试
+        </button>
+      )}
       <div className="flex flex-col gap-3">
         {groups.map((group) => {
           const isCollapsed = collapsed.has(group.key)

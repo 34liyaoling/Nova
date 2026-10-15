@@ -9,6 +9,7 @@ import type {
 } from '@shared/types'
 import { STORAGE_KEYS, DEFAULTS, CLIENT_TOOLS } from '@/utils/constants'
 import { getMcpToolDefs } from '@/services/mcp'
+import { describeLoadError } from '@/services/api'
 
 export type SandboxLevel = 'readonly' | 'standard' | 'full'
 export type Theme = 'light' | 'dark' | 'system'
@@ -17,9 +18,13 @@ export interface WorkspaceState {
   systems: AgentSystem[]
   currentSystemCode: string
   isLoadingSystems: boolean
+  /** 系统列表加载失败文案（网络/服务不可达）；null = 无错误。与「空列表」分离。 */
+  systemsError: string | null
   models: ModelInfo[]
   selectedModel: string
   isLoadingModels: boolean
+  /** 模型列表加载失败文案；null = 无错误。 */
+  modelsError: string | null
   projectPath: string | null
   sandboxLevel: SandboxLevel
   theme: Theme
@@ -150,9 +155,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   systems: [],
   currentSystemCode: getInitialSystemCode(),
   isLoadingSystems: false,
+  systemsError: null,
   models: [],
   selectedModel: getInitialModel(),
   isLoadingModels: false,
+  modelsError: null,
   projectPath: getInitialProjectPath(),
   sandboxLevel: getInitialSandboxLevel(),
   theme: getInitialTheme(),
@@ -160,10 +167,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   searchOpen: false,
 
   reset: () =>
-    set({ systems: [], models: [], isLoadingSystems: false, isLoadingModels: false }),
+    set({
+      systems: [],
+      models: [],
+      isLoadingSystems: false,
+      isLoadingModels: false,
+      systemsError: null,
+      modelsError: null,
+    }),
 
   loadSystems: async () => {
-    set({ isLoadingSystems: true })
+    set({ isLoadingSystems: true, systemsError: null })
     try {
       const systems = await getSystems()
       const code = get().currentSystemCode
@@ -175,15 +189,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         systems,
         currentSystemCode: resolvedCode,
         isLoadingSystems: false,
+        systemsError: null,
       })
       localStorage.setItem(STORAGE_KEYS.SELECTED_WORKSPACE, resolvedCode)
-    } catch {
-      set({ isLoadingSystems: false })
+    } catch (err) {
+      set({
+        isLoadingSystems: false,
+        systemsError: describeLoadError(err, '工作区加载失败，请稍后重试'),
+      })
     }
   },
 
   loadModels: async () => {
-    set({ isLoadingModels: true })
+    set({ isLoadingModels: true, modelsError: null })
     try {
       const response: ModelsResponse = await getModels()
       // 防御后端结构异常：models 字段缺失或非数组时退化为空列表，避免 .some 抛错
@@ -202,10 +220,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         models: list,
         selectedModel,
         isLoadingModels: false,
+        modelsError: null,
       })
       localStorage.setItem(STORAGE_KEYS.SELECTED_MODEL, selectedModel)
-    } catch {
-      set({ isLoadingModels: false })
+    } catch (err) {
+      set({
+        isLoadingModels: false,
+        modelsError: describeLoadError(err, '模型列表加载失败，请稍后重试'),
+      })
     }
   },
 
