@@ -18,23 +18,34 @@ import type {
 import { DEFAULTS } from '@/utils/constants'
 import { saveRunDuration } from '@/utils/runDuration'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { ApiRequestError, describeLoadError } from '@/services/api'
 
 export interface ConversationState {
   // ── Conversation list ─────────────────────────────────────────────────
   conversations: Conversation[]
   isLoadingList: boolean
+  /** 会话列表加载失败文案；null = 无错误（空列表是正常态，二者分离）。 */
+  listError: string | null
 
   // ── Current conversation detail ───────────────────────────────────────
   currentConversation: ConversationDetail | null
   isLoadingDetail: boolean
+  /** 会话详情（消息首页）加载失败文案；null = 无错误。 */
+  detailError: string | null
+  /** 最近一次尝试打开的会话 id，详情加载失败后供「重试」重新选择。 */
+  lastDetailId: number | null
 
   // ── Pagination for older messages ────────────────────────────────────
   isLoadingOlder: boolean
   hasOlder: boolean
+  /** 更早消息分页加载失败文案；null = 无错误。 */
+  olderError: string | null
 
   // ── Checkpoints ──────────────────────────────────────────────────────
   checkpoints: Checkpoint[]
   isLoadingCheckpoints: boolean
+  /** 检查点列表加载失败文案；null = 无错误。 */
+  checkpointsError: string | null
 
   // ── File change tracking（第 3 步） ─────────────────────────────────
   fileChanges: FileChangeSummary | null
@@ -45,6 +56,8 @@ export interface ConversationState {
   /** 开始一个新会话：清空当前选中，回到空状态，真正创建延后到发送第一条消息 */
   startNewConversation: () => void
   selectConversation: (id: number) => Promise<void>
+  /** 详情加载失败后的重试：重新打开 lastDetailId；无记录时 no-op。 */
+  retryLoadDetail: () => Promise<void>
   loadOlderMessages: () => Promise<void>
   deleteConversation: (id: number) => Promise<void>
 
@@ -106,6 +119,17 @@ export interface ConversationState {
  */
 let refreshCurrentMessagesToken = 0
 
+/**
+ * 选中会话代次（select generation）。
+ *
+ * 每次「当前会话」被重新选定（selectConversation / startNewConversation /
+ * reset / 删除当前会话）都 +1。所有针对 currentConversation 的异步落地
+ * （详情、历史分页、刷新）必须同时满足「会话 id 未变 && 代次未变」，
+ * 否则说明响应回来时用户已经切走，结果（连同工作目录同步等副作用）一律丢弃。
+ * 这修掉了快速连点 A→B 时旧详情晚返回覆盖新会话、以及旧分页消息插进新会话的竞态。
+ */
+let selectGeneration = 0
+
 /** 重试间隔用的一拍等待。 */
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
@@ -114,32 +138,45 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // ── Initial state ────────────────────────────────────────────────────
   conversations: [],
   isLoadingList: false,
+  listError: null,
   currentConversation: null,
   isLoadingDetail: false,
+  detailError: null,
+  lastDetailId: null,
   isLoadingOlder: false,
   hasOlder: false,
+  olderError: null,
   checkpoints: [],
   isLoadingCheckpoints: false,
+  checkpointsError: null,
   fileChanges: null,
 
-  reset: () =>
+  reset: () => {
+    // 作废所有在途的会话详情/分页/刷新响应
+    ++selectGeneration
     set({
       conversations: [],
       isLoadingList: false,
+      listError: null,
       currentConversation: null,
       isLoadingDetail: false,
+      detailError: null,
+      lastDetailId: null,
       isLoadingOlder: false,
       hasOlder: false,
+      olderError: null,
       checkpoints: [],
       isLoadingCheckpoints: false,
+      checkpointsError: null,
       fileChanges: null,
-    }),
+    })
+  },
 
   // ──────────────────────────────────────────────────────────────────────
   // loadConversations
   // ──────────────────────────────────────────────────────────────────────
   loadConversations: async () => {
-    set({ isLoadingList: true })
+    set({ isLoadingList: true, listError: null })
     try {
       // 拉取当前用户的全部会话（不按单目录过滤），前端再按 projectPath 分组展示（Trae 式）。
       const conversations = await getConversations()
@@ -148,9 +185,14 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const deduped = Array.from(
         new Map(conversations.map((c) => [c.id, c])).values()
       )
-      set({ conversations: deduped, isLoadingList: false })
-    } catch {
-      set({ isLoadingList: false })
+      set({ conversations: deduped, isLoadingList: false, listError: null })
+    } catch (err) {
+      // 已有旧列表时保留旧数据，只挂错误（侧栏顶部给紧凑重试条）；首次加载失败
+      // 则由空态位渲染失败卡片。
+      set({
+        isLoadingList: false,
+        listError: describeLoadError(err, '会话列表加载失败，请稍后重试'),
+      })
     }
   },
 
@@ -180,7 +222,22 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // later, when the user sends their first message (see ChatInput).
   // ──────────────────────────────────────────────────────────────────────
   startNewConversation: () => {
-    set({ currentConversation: null, hasOlder: false })
+    // 作废在途的旧会话详情，避免其晚返回后把空态又盖成旧会话
+    ++selectGeneration
+    set({
+      currentConversation: null,
+      hasOlder: false,
+      detailError: null,
+      olderError: null,
+      checkpointsError: null,
+      lastDetailId: null,
+    })
+  },
+
+  retryLoadDetail: async () => {
+    const id = get().lastDetailId
+    if (id == null) return
+    await get().selectConversation(id)
   },
 
   // ──────────────────────────────────────────────────────────────────────
@@ -191,14 +248,29 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // show the "load more" control.
   // ──────────────────────────────────────────────────────────────────────
   selectConversation: async (id) => {
-    set({ isLoadingDetail: true, currentConversation: null, hasOlder: false })
+    const gen = ++selectGeneration
+    // 切换时连同历史分页 loading 一并复位：旧分页可能正在途，新会话不该继承
+    // 「正在加载更早消息」状态（否则旧请求若过期被丢弃，新会话会永久转圈）。
+    set({
+      isLoadingDetail: true,
+      currentConversation: null,
+      hasOlder: false,
+      isLoadingOlder: false,
+      detailError: null,
+      olderError: null,
+      checkpointsError: null,
+      lastDetailId: id,
+    })
     try {
       const detail = await getConversationDetail(id, {
         pageSize: DEFAULTS.PAGE_SIZE,
       })
+      // 响应回来时用户已切走（或新建会话/登出）：本次结果与后续副作用整包丢弃。
+      if (gen !== selectGeneration) return
       set({
         currentConversation: detail,
         isLoadingDetail: false,
+        detailError: null,
         hasOlder: detail.hasOlder,
         // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话隔离）
         fileChanges: null,
@@ -215,18 +287,32 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         .setProjectPath(storedPath && !isAutoAssigned ? storedPath : '', {
           syncToMain: true,
         })
+      // 路径同步 await 期间用户也可能再次切换：停手，不再做耗时补写/变更拉取，
+      // 后续归属交给最新一次选择。（IPC 保序保证本次路径同步先于新选择的同步发出。）
+      if (gen !== selectGeneration) return
       // 若该会话有后台跑完、尚未落存储的耗时，这里拿到落库消息后补写。
       void persistRunDuration(id, detail.messages)
       // 顺带拉取该会话已有的文件变更（如有）
       void get().loadFileChanges(id)
-    } catch {
-      // The conversation is missing on the backend (e.g. deleted but still
-      // listed, or reused at a now-stale id). Drop it from the sidebar so we
-      // stop repeating 404 detail loads instead of failing silently.
-      set((state) => ({
-        conversations: state.conversations.filter((c) => c.id !== id),
+    } catch (err) {
+      // 新选择已接管：loading 由新流程负责，旧失败不得改动任何状态。
+      if (gen !== selectGeneration) return
+      // 404：会话在后端已不存在（删了但列表还挂着 / 复用了过期 id）。
+      // 从侧栏移除，避免反复加载同一个 404 —— 这不是网络错误，不显示重试。
+      if (err instanceof ApiRequestError && err.status === 404) {
+        set((state) => ({
+          conversations: state.conversations.filter((c) => c.id !== id),
+          isLoadingDetail: false,
+          detailError: null,
+        }))
+        return
+      }
+      // 其余失败（断网 / 超时 / 5xx）：保留侧栏条目，消息区显示失败态与重试，
+      // 绝不能像旧实现那样把它从列表里删掉。
+      set({
         isLoadingDetail: false,
-      }))
+        detailError: describeLoadError(err, '对话加载失败，请稍后重试'),
+      })
     }
   },
 
@@ -240,16 +326,27 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const current = get().currentConversation
     if (!current || get().isLoadingOlder || !get().hasOlder) return
 
-    set({ isLoadingOlder: true })
+    // 记录发起分页时的会话 id 与代次：响应只允许写回「还是同一个会话、且中间
+    // 没有重新选择过」的状态。否则（A 分页在途时切到 B，甚至 B 再切回 A）丢弃，
+    // loading 的归属由 selectConversation 切换时统一复位，不会卡死。
+    const targetId = current.id
+    const gen = selectGeneration
+
+    set({ isLoadingOlder: true, olderError: null })
     try {
       const earliestMessage = current.messages[0]
-      const older = await getConversationDetail(current.id, {
+      const older = await getConversationDetail(targetId, {
         pageSize: current.pageSize || DEFAULTS.PAGE_SIZE,
         before: earliestMessage?.createTime,
       })
 
       set((state) => {
-        if (!state.currentConversation) return state
+        if (
+          state.currentConversation?.id !== targetId ||
+          gen !== selectGeneration
+        ) {
+          return state
+        }
 
         // Prepend older messages to the existing list
         const mergedMessages: Message[] = [
@@ -268,10 +365,21 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           },
           hasOlder: older.hasOlder,
           isLoadingOlder: false,
+          olderError: null,
         }
       })
-    } catch {
-      set({ isLoadingOlder: false })
+    } catch (err) {
+      // 只有这次分页仍归属于当前会话时才复位；已切走则归新代次的 select 复位管。
+      // 失败挂错误文案：消息顶部给「重试」，不丢已加载的消息。
+      set((state) =>
+        state.currentConversation?.id === targetId &&
+        gen === selectGeneration
+          ? {
+              isLoadingOlder: false,
+              olderError: describeLoadError(err, '更早消息加载失败，请重试'),
+            }
+          : state
+      )
     }
   },
 
@@ -281,12 +389,19 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   deleteConversation: async (id) => {
     await deleteConversation(id)
 
+    const wasCurrent = get().currentConversation?.id === id
+    if (wasCurrent) {
+      // 作废该会话在途的详情/分页响应
+      ++selectGeneration
+    }
     set((state) => ({
       conversations: state.conversations.filter((c) => c.id !== id),
       // If we're currently viewing the deleted conversation, clear it
       currentConversation:
         state.currentConversation?.id === id ? null : state.currentConversation,
       hasOlder: state.currentConversation?.id === id ? false : state.hasOlder,
+      detailError: state.currentConversation?.id === id ? null : state.detailError,
+      lastDetailId: state.currentConversation?.id === id ? null : state.lastDetailId,
     }))
   },
 
@@ -298,6 +413,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     if (!window.nova?.isElectron) return
     try {
       const summary = await window.nova.getFileChanges(conversationId)
+      // 异步返回时可能已切到别的会话：只允许写回当前仍是该会话的视图，
+      // 否则 A 的变更汇总会闪现在 B 上（select 时本已置空）。
+      if (get().currentConversation?.id !== conversationId) return
       set({ fileChanges: summary })
     } catch {
       // 追踪不可用时静默
@@ -323,12 +441,15 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // loadCheckpoints
   // ──────────────────────────────────────────────────────────────────────
   loadCheckpoints: async (conversationId) => {
-    set({ isLoadingCheckpoints: true })
+    set({ isLoadingCheckpoints: true, checkpointsError: null })
     try {
       const checkpoints = await apiGetCheckpoints(conversationId)
-      set({ checkpoints, isLoadingCheckpoints: false })
-    } catch {
-      set({ isLoadingCheckpoints: false })
+      set({ checkpoints, isLoadingCheckpoints: false, checkpointsError: null })
+    } catch (err) {
+      set({
+        isLoadingCheckpoints: false,
+        checkpointsError: describeLoadError(err, '检查点加载失败，请重试'),
+      })
     }
   },
 
@@ -363,13 +484,22 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const current = get().currentConversation
     if (!current) return
 
+    const targetId = current.id
+    const gen = selectGeneration
     const token = ++refreshCurrentMessagesToken
     try {
-      const detail = await getConversationDetail(current.id, {
+      const detail = await getConversationDetail(targetId, {
         pageSize: DEFAULTS.PAGE_SIZE,
       })
-      // 期间若已有更新的刷新发起，本次结果已过期：丢弃，避免回退到旧状态。
-      if (token !== refreshCurrentMessagesToken) return
+      // 三层过期判定：已有更新的刷新（token）；期间切换/重选过会话（gen）；
+      // 当前会话已不是发起时那个（id）。任一不满足即丢弃，避免旧会话详情盖新会话。
+      if (
+        token !== refreshCurrentMessagesToken ||
+        gen !== selectGeneration ||
+        get().currentConversation?.id !== targetId
+      ) {
+        return
+      }
       set({
         currentConversation: detail,
         hasOlder: detail.hasOlder,
@@ -398,14 +528,22 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     for (let i = 0; i < attempts; i++) {
       const current = get().currentConversation
       if (!current || current.id !== conversationId) return false
+      const gen = selectGeneration
 
       const token = ++refreshCurrentMessagesToken
       try {
         const detail = await getConversationDetail(conversationId, {
           pageSize: DEFAULTS.PAGE_SIZE,
         })
-        // 期间已有更新的刷新发起：本次结果过期，不再下判断（交由那次负责）。
-        if (token !== refreshCurrentMessagesToken) return false
+        // 期间已有更新的刷新发起，或用户切走/重选过会话：本次结果过期，
+        // 不再落地也不再下判断（交由新选择的刷新负责）。
+        if (
+          token !== refreshCurrentMessagesToken ||
+          gen !== selectGeneration ||
+          get().currentConversation?.id !== conversationId
+        ) {
+          return false
+        }
 
         const tail = detail.messages[detail.messages.length - 1]
         if (tail && tail.role !== 'user') {

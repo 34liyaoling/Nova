@@ -222,6 +222,27 @@ export const EMPTY_RUN: ConversationRun = {
 }
 
 /**
+ * 发送重入保护（store 层第二道闸；第一道是 ChatInput 输入框禁用 + 组件 in-flight 锁）。
+ *
+ * - firstMessageInFlight：空态首条（conversationId<=0）时，建会话/解析工作目录是一段
+ *   在 isStreaming 置位「之前」的异步窗口；窗口内第二次调用若不挡，会各自建出一个会话
+ *   并并行两条 SSE 流（重复会话 + 重复计费）。
+ * - activeSendIds：已建会话上「从进入 sendMessage 到流结算」的在飞集合。UI 单实例
+ *   禁用挡不住编程式调用/多入口；没有它两个并发 send 会互相覆盖 abortController 与 steps。
+ */
+let firstMessageInFlight = false
+const activeSendIds = new Set<number>()
+
+/**
+ * 运行态代次（runs epoch）。
+ *
+ * resetAllRuns（登出 / 会话过期）时 +1：先 abort 所有在飞 SSE，再让所有「代次过期」
+ * 的流式回调与 sendMessage/backtrack 续尾写入失效。没有它，迟到的 onContent 等回调
+ * 会经 withRun 的 EMPTY_RUN 兜底把已清空的运行态重新写回（幽灵「运行中」）。
+ */
+let runsEpoch = 0
+
+/**
  * sendMessage 的结果。
  *
  * 之所以需要一个返回值：`await sendMessage(...)` 没抛异常 ≠ 发送成功。流式过程中的
@@ -499,9 +520,22 @@ async function createConversationForFirstMessage(
 
 function createStreamCallbacks(
   conversationId: number,
-  set: StoreApi<ChatState>['setState'],
-  get: StoreApi<ChatState>['getState']
+  rawSet: StoreApi<ChatState>['setState'],
+  get: StoreApi<ChatState>['getState'],
+  epoch: number
 ): SSECallbacks {
+  // 代次守卫版 set：工厂内所有运行态写入（含 8 处直接 set）都经过它。
+  // 登出/resetAllRuns 使 epoch 失效后，迟到的 SSE 事件一律丢弃，不得重建幽灵态。
+  const set = (
+    partial:
+      | Partial<ChatState>
+      | ((state: ChatState) => Partial<ChatState>)
+  ): void => {
+    if (epoch !== runsEpoch) return
+    rawSet(partial as never)
+  }
+  const live = (): boolean => epoch === runsEpoch
+
   const patch = (p: RunPatch): void => {
     set((state) => withRun(state, conversationId, p))
   }
@@ -544,12 +578,15 @@ function createStreamCallbacks(
     },
 
     onToolCalls: async (event: SSEEvent) => {
+      // 畸形事件（缺 toolCallId / toolName）：直接忽略。
+      // 旧实现先渲染卡片并把 status 置为 awaiting_tool 再 return —— 前端无法执行、
+      // 也永远等不到结果，回合会被永久挂在「等待工具」的假忙态。
+      if (!event.toolCallId || !event.toolName) return
+
       patch((run) => ({
         steps: [...run.steps, { kind: 'tool', event }],
         status: 'awaiting_tool',
       }))
-
-      if (!event.toolCallId || !event.toolName) return
 
       // 统一入口：解析入参 → 执行本机工具 → 构造 data → 提交回后端（与子代理路径同一份实现）
       let outcome: Awaited<ReturnType<typeof executeAndSubmitTool>>
@@ -558,8 +595,16 @@ function createStreamCallbacks(
           event.toolName,
           event.arguments,
           conversationId,
-          (success, data) =>
-            get().submitToolResult(conversationId, event.toolCallId as string, success, data),
+          (success, data) => {
+            // 登出/重置后工具才执行完：结果不得再回写（也不向后端补提交）
+            if (!live()) return Promise.resolve()
+            return get().submitToolResult(
+              conversationId,
+              event.toolCallId as string,
+              success,
+              data
+            )
+          },
           // 本回合取消信号：用户点停止时，未启动的工具不启动、执行结果不提交
           get().runs[conversationId]?.abortController?.signal
         )
@@ -795,8 +840,16 @@ function createStreamCallbacks(
           event.toolName,
           event.arguments,
           conversationId,
-          (success, data) =>
-            get().submitToolResult(conversationId, event.toolCallId as string, success, data),
+          (success, data) => {
+            // 同主管路径：代次过期（登出/重置）后不再回写工具结果
+            if (!live()) return Promise.resolve()
+            return get().submitToolResult(
+              conversationId,
+              event.toolCallId as string,
+              success,
+              data
+            )
+          },
           // 子代理同样吃取消信号：回合停了，子代理的在跑工具一并终止
           get().runs[conversationId]?.abortController?.signal
         )
@@ -883,14 +936,14 @@ function createStreamCallbacks(
         runStartedAt: null,
         pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
       }))
-      notifyMessageComplete(conversationId)
+      if (live()) notifyMessageComplete(conversationId)
     },
 
     onError: (message: string, status?: number) => {
       patch((run) => ({ ...errorRunPatch(run), error: message, errorStatus: status ?? null }))
       // 出错前已产出的半成品由后端落库为 interrupted，这里拉取回来作为普通消息保留，
       // 否则用户点「继续」触发 sendMessage 重置流式状态后，原内容会从界面上消失。
-      notifyMessageComplete(conversationId)
+      if (live()) notifyMessageComplete(conversationId)
     },
   }
 }
@@ -945,12 +998,47 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // sendMessage
   // ──────────────────────────────────────────────────────────────────────
   sendMessage: async (conversationId, content, options) => {
+    // 重入闸（同步执行，先于任何 await）：
+    //  - 已有会话：该会话 run 仍在流式（含等待授权/工具/取消中），或上一次 send
+    //    尚未结算，直接拒绝，避免覆盖 abortController/steps；
+    //  - 空态首条：全局首条创建窗口内的并发调用直接拒绝，避免建出两个会话两条流。
+    if (conversationId > 0) {
+      const existing = get().runs[conversationId]
+      if (existing?.isStreaming || activeSendIds.has(conversationId)) {
+        return {
+          conversationId,
+          userMessageId: 0,
+          ok: false,
+          error: '上一条消息还在处理中，请稍候',
+          errorStatus: null,
+          produced: false,
+        }
+      }
+    } else if (firstMessageInFlight) {
+      return {
+        conversationId: 0,
+        userMessageId: 0,
+        ok: false,
+        error: '上一条消息还在处理中，请稍候',
+        errorStatus: null,
+        produced: false,
+      }
+    }
+    firstMessageInFlight = true
+
     // 0. 没有会话（空态首次发送）时在此创建 —— 「首次发送才建会话」的保证落在 store。
     //    创建失败直接抛出：此时还没写运行态，调用方接到 reject 去提示即可。
-    const id =
-      conversationId > 0
-        ? conversationId
-        : await createConversationForFirstMessage(options)
+    let id = conversationId
+    try {
+      id =
+        conversationId > 0
+          ? conversationId
+          : await createConversationForFirstMessage(options)
+      activeSendIds.add(id)
+
+    // 捕获本轮运行态代次：建会话 await 期间若发生登出/resetAllRuns，
+    // 下面所有续尾写入与 SSE 回调都必须作废（见 runsEpoch）。
+    const epoch = runsEpoch
 
     // 0a. 中断 / 出错后的「交接守卫」：上一条终态回合若还只活在内存里（run.steps 有内容、
     //     但其落库副本尚未进 messages），必须先等它落库再往下走 —— 否则下面第 1 步把
@@ -979,6 +1067,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
     //     追踪表只增不清会把上一轮文件累积进本轮卡片，且旧 oldContent 会让 diff 失真；
     //     工具写入都发生在 SSE 建连之后，建连前先 await 清完不存在竞态。
     await useConversationStore.getState().clearFileChanges(id)
+
+    // 建会话/工作目录等 await 期间若已登出（resetAllRuns 推进了代次）：
+    // 不再建运行态、不发 SSE，直接收场（锁由外层 finally 释放）。
+    if (epoch !== runsEpoch) {
+      return {
+        conversationId: id,
+        userMessageId: 0,
+        ok: false,
+        error: '会话已结束',
+        errorStatus: null,
+        produced: false,
+      }
+    }
 
     // 1. Reset this conversation's run state for the new message
     const abortController = new AbortController()
@@ -1027,46 +1128,54 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     // 3. Build SSE callbacks via the shared factory (sendMessage / backtrackStream 共用)
-    const callbacks = createStreamCallbacks(id, set, get)
+    const callbacks = createStreamCallbacks(id, set, get, epoch)
 
     // 4. Start the SSE stream
     try {
       await streamMessage(id, body, callbacks, abortController.signal)
     } catch (error) {
-      // If the stream throws without having called onError/onDone
-      const run = get().runs[id]
-      if (run?.status !== 'done' && run?.status !== 'error') {
-        const message =
-          error instanceof Error ? error.message : 'Stream connection failed'
-        set((state) => {
-          const current = state.runs[id] ?? EMPTY_RUN
-          return withRun(state, id, {
-            ...errorRunPatch(current),
-            error: message,
+      // 登出 abort 导致的 reject：代次已过期，一切收尾写入/刷新广播都丢弃。
+      if (epoch === runsEpoch) {
+        // If the stream throws without having called onError/onDone
+        const run = get().runs[id]
+        if (run?.status !== 'done' && run?.status !== 'error') {
+          const message =
+            error instanceof Error ? error.message : 'Stream connection failed'
+          set((state) => {
+            const current = state.runs[id] ?? EMPTY_RUN
+            return withRun(state, id, {
+              ...errorRunPatch(current),
+              error: message,
+            })
           })
-        })
-        // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
-        notifyMessageComplete(id)
+          // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
+          notifyMessageComplete(id)
+        }
       }
     } finally {
       // Ensure abortController is cleared even if an unexpected error slips through
-      if (get().runs[id]?.abortController === abortController) {
+      if (epoch === runsEpoch && get().runs[id]?.abortController === abortController) {
         set((state) => withRun(state, id, { abortController: null }))
       }
     }
 
-    // 5. 结算本轮成败，交给调用方决定输入框草稿的去留。
-    //    注意要读最新运行态：onDone / onError / 内部 catch 都可能在这里之前改过。
-    const finalRun = get().runs[id] ?? EMPTY_RUN
-    const ok = finalRun.status !== 'error'
-    return {
-      conversationId: id,
-      userMessageId,
-      ok,
-      error: ok ? null : finalRun.error,
-      errorStatus: ok ? null : finalRun.errorStatus,
-      // 有产出即认为消息已在服务端落地（哪怕最后断了），草稿不该回填。
-      produced: finalRun.steps.length > 0,
+      // 5. 结算本轮成败，交给调用方决定输入框草稿的去留。
+      //    注意要读最新运行态：onDone / onError / 内部 catch 都可能在这里之前改过。
+      const finalRun = get().runs[id] ?? EMPTY_RUN
+      const ok = finalRun.status !== 'error'
+      return {
+        conversationId: id,
+        userMessageId,
+        ok,
+        error: ok ? null : finalRun.error,
+        errorStatus: ok ? null : finalRun.errorStatus,
+        // 有产出即认为消息已在服务端落地（哪怕最后断了），草稿不该回填。
+        produced: finalRun.steps.length > 0,
+      }
+    } finally {
+      // 无论建会话失败、流成功还是中断，都释放重入闸
+      firstMessageInFlight = false
+      activeSendIds.delete(id)
     }
   },
 
@@ -1079,6 +1188,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // 统一触发消息与检查点刷新。
   // ──────────────────────────────────────────────────────────────────────
   backtrackStream: async (conversationId, checkpointId, options) => {
+    // 捕获运行态代次：await 期间登出则本轮全部作废（见 runsEpoch）。
+    const epoch = runsEpoch
     // 0. 回溯 = 新一轮续写，文件变更追踪同样归零，卡片只统计分叉后的本轮。
     await useConversationStore.getState().clearFileChanges(conversationId)
 
@@ -1110,30 +1221,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     // 3. Build SSE callbacks via the shared factory
-    const callbacks = createStreamCallbacks(conversationId, set, get)
+    const callbacks = createStreamCallbacks(conversationId, set, get, epoch)
 
     // 4. Start the SSE stream
     try {
       await apiBacktrack(conversationId, body, callbacks, abortController.signal)
     } catch (error) {
-      // If the stream throws without having called onError/onDone
-      const run = get().runs[conversationId]
-      if (run?.status !== 'done' && run?.status !== 'error') {
-        const message =
-          error instanceof Error ? error.message : 'Stream connection failed'
-        set((state) => {
-          const current = state.runs[conversationId] ?? EMPTY_RUN
-          return withRun(state, conversationId, {
-            ...errorRunPatch(current),
-            error: message,
+      // 登出 abort：代次过期，收尾写入/广播一律丢弃。
+      if (epoch === runsEpoch) {
+        // If the stream throws without having called onError/onDone
+        const run = get().runs[conversationId]
+        if (run?.status !== 'done' && run?.status !== 'error') {
+          const message =
+            error instanceof Error ? error.message : 'Stream connection failed'
+          set((state) => {
+            const current = state.runs[conversationId] ?? EMPTY_RUN
+            return withRun(state, conversationId, {
+              ...errorRunPatch(current),
+              error: message,
+            })
           })
-        })
-        // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
-        notifyMessageComplete(conversationId)
+          // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
+          notifyMessageComplete(conversationId)
+        }
       }
     } finally {
       // Ensure abortController is cleared even if an unexpected error slips through
-      if (get().runs[conversationId]?.abortController === abortController) {
+      if (
+        epoch === runsEpoch &&
+        get().runs[conversationId]?.abortController === abortController
+      ) {
         set((state) => withRun(state, conversationId, { abortController: null }))
       }
     }
@@ -1293,7 +1410,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return { runs }
     }),
 
-  resetAllRuns: () => set({ runs: {} }),
+  resetAllRuns: () => {
+    // 登出 / 会话过期：
+    // 1) 先 abort 所有在飞 SSE（含 await 工具结果的回合），中断网络与计费；
+    //    不走 cancelStream 的两段式优雅取消——那是用户主动停止的路径。
+    // 2) 推进运行态代次，让已被 abort 的流迟到回调全部作废（见 runsEpoch）。
+    // 3) 最后清空运行态。
+    for (const run of Object.values(get().runs)) {
+      run.abortController?.abort()
+    }
+    ++runsEpoch
+    set({ runs: {} })
+  },
 
   takePendingRunDuration: (conversationId) => {
     const ms = get().runs[conversationId]?.pendingRunDurationMs ?? null

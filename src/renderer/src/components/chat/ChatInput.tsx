@@ -17,6 +17,7 @@ import {
   ChevronDown,
   X,
   Paperclip,
+  AlertTriangle,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { ActiveFile, AttachmentFile } from '@shared/types'
@@ -62,6 +63,11 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const selectedModel = useWorkspaceStore((s) => s.selectedModel)
   const models = useWorkspaceStore((s) => s.models)
   const setModel = useWorkspaceStore((s) => s.setModel)
+  // 模型 / 系统列表加载失败时，工具栏原模型下拉位改为「加载失败 · 重试」。
+  const modelsError = useWorkspaceStore((s) => s.modelsError)
+  const systemsError = useWorkspaceStore((s) => s.systemsError)
+  const loadModels = useWorkspaceStore((s) => s.loadModels)
+  const loadSystems = useWorkspaceStore((s) => s.loadSystems)
   const projectPath = useWorkspaceStore((s) => s.projectPath)
   const sandboxLevel = useWorkspaceStore((s) => s.sandboxLevel)
   const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
@@ -83,6 +89,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 已附加的文本/代码文件（随本条消息上传，发送后清空）。
   const [attachments, setAttachments] = useState<AttachmentFile[]>([])
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // 发送 in-flight 锁：覆盖「点发送 → 会话创建/工作目录解析 → isStreaming 置位」
+  // 这段 store 尚未进入流式态的异步窗口，防止窗口内二次回车/双击建出重复会话与流。
+  const sendingRef = useRef(false)
   // 斜杠菜单高亮项 / 是否被 Esc 主动收起。
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
@@ -243,97 +252,109 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     const raw = value.trim()
     if (isInputDisabled) return
     if (!raw && attachments.length === 0) return
+    // 重入锁（见 sendingRef 注释）：同一次发送落地前，双击/双回车只认第一次。
+    if (sendingRef.current) return
+    sendingRef.current = true
 
-    // `/技能名 [任务]` 显式调用：命中已启用技能时以 forcedSkill 通知后端（正文仍由
-    // 模型调用 run_skill 加载，保持加载通道统一、过程可见），但**不剥离**正文里的
-    // `/技能名` 前缀 —— 消息正文是后端按收到的 content 落库的，剥掉之后用户气泡与
-    // 历史回看就再也看不出这一轮用了哪个技能。未命中技能名则原样发送。
-    let content = raw
-    let forcedSkill: string | undefined
-    const slash = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(raw)
-    if (slash) {
-      const skillStore = useSkillStore.getState()
-      const skill = skillStore.skills.find((s) => s.name === slash[1])
-      if (skill && skillStore.isEnabled(skill)) {
-        forcedSkill = skill.name
-      }
-    }
-
-    // 发送前的快照：输入框马上要腾空，失败时得靠它把原文还回来。
-    const draft = { text: content, attachments }
-
-    setValue('')
-    requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (el) el.style.height = `${MIN_HEIGHT}px`
-    })
-
-    // 附件转成后端的 activeFiles（作为「当前打开的文件」上下文注入）；只附文件不写字时
-    // 给一句默认引导，避免发送空消息。
-    const activeFiles: ActiveFile[] = attachments.map((a) => ({
-      path: a.path,
-      language: a.language,
-      content: a.content,
-    }))
-    const finalContent = content || (activeFiles.length > 0 ? '请参考我附加的文件。' : '')
-
-    // 兜底：MCP 缓存为空说明就绪通知和启动重试都错过了（如主进程崩溃重启），
-    // 发送前补拉一次，避免本轮 tools 永远缺 mcp__* / mcp_ro__*（IPC 就绪时是同步开销）。
-    if (getMcpToolDefs().length === 0) await loadMcpTools()
-
-    const options = {
-      mode: currentSystemCode,
-      model: selectedModel,
-      tools: getClientTools(),
-      projectPath: projectPath || undefined,
-      forcedSkill,
-      activeFiles: activeFiles.length > 0 ? activeFiles : undefined,
-    }
-
-    // 会话是否存在交给 store 判断：没有会话时 sendMessage 会在落库首条消息前创建。
-    // 注意「await 没抛」不等于发送成功：流式期间的错误由 store 收进 error 运行态、
-    // Promise 照常 resolve，成败只能看返回结果。
     try {
+      // `/技能名 [任务]` 显式调用：命中已启用技能时以 forcedSkill 通知后端（正文仍由
+      // 模型调用 run_skill 加载，保持加载通道统一、过程可见），但**不剥离**正文里的
+      // `/技能名` 前缀 —— 消息正文是后端按收到的 content 落库的，剥掉之后用户气泡与
+      // 历史回看就再也看不出这一轮用了哪个技能。未命中技能名则原样发送。
+      let content = raw
+      let forcedSkill: string | undefined
+      const slash = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(raw)
+      if (slash) {
+        const skillStore = useSkillStore.getState()
+        const skill = skillStore.skills.find((s) => s.name === slash[1])
+        if (skill && skillStore.isEnabled(skill)) {
+          forcedSkill = skill.name
+        }
+      }
+
+      // 发送前的快照：输入框马上要腾空，失败时得靠它把原文还回来。
+      const draftAttachments = attachments
+      const draft = { text: content, attachments: draftAttachments }
+
+      // 入口立即清空文本与附件（不等流结束）：否则在「建会话完成前」的窗口里，
+      // 二次回车时旧闭包仍能看到附件而绕过空内容拦截，造成重复提交。
+      setValue('')
+      setAttachments([])
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (el) el.style.height = `${MIN_HEIGHT}px`
+      })
+
+      // 附件转成后端的 activeFiles（作为「当前打开的文件」上下文注入）；只附文件不写字时
+      // 给一句默认引导，避免发送空消息。
+      const activeFiles: ActiveFile[] = draftAttachments.map((a) => ({
+        path: a.path,
+        language: a.language,
+        content: a.content,
+      }))
+      const finalContent =
+        content || (activeFiles.length > 0 ? '请参考我附加的文件。' : '')
+
+      // 兜底：MCP 缓存为空说明就绪通知和启动重试都错过了（如主进程崩溃重启），
+      // 发送前补拉一次，避免本轮 tools 永远缺 mcp__* / mcp_ro__*（IPC 就绪时是同步开销）。
+      if (getMcpToolDefs().length === 0) await loadMcpTools()
+
+      const options = {
+        mode: currentSystemCode,
+        model: selectedModel,
+        tools: getClientTools(),
+        projectPath: projectPath || undefined,
+        forcedSkill,
+        activeFiles: activeFiles.length > 0 ? activeFiles : undefined,
+      }
+
+      // 会话是否存在交给 store 判断：没有会话时 sendMessage 会在落库首条消息前创建。
+      // 注意「await 没抛」不等于发送成功：流式期间的错误由 store 收进 error 运行态、
+      // Promise 照常 resolve，成败只能看返回结果。
       const result = await sendMessage(conversationId, finalContent, options)
 
       if (!result.ok && !result.produced) {
         // 消息基本没到服务端（连不上 / 鉴权失败 / 建连即报错）：原文回填等重发，
         // 同时撤掉那条乐观气泡 —— 它并不对应任何已落库的消息。
-      failDraftToInput(draft)
-      removeLocalMessage(result.userMessageId)
-      // 402（余额不足）在对话里有专属错误卡片，文案与「去充值」按钮都在上面，
-      // 再弹一条同样文案的 toast 只是重复打扰 —— 这类交给那张卡片说就够了。
-      if (result.errorStatus !== 402) {
-        showToast(
-          'error',
-          `${result.error ?? '发送失败'}；内容已保留在输入框，可直接重发`
-        )
+        failDraftToInput(draft)
+        removeLocalMessage(result.userMessageId)
+        // 402（余额不足）在对话里有专属错误卡片，文案与「去充值」按钮都在上面，
+        // 再弹一条同样文案的 toast 只是重复打扰 —— 这类交给那张卡片说就够了。
+        if (result.errorStatus !== 402) {
+          showToast(
+            'error',
+            `${result.error ?? '发送失败'}；内容已保留在输入框，可直接重发`
+          )
+        }
+        console.error('[ChatInput] sendMessage failed:', result.error)
+        return
       }
-      console.error('[ChatInput] sendMessage failed:', result.error)
-      return
-    }
 
-    if (!result.ok) {
-      // 中途出错但已有产出：半成品已落库并可「继续」，回填草稿会在对话里
-      // 留下两条相同提问，所以只提示不回填。
-      if (result.errorStatus !== 402) {
-        showToast(
-          'error',
-          `${result.error ?? '生成中断'}；已生成的内容保留在上方，可点「继续」接着跑`
-        )
+      if (!result.ok) {
+        // 中途出错但已有产出：半成品已落库并可「继续」，回填草稿会在对话里
+        // 留下两条相同提问，所以只提示不回填。
+        if (result.errorStatus !== 402) {
+          showToast(
+            'error',
+            `${result.error ?? '生成中断'}；已生成的内容保留在上方，可点「继续」接着跑`
+          )
+        }
+        console.error('[ChatInput] sendMessage interrupted:', result.error)
       }
-      console.error('[ChatInput] sendMessage interrupted:', result.error)
-    }
-
-      // 走到这里说明这一发已经进入对话（成功或至少留了半成品），附件不再需要。
-      setAttachments([])
+      // 附件已在发送入口立即清空，成功/有半成品路径无需再处理。
     } catch (err) {
       // 抛出来的都是「请求压根没发出去」（建会话 / 解析工作目录失败），
       // 此时必然零产出，原文一律回填。
-      failDraftToInput(draft)
+      failDraftToInput({
+        // draft 在 try 内声明，catch 里拿不到；用当前闭包里的最新值重建快照
+        text: raw,
+        attachments,
+      })
       const message = err instanceof Error ? err.message : '发送失败，请重试'
       showToast('error', `${message}；内容已保留在输入框，可直接重发`)
       console.error('[ChatInput] sendMessage failed:', err)
+    } finally {
+      sendingRef.current = false
     }
   }, [
     value,
@@ -609,19 +630,34 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
 
             {/* Right group */}
             <div className="flex items-center gap-0.5">
-              <Dropdown
-                trigger={
-                  <span className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted">
-                    <span className="max-w-[110px] truncate">
-                      {currentModel?.display_name ?? currentModel?.name ?? selectedModel ?? '选择模型'}
+              {modelsError || systemsError ? (
+                <button
+                  type="button"
+                  title={modelsError ?? systemsError ?? '加载失败'}
+                  onClick={() => {
+                    if (systemsError) void loadSystems()
+                    if (modelsError) void loadModels()
+                  }}
+                  className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  加载失败 · 重试
+                </button>
+              ) : (
+                <Dropdown
+                  trigger={
+                    <span className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted">
+                      <span className="max-w-[110px] truncate">
+                        {currentModel?.display_name ?? currentModel?.name ?? selectedModel ?? '选择模型'}
+                      </span>
+                      <ChevronDown className="h-3 w-3 text-muted-foreground" />
                     </span>
-                    <ChevronDown className="h-3 w-3 text-muted-foreground" />
-                  </span>
-                }
-                items={modelItems}
-                align="right"
-                side="top"
-              />
+                  }
+                  items={modelItems}
+                  align="right"
+                  side="top"
+                />
+              )}
               <button
                 type="button"
                 aria-label="语音输入"
