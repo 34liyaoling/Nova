@@ -7,7 +7,14 @@ import {
   realpath,
   open
 } from 'fs/promises'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'fs'
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
@@ -297,6 +304,117 @@ interface FileChangeRecord {
 
 const conversationFileChanges = new Map<number, Map<string, FileChangeRecord>>()
 
+// ── 变更追踪持久化 ─────────────────────────────────────────────────────────
+// 内存 Map 此前是唯一存储，主进程重启即清零，历史会话的「n 个文件已更改」卡片
+// 随之永久消失。现在每个会话在 userData 下落一份 JSON，内存只做热缓存：
+//   <userData>/file-change-tracking/<conversationId>.json
+// 不变量：查询结果 == 上次 reset 以来全部成功写入/编辑/捕获删除的并集，重启不变；
+// reset 时内存与磁盘同时清空。落盘任何失败都只告警，绝不阻塞工具执行。
+
+const TRACKING_VERSION = 1
+/** 单次工具风暴内合并写入的防抖窗口（同文件连续 edit 只落最后一版）。 */
+const TRACKING_FLUSH_DELAY_MS = 250
+const trackingFlushTimers = new Map<number, NodeJS.Timeout>()
+
+function trackingDir(): string {
+  return join(app.getPath('userData'), 'file-change-tracking')
+}
+
+function trackingPathFor(conversationId: number): string {
+  return join(trackingDir(), `${conversationId}.json`)
+}
+
+/** 同步原子写：同卷 tmp + rename，避免崩溃/断电留下写一半的 JSON。 */
+function writeTrackingFile(conversationId: number): void {
+  try {
+    const map = conversationFileChanges.get(conversationId)
+    if (!map || map.size === 0) {
+      deleteTrackingFile(conversationId)
+      return
+    }
+    mkdirSync(trackingDir(), { recursive: true })
+    const target = trackingPathFor(conversationId)
+    const tmp = `${target}.tmp-${process.pid}`
+    const payload = {
+      version: TRACKING_VERSION,
+      updatedAt: new Date().toISOString(),
+      records: Array.from(map.entries())
+    }
+    writeFileSync(tmp, JSON.stringify(payload), 'utf-8')
+    renameSync(tmp, target)
+  } catch (e) {
+    console.warn('[tracking] 文件变更落盘失败（不影响本次执行）:', e)
+  }
+}
+
+function deleteTrackingFile(conversationId: number): void {
+  try {
+    rmSync(trackingPathFor(conversationId), { force: true })
+  } catch (e) {
+    console.warn('[tracking] 删除持久化文件失败:', e)
+  }
+}
+
+/** 安排一次防抖落盘；250ms 内的连续写入合并成一次磁盘 IO。 */
+function scheduleTrackingFlush(conversationId: number): void {
+  const existing = trackingFlushTimers.get(conversationId)
+  if (existing) clearTimeout(existing)
+  const timer = setTimeout(() => {
+    trackingFlushTimers.delete(conversationId)
+    writeTrackingFile(conversationId)
+  }, TRACKING_FLUSH_DELAY_MS)
+  trackingFlushTimers.set(conversationId, timer)
+}
+
+/** 严格校验一条落盘记录；任何字段形状不对都丢弃该条而不是整份作废。 */
+function isFileChangeRecord(value: unknown): value is FileChangeRecord {
+  if (typeof value !== 'object' || value === null) return false
+  const r = value as Record<string, unknown>
+  return (
+    (r.oldContent === null || typeof r.oldContent === 'string') &&
+    typeof r.newContent === 'string' &&
+    typeof r.root === 'string' &&
+    typeof r.additions === 'number' &&
+    typeof r.deletions === 'number'
+  )
+}
+
+/** 磁盘 → 内存（仅在内存未命中时按需加载）。文件缺失/损坏返回 null。 */
+function loadTrackingFile(conversationId: number): Map<string, FileChangeRecord> | null {
+  try {
+    const path = trackingPathFor(conversationId)
+    if (!existsSync(path)) return null
+    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as {
+      version?: unknown
+      records?: unknown
+    }
+    if (parsed.version !== TRACKING_VERSION || !Array.isArray(parsed.records)) {
+      return null
+    }
+    const map = new Map<string, FileChangeRecord>()
+    for (const entry of parsed.records) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue
+      const [absPath, rec] = entry as [unknown, unknown]
+      if (typeof absPath === 'string' && isFileChangeRecord(rec)) {
+        map.set(absPath, rec)
+      }
+    }
+    return map.size > 0 ? map : null
+  } catch (e) {
+    console.warn('[tracking] 读取持久化文件失败，按无历史处理:', e)
+    return null
+  }
+}
+
+/** 退出前同步刷盘：清掉未落的防抖定时器并逐个原子写。 */
+export function flushAllFileChanges(): void {
+  trackingFlushTimers.forEach((timer, id) => {
+    clearTimeout(timer)
+    writeTrackingFile(id)
+  })
+  trackingFlushTimers.clear()
+}
+
 /** 记录一次文件变更到指定会话（失败静默，不阻塞工具执行）。 */
 function trackFileChange(
   conversationId: number | null | undefined,
@@ -328,18 +446,21 @@ function trackFileChange(
       deletions,
     })
     conversationFileChanges.set(conversationId, conv)
+    scheduleTrackingFlush(conversationId)
   } catch (e) {
     console.warn('[trackFileChange] failed', e)
   }
 }
 
 /** 文本 → 逻辑行：空内容为 0 行，并去掉结尾换行产生的尾部空串
- *  （"a\nb\n" 是 2 行而非 3 行；与 git 的行数口径一致）。 */
+ *  （"a\nb\n" 是 2 行而非 3 行；与 git 的行数口径一致）。
+ *  额外剥掉行尾遗留的 '\r'：CRLF 仓库（Windows git autocrlf 检出）按 '\n'
+ *  切行后每行末尾都挂着 '\r'，一旦某次写入用了 LF，未改动行也会被误判为增删。 */
 function toLogicalLines(text: string | null): string[] {
   if (!text) return []
   const lines = text.split('\n')
   if (lines[lines.length - 1] === '') lines.pop()
-  return lines
+  return lines.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
 }
 
 /** 简单逐行 LCS diff：统计新增/删除行数（用于汇总卡 "+x -y"）。 */
@@ -973,6 +1094,99 @@ async function handleWriteFile(
 // Handler: tool:edit-file
 // ---------------------------------------------------------------------------
 
+/**
+ * 把任意行尾（CRLF / 裸 CR / LF）统一成 LF —— 只用于「匹配空间」，
+ * 不直接落盘，落盘前会按文件原有风格转回（见 restoreEol）。
+ */
+function normalizeEol(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
+/**
+ * 第三级兜底：模型把换行当字符串内容双重转义了（JSON 里发来了字面的
+ * 反斜杠+r+反斜杠+n，而不是回车换行字节）——这在模型 read 到 CRLF 文件后
+ * 复现 oldText 时很常见。把这三种字面序列还原成真换行。
+ */
+function unescapeLiteralNewlines(text: string): string {
+  return text.replace(/\\r\\n|\\n|\\r/g, '\n')
+}
+
+/**
+ * 检测文件主导行尾：CRLF 行数过半即视为 CRLF 文件。全 LF 或无法判断时按 LF。
+ */
+function detectDominantEol(text: string): '\r\n' | '\n' {
+  const crlfCount = (text.match(/\r\n/g) ?? []).length
+  if (crlfCount === 0) return '\n'
+  const totalLf = (text.match(/\n/g) ?? []).length
+  const bareLfCount = totalLf - crlfCount
+  return crlfCount >= bareLfCount ? '\r\n' : '\n'
+}
+
+/** 替换第一处命中（与原 String.replace 单次替换语义一致），未命中返回 null。 */
+function spliceFirst(
+  haystack: string,
+  needle: string,
+  replacement: string
+): string | null {
+  const index = haystack.indexOf(needle)
+  if (index < 0) return null
+  return (
+    haystack.slice(0, index) +
+    replacement +
+    haystack.slice(index + needle.length)
+  )
+}
+
+interface EditMatch {
+  /** 替换后的全文（可能仍是 LF 归一化形态，由调用方按 tier 决定是否转 EOL）。 */
+  modified: string
+  /** 命中层级：1 精确；2 行尾归一；3 字面转义还原。 */
+  tier: 1 | 2 | 3
+}
+
+/**
+ * oldText 三级降级匹配：
+ * 1. 精确匹配（零行为变化，命中即原样返回）；
+ * 2. 行尾归一化匹配（文件 CRLF、参数 LF 等真实换行差异）；
+ * 3. 字面 \r\n 反转义匹配（模型双重转义）。
+ *
+ * 硬不变量：只有第 3 级命中时才对 newText 做反转义 —— 这样模型正常编辑
+ * Java/JS 源码里的字符串字面量 `"\\r\\n"` 不会被误伤（那种情况第 1 级就命中了）。
+ * 第 2、3 级的结果统一写回文件的主导行尾，编辑后不产生混合行尾文件。
+ */
+function applyEditMatch(
+  fileContent: string,
+  oldText: string,
+  newText: string
+): EditMatch {
+  const exact = spliceFirst(fileContent, oldText, newText)
+  if (exact !== null) return { modified: exact, tier: 1 }
+
+  const normalizedFile = normalizeEol(fileContent)
+
+  const normalizedSplice = spliceFirst(
+    normalizedFile,
+    normalizeEol(oldText),
+    normalizeEol(newText)
+  )
+  if (normalizedSplice !== null) return { modified: normalizedSplice, tier: 2 }
+
+  const literalSplice = spliceFirst(
+    normalizedFile,
+    unescapeLiteralNewlines(normalizeEol(oldText)),
+    unescapeLiteralNewlines(normalizeEol(newText))
+  )
+  if (literalSplice !== null) return { modified: literalSplice, tier: 3 }
+
+  const preview = oldText.slice(0, 120).replace(/\s+/g, ' ')
+  throw new Error(
+    'oldText not found in file。' +
+      `已尝试精确匹配、行尾归一（CRLF/LF）与字面 \\r\\n 还原均未命中。` +
+      `oldText 长度 ${oldText.length}，开头 120 字符：「${preview}${oldText.length > 120 ? '…' : ''}」。` +
+      '请重新 read_file 核对精确内容（含缩进/行尾）后重试。'
+  )
+}
+
 async function handleEditFile(
   event: Electron.IpcMainInvokeEvent,
   filePath: string,
@@ -1003,11 +1217,16 @@ async function handleEditFile(
 
     const oldContent = await readFile(safePath, 'utf-8')
 
-    if (!oldContent.includes(oldText)) {
-      throw new Error('oldText not found in file')
+    // 三级降级匹配（精确 → 行尾归一 → 字面转义还原），全部未命中会带可操作
+    // 提示抛错，模型可据此重新 read_file 自纠，而不是盲目重试。
+    const match = applyEditMatch(oldContent, oldText, newText)
+    let modified = match.modified
+    // 第 1 级精确命中时保持字节级原样（含可能存在的混合行尾）；只有归一化
+    // 参与过匹配时才把全文转回文件的主导行尾，杜绝编辑后产生混合 EOL。
+    if (match.tier !== 1) {
+      const dominant = detectDominantEol(oldContent)
+      if (dominant === '\r\n') modified = modified.replace(/\n/g, '\r\n')
     }
-
-    const modified = oldContent.replace(oldText, newText)
 
     await writeFile(safePath, modified, 'utf-8')
     trackFileChange(conversationId, root, safePath, oldContent, modified)
@@ -1431,7 +1650,14 @@ async function handleResetFileChanges(
   conversationId: number
 ): Promise<{ ok: boolean }> {
   if (!Number.isInteger(conversationId)) return { ok: false }
+  // 取消可能未落盘的防抖写，再内存与磁盘同时清空 —— 保证新一轮不会闪回旧卡。
+  const pending = trackingFlushTimers.get(conversationId)
+  if (pending) {
+    clearTimeout(pending)
+    trackingFlushTimers.delete(conversationId)
+  }
   conversationFileChanges.delete(conversationId)
+  deleteTrackingFile(conversationId)
   return { ok: true }
 }
 
@@ -1454,7 +1680,16 @@ async function handleGetFileChanges(
   }
   if (!Number.isInteger(conversationId)) return empty
 
-  const map = conversationFileChanges.get(conversationId)
+  // 内存热缓存未命中（典型：主进程重启后切回历史会话）时按需从磁盘回填，
+  // 之后该会话继续走内存，直到下一次 reset。
+  let map = conversationFileChanges.get(conversationId)
+  if (!map || map.size === 0) {
+    const persisted = loadTrackingFile(conversationId)
+    if (persisted) {
+      conversationFileChanges.set(conversationId, persisted)
+      map = persisted
+    }
+  }
   if (!map || map.size === 0) return empty
 
   const files = Array.from(map.entries()).map(([absPath, rec]) => {

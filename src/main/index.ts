@@ -13,7 +13,11 @@ import { join, normalize, relative, isAbsolute } from 'path'
 import { tmpdir, release } from 'os'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
-import { registerFileHandlers, killAllRunningCommands } from './ipc/fileHandlers'
+import {
+  registerFileHandlers,
+  killAllRunningCommands,
+  flushAllFileChanges
+} from './ipc/fileHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
@@ -521,4 +525,7 @@ app.on('will-quit', () => {
   // 兜底收敛命令进程：关窗确认流程之外的任何退出路径（超时放行、渲染层
   // 崩溃、app.quit 直调）都不能把在跑的 run_command 留成孤儿。
   killAllRunningCommands()
+  // 同步刷盘文件变更追踪（防抖窗口内的最后一批写入必须落盘，
+  // 否则重启后最近一轮的改动卡片会丢）。
+  flushAllFileChanges()
 })
