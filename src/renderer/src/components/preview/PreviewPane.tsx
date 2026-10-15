@@ -380,6 +380,7 @@ export const PreviewPane: FC = () => {
   const paneWidth = usePreviewPaneWidth()
   const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
+  const closeDiff = useChatStore((s) => s.closeDiff)
   const conversationId = currentConversation?.id ?? 0
   const run = useRun(conversationId)
   const streamingSteps = run.steps
@@ -471,7 +472,17 @@ export const PreviewPane: FC = () => {
           </button>
         ) : previewView === 'diff' ? (
           <>
-            <span className="shrink-0 pl-1 text-muted-foreground">
+            <button
+              type="button"
+              // 返回产物汇总/进入 diff 前的步骤检视器（closeDiff 只切视图态）。
+              onClick={closeDiff}
+              aria-label="返回产物汇总"
+              title="返回产物汇总"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="shrink-0 text-muted-foreground">
               <IconArtifact className="h-4 w-4" />
             </span>
             <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">

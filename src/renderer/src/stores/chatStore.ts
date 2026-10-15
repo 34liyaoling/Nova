@@ -396,6 +396,13 @@ export interface ChatState {
   openDiff: () => void
 
   /**
+   * 退出文件变更 diff 视图，回到步骤检视器/产物汇总（diff 标题栏返回按钮）。
+   * 只切 previewView，不动 inspectedStep 与 previewOpen —— 从哪一层进来就回哪一层：
+   * 从产物汇总进来（inspectedStep=null）回产物汇总，从某一步检视器进来则回到那一步。
+   */
+  closeDiff: () => void
+
+  /**
    * 把主叙事区定位到某一步（右栏产物汇总卡片点击）。
    * 只驱动正文滚动与短暂高亮，不动右栏选中项。
    */
@@ -1357,6 +1364,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // 再展开仍是同一份文件变更；切会话时由 clearInspectedStep 归位）
   // ──────────────────────────────────────────────────────────────────────
   openDiff: () => set({ previewView: 'diff', previewOpen: true }),
+
+  // closeDiff —— 只切视图态：inspectedStep / previewOpen 保持不变，
+  // 实现「从产物汇总或某一步检视器进 diff，返回时各归其位」。
+  closeDiff: () => set({ previewView: 'inspector' }),
 }))
 
 /**
