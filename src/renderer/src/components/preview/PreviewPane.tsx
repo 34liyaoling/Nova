@@ -1,4 +1,4 @@
-import { useMemo, type FC, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FC, type ReactNode, type TransitionEvent as ReactTransitionEvent } from 'react'
 import {
   Bot,
   Brain,
@@ -380,7 +380,6 @@ export const PreviewPane: FC = () => {
   const paneWidth = usePreviewPaneWidth()
   const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
-  const closeDiff = useChatStore((s) => s.closeDiff)
   const conversationId = currentConversation?.id ?? 0
   const run = useRun(conversationId)
   const streamingSteps = run.steps
@@ -418,9 +417,36 @@ export const PreviewPane: FC = () => {
     ? (resolved ?? inspectedStep)
     : null
 
+  // 正文延迟挂载/即刻卸载，治「收起再展开卡顿」：
+  // diff/检视器内容很重（大段 unified diff、代码高亮），若跟着宽度一起从
+  // 40px 重排到 340px+，过渡的每一帧都在重新排版，肉眼就是掉帧卡顿。
+  // 策略：收起瞬间卸载正文，宽度动画只动空面板；展开动画走完再挂载，
+  // 内容一次性按最终宽度排版并播 pop-in。previewOpen 与 bodyShown 长期同值，
+  // 只在 180ms 过渡窗口内分离。
+  const [bodyShown, setBodyShown] = useState(previewOpen)
+  useEffect(() => {
+    if (!previewOpen) {
+      // 收起：立即卸载正文，宽度动画只动空面板。
+      setBodyShown(false)
+      return
+    }
+    // 展开的正常路径是 onTransitionEnd（宽度动画走完再挂载）。
+    // 这个定时器是兜底：过渡被中途取消（例如动画进行中介入了宽度拖拽，
+    // transition 类被摘掉）时 transitionend 不触发，不能让正文永远挂不上。
+    const fallback = setTimeout(() => setBodyShown(true), 250)
+    return () => clearTimeout(fallback)
+  }, [previewOpen])
+  const handleWidthTransitionEnd = (
+    event: ReactTransitionEvent<HTMLElement>
+  ): void => {
+    if (event.propertyName !== 'width') return
+    setBodyShown(previewOpen)
+  }
+
   return (
     <aside
       style={{ width: paneWidth }}
+      onTransitionEnd={handleWidthTransitionEnd}
       className={cn(
         // 右栏同左栏：与顶栏同底色连成一整块轨道、不画分界线，Mica 可用时一起让开
         // 材质（此前只有左栏让开、右栏铺实色，两栏观感本就不一致）。
@@ -463,9 +489,11 @@ export const PreviewPane: FC = () => {
             ) : null}
             <button
               type="button"
-              onClick={closeDiff}
-              aria-label="关闭变更面板"
-              title="关闭变更面板"
+              // 只折叠、不退出 diff：再展开必须还是这份文件修改明细。
+              // 视图归位只发生在切换会话（clearInspectedStep）时。
+              onClick={() => setPreviewOpen(false)}
+              aria-label="收起面板"
+              title="收起面板"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
             >
               <PanelRightClose className="h-4 w-4" />
@@ -521,7 +549,7 @@ export const PreviewPane: FC = () => {
         )}
       </div>
 
-      {previewOpen ? (
+      {bodyShown ? (
         previewView === 'diff' ? (
           // 文件变更：直接铺满右栏正文（列表 + unified diff 自带滚动）。
           <FileDiffView summary={fileChanges} />

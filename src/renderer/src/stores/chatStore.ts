@@ -395,9 +395,6 @@ export interface ChatState {
    */
   openDiff: () => void
 
-  /** 关闭 diff 视图：收起右栏并回到步骤检视器（产物汇总）。 */
-  closeDiff: () => void
-
   /**
    * 把主叙事区定位到某一步（右栏产物汇总卡片点击）。
    * 只驱动正文滚动与短暂高亮，不动右栏选中项。
@@ -1356,11 +1353,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
 
   // ──────────────────────────────────────────────────────────────────────
-  // openDiff / closeDiff —— 右栏文件变更 diff 视图
+  // openDiff —— 右栏文件变更 diff 视图（收起只折叠面板，视图态保留，
+  // 再展开仍是同一份文件变更；切会话时由 clearInspectedStep 归位）
   // ──────────────────────────────────────────────────────────────────────
   openDiff: () => set({ previewView: 'diff', previewOpen: true }),
-
-  closeDiff: () => set({ previewView: 'inspector', previewOpen: false }),
 }))
 
 /**
