@@ -441,11 +441,16 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // loadCheckpoints
   // ──────────────────────────────────────────────────────────────────────
   loadCheckpoints: async (conversationId) => {
+    // 代次守卫：checkpoints 是全局单份数组。A 会话面板打开后切到 B，
+    // A 的迟到响应（成功或失败）不得覆盖 B 的列表/错误态，快切也不闪烁 A 的 loading。
+    const gen = selectGeneration
     set({ isLoadingCheckpoints: true, checkpointsError: null })
     try {
       const checkpoints = await apiGetCheckpoints(conversationId)
+      if (gen !== selectGeneration) return
       set({ checkpoints, isLoadingCheckpoints: false, checkpointsError: null })
     } catch (err) {
+      if (gen !== selectGeneration) return
       set({
         isLoadingCheckpoints: false,
         checkpointsError: describeLoadError(err, '检查点加载失败，请重试'),

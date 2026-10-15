@@ -1026,6 +1026,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     firstMessageInFlight = true
 
+    // 捕获本轮运行态代次：必须先于任何 await（含建会话）——
+    // 若建会话挂起期间发生登出/resetAllRuns（runsEpoch 推进、runs 已清空），
+    // 下面所有续尾写入与 SSE 回调都必须作废（见 runsEpoch）。
+    const epoch = runsEpoch
+
     // 0. 没有会话（空态首次发送）时在此创建 —— 「首次发送才建会话」的保证落在 store。
     //    创建失败直接抛出：此时还没写运行态，调用方接到 reject 去提示即可。
     let id = conversationId
@@ -1035,10 +1040,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ? conversationId
           : await createConversationForFirstMessage(options)
       activeSendIds.add(id)
-
-    // 捕获本轮运行态代次：建会话 await 期间若发生登出/resetAllRuns，
-    // 下面所有续尾写入与 SSE 回调都必须作废（见 runsEpoch）。
-    const epoch = runsEpoch
 
     // 0a. 中断 / 出错后的「交接守卫」：上一条终态回合若还只活在内存里（run.steps 有内容、
     //     但其落库副本尚未进 messages），必须先等它落库再往下走 —— 否则下面第 1 步把
@@ -1192,6 +1193,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const epoch = runsEpoch
     // 0. 回溯 = 新一轮续写，文件变更追踪同样归零，卡片只统计分叉后的本轮。
     await useConversationStore.getState().clearFileChanges(conversationId)
+
+    // await 期间若已登出（代次推进、runs 已清空）：不再建 run、不发流，避免幽灵 run。
+    if (epoch !== runsEpoch) return
 
     // 1. Reset this conversation's run state (same as sendMessage, minus the optimistic user message)
     const abortController = new AbortController()
