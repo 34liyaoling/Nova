@@ -21,6 +21,13 @@ export default defineConfig(({ mode }) => {
           '@shared': resolve('src/shared')
         }
       },
+      // 生产构建剥离渲染层 console.* / debugger：错误反馈一律走 toast 与界面错误态，
+      // 不向生产控制台泄漏内部细节（spec 决策：全剥离）。dev 保留全部日志。
+      // 仅作用于 renderer —— 主进程 / preload 的 crashLog 必须保留。
+      esbuild:
+        mode === 'production'
+          ? { drop: ['console', 'debugger'] }
+          : undefined,
       plugins: [
         react(),
         // 把 index.html CSP 白名单里的占位符替换成实际后端域名。

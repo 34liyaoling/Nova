@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '@/utils/constants'
-import type { UserInfo, LoginRequest, EmailCodeLoginRequest, RefreshRequest } from '@shared/types'
+import type { UserInfo, LoginRequest, EmailCodeLoginRequest } from '@shared/types'
 import { apiPost, apiGet } from './api'
 import { setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
 
@@ -43,20 +43,6 @@ export async function sendLoginCode(email: string): Promise<string> {
 export async function loginByEmailCode(body: EmailCodeLoginRequest): Promise<UserInfo> {
   const user = await apiPost<UserInfo>(
     `${API_BASE_URL}/auth/login/email-code`,
-    body,
-    { skipRefresh: true }
-  )
-  await persistTokens(user)
-  return user
-}
-
-/**
- * POST /api/auth/refresh
- * On success, saves the new accessToken + refreshToken to the secure token store.
- */
-export async function refresh(body: RefreshRequest): Promise<UserInfo> {
-  const user = await apiPost<UserInfo>(
-    `${API_BASE_URL}/auth/refresh`,
     body,
     { skipRefresh: true }
   )

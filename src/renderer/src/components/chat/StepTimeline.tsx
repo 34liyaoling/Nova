@@ -170,7 +170,7 @@ export function buildStreamingSteps(
 export const LIVE_RUN_KEY = 'live'
 
 /** 回合稳定键：取该回合首条消息 id；流式回合没有消息 id，由调用方给 'live'。 */
-export function runKeyOf(messages: Message[], fallback = LIVE_RUN_KEY): string {
+function runKeyOf(messages: Message[], fallback = LIVE_RUN_KEY): string {
   const first = messages[0]
   return first ? String(first.id) : fallback
 }

@@ -127,7 +127,3 @@ export async function backtrack(
   const url = `${API_BASE_URL}/conversations/${id}/backtrack`
   return streamSSE(url, body, callbacks, signal)
 }
-
-// Re-export streamMessage for convenience so callers can import both
-// conversation helpers and the message streamer from the same module.
-export { streamMessage } from './sse'
