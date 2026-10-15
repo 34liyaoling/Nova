@@ -167,7 +167,7 @@ function NumField({
       inputMode={mode}
       autoComplete="off"
       spellCheck={false}
-      className="h-9 w-[168px] rounded-lg bg-card px-3 text-right font-mono text-[13px] tabular-nums"
+      className="h-9 w-[168px] rounded-lg bg-card px-3 text-right font-mono text-[13px] tabular-nums focus-visible:ring-foreground/25"
       placeholder="默认"
       value={value}
       onChange={(e) => onValueChange(e.target.value)}
@@ -175,7 +175,7 @@ function NumField({
   )
 }
 
-/** 档位选择：纯文字按钮，不填色、不加边框，选中靠主色文字表达。 */
+/** 档位选择：纯文字按钮，不填色、不加边框，选中靠加粗黑字表达（设置页不用紫）。 */
 function PresetButtons({
   options,
   value,
@@ -199,7 +199,9 @@ function PresetButtons({
             className={cn(
               'rounded-md px-2 py-1 font-mono text-[12px] tabular-nums',
               'transition-colors duration-fast ease-standard',
-              active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
+              active
+                ? 'font-semibold text-foreground'
+                : 'text-muted-foreground hover:text-foreground'
             )}
           >
             {fmtCompact(n)}
@@ -355,7 +357,7 @@ export function ModelSettingsPanel() {
               <span aria-hidden="true" className="text-muted-foreground/40">
                 ·
               </span>
-              <span className="text-primary">已自定义</span>
+              <span className="font-medium text-foreground">已自定义</span>
             </>
           )}
         </div>
@@ -447,7 +449,14 @@ export function ModelSettingsPanel() {
           >
             恢复默认
           </Button>
-          <Button variant="primary" size="sm" onClick={handleSave} isLoading={saving} disabled={resetting}>
+          <Button
+            variant="primary"
+            size="sm"
+            className="bg-foreground text-background focus-visible:ring-foreground/30"
+            onClick={handleSave}
+            isLoading={saving}
+            disabled={resetting}
+          >
             保存
           </Button>
         </div>

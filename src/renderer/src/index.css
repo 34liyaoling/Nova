@@ -34,26 +34,29 @@
 
 @layer base {
   :root {
-    /* Trae Light Mode — light gray sidebar, white content, purple accent */
+    /* Trae Light Mode — light gray sidebar, white content, monochrome ink accent.
+       主色不用彩色：primary 直接取前景墨色，primary-foreground 取纸色，
+       所有强调（按钮/选中态/焦点环）随浅深主题反相，走 Linear/Notion 式单色体系。 */
     --background: 250 250 251;
     --foreground: 17 24 39;
     --card: 255 255 255;
     --card-foreground: 17 24 39;
     --popover: 255 255 255;
     --popover-foreground: 17 24 39;
-    --primary: 107 76 255;
+    --primary: 17 24 39;
     --primary-foreground: 255 255 255;
     --secondary: 241 241 244;
     --secondary-foreground: 17 24 39;
     --muted: 244 244 246;
     --muted-foreground: 107 114 128;
-    --accent: 239 237 255;
-    --accent-foreground: 79 70 229;
+    /* accent 只表达悬停/选中的浅灰洗色，不再带紫调 */
+    --accent: 242 242 245;
+    --accent-foreground: 17 24 39;
     --destructive: 239 68 68;
     --destructive-foreground: 255 255 255;
     --border: 219 223 232;
     --input: 245 246 248;
-    --ring: 107 76 255;
+    --ring: 17 24 39;
 
     /* 表面梯级：轨道(243) → 画布(255) → 凹槽(246) → 卡片(255+描边+投影) → 浮层(255+重投影)
        此前轨道与画布只差 2/255，三栏读起来是同一张纸。这里把每一档拉开到肉眼可辨。 */
@@ -77,12 +80,12 @@
 
     --sidebar: 243 243 247;
     --sidebar-foreground: 17 24 39;
-    --sidebar-primary: 107 76 255;
+    --sidebar-primary: 17 24 39;
     --sidebar-primary-foreground: 255 255 255;
     --sidebar-accent: 234 234 240;
     --sidebar-accent-foreground: 17 24 39;
     --sidebar-border: 219 223 232;
-    --sidebar-ring: 107 76 255;
+    --sidebar-ring: 17 24 39;
 
     /* 高度令牌：卡片/浮层只引用这三档，避免散落的 shadow-sm / shadow-lg 各自漂移。
        浅色下靠「描边 + 极轻投影」表达抬起，投影要留足 blur —— 收太紧会变成一条硬
@@ -112,19 +115,20 @@
     --card-foreground: 228 229 233;
     --popover: 36 36 41;
     --popover-foreground: 228 229 233;
-    --primary: 124 101 255;
-    --primary-foreground: 255 255 255;
+    /* 深色下主色反相为近白（纸面发光感），按钮文字用近黑；焦点环同理 */
+    --primary: 228 229 233;
+    --primary-foreground: 17 17 19;
     --secondary: 40 40 45;
     --secondary-foreground: 228 229 233;
     --muted: 36 36 40;
     --muted-foreground: 161 161 170;
-    --accent: 60 48 133;
-    --accent-foreground: 200 192 255;
+    --accent: 42 42 47;
+    --accent-foreground: 228 229 233;
     --destructive: 239 68 68;
     --destructive-foreground: 255 255 255;
     --border: 50 50 58;
     --input: 39 39 43;
-    --ring: 124 101 255;
+    --ring: 228 229 233;
 
     /* 深色下「抬起」= 更亮，方向与浅色相反，但规则一致：画布永远比轨道亮 */
     --surface-sunken: 22 22 26;
@@ -145,12 +149,12 @@
 
     --sidebar: 21 21 25;
     --sidebar-foreground: 228 229 233;
-    --sidebar-primary: 124 101 255;
-    --sidebar-primary-foreground: 255 255 255;
+    --sidebar-primary: 228 229 233;
+    --sidebar-primary-foreground: 17 17 19;
     --sidebar-accent: 38 38 43;
     --sidebar-accent-foreground: 228 229 233;
     --sidebar-border: 50 50 58;
-    --sidebar-ring: 124 101 255;
+    --sidebar-ring: 228 229 233;
 
     /* 深色投影要压得住，否则卡片与画布之间只剩描边可辨 */
     --elevation-1: 0 1px 2px rgb(0 0 0 / 0.4);

@@ -36,7 +36,7 @@ function ScopeBadge({ scope }: { scope: SkillScope }): JSX.Element {
       className={cn(
         'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
         scope === 'local'
-          ? 'bg-primary/10 text-primary'
+          ? 'bg-foreground/10 text-foreground'
           : 'bg-muted text-muted-foreground'
       )}
     >
@@ -66,13 +66,17 @@ function Toggle({
       }}
       className={cn(
         'relative h-5 w-9 shrink-0 rounded-full transition-colors duration-fast ease-standard',
-        enabled ? 'bg-primary' : 'bg-muted'
+        enabled ? 'bg-foreground' : 'bg-muted'
       )}
     >
+      {/* 几何：轨道 w-9(36px)、圆点 w-4(16px)、两侧各留 2px（left-0.5），
+          故行程 = 36-16-4 = 16px = translate-x-4。
+          必须显式给 left —— button 默认 text-align:center，只设 top 时圆点的
+          静态位置在轨道正中，旧代码再叠加位移就会「关闭偏右、开启冲出轨道」。 */}
       <span
         className={cn(
-          'absolute top-0.5 h-4 w-4 rounded-full bg-card shadow-elevation-1 transition-transform duration-fast ease-standard',
-          enabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+          'absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-card shadow-elevation-1 transition-transform duration-fast ease-standard',
+          enabled ? 'translate-x-4' : 'translate-x-0'
         )}
       />
     </button>
@@ -246,6 +250,8 @@ export function SkillSettingsPanel(): JSX.Element {
           <Button
             variant="primary"
             size="sm"
+            // 设置页主按钮统一黑底，不用全站紫
+            className="bg-foreground text-background focus-visible:ring-foreground/30"
             leftIcon={<Plus className="h-3.5 w-3.5" />}
             onClick={() => setShowNew((v) => !v)}
           >
@@ -261,6 +267,7 @@ export function SkillSettingsPanel(): JSX.Element {
             <Field label="技能名">
               <Input
                 variant="quiet"
+                className="focus-visible:ring-foreground/25"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="my-skill-name"
@@ -270,6 +277,7 @@ export function SkillSettingsPanel(): JSX.Element {
             <Field label="一句话描述（模型据此判断何时使用）">
               <Input
                 variant="quiet"
+                className="focus-visible:ring-foreground/25"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
                 placeholder="例如：生成规范的项目周报"
@@ -292,7 +300,7 @@ export function SkillSettingsPanel(): JSX.Element {
             <Button
               variant="primary"
               size="md"
-              className="shrink-0"
+              className="shrink-0 bg-foreground text-background focus-visible:ring-foreground/30"
               isLoading={creating}
               onClick={() => void handleCreate()}
             >
@@ -410,7 +418,7 @@ export function SkillSettingsPanel(): JSX.Element {
                   disabled={loading}
                   spellCheck={false}
                   placeholder={loading ? '正在读取…' : ''}
-                  className="mt-2 max-h-[300px] min-h-[220px] flex-1 overflow-auto font-mono text-[12px] leading-5"
+                  className="mt-2 max-h-[300px] min-h-[220px] flex-1 overflow-auto font-mono text-[12px] leading-5 focus-visible:ring-foreground/25"
                 />
               </div>
 
@@ -432,6 +440,7 @@ export function SkillSettingsPanel(): JSX.Element {
                   <Button
                     variant="primary"
                     size="sm"
+                    className="bg-foreground text-background focus-visible:ring-foreground/30"
                     isLoading={saving}
                     onClick={() => void handleSave()}
                     disabled={loading || busy}
