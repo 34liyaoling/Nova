@@ -1,4 +1,3 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
 import {
   ToolExecutionResult,
   FileChangeSummary,
@@ -189,7 +188,6 @@ interface LegacyApi {
 
 declare global {
   interface Window {
-    electron: ElectronAPI
     nova: NovaAPI
     api: LegacyApi
   }

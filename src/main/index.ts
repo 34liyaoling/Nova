@@ -305,6 +305,31 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
+  // 顶层导航白名单：setWindowOpenHandler 只管 window.open/带 target 的新窗口，
+  // location.href 赋值等页内导航不经过它。主窗口一旦被整体导航到外部站点，
+  // 外部页面同样持有 preload 桥（文件工具/命令/token），因此只允许留在应用
+  // 自身来源内：dev 下放行 dev server 同源，生产下放行 nova://renderer。
+  const allowedNavigationOrigin = process.env['ELECTRON_RENDERER_URL']
+    ? (() => {
+        try {
+          return new URL(process.env['ELECTRON_RENDERER_URL'] as string).origin
+        } catch {
+          return ''
+        }
+      })()
+    : 'nova://renderer'
+  mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
+    let navigationOrigin = ''
+    try {
+      navigationOrigin = new URL(navigationUrl).origin
+    } catch {
+      navigationOrigin = ''
+    }
+    if (navigationOrigin && navigationOrigin === allowedNavigationOrigin) return
+    event.preventDefault()
+    crashLog(`[will-navigate-blocked] ${navigationUrl}`)
+  })
+
   // Detect renderer-process crashes (e.g. an uncaught JS error that killed
   // the renderer during message streaming) and record the reason.
   mainWindow.webContents.on(

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { DEFAULT_BACKEND_ORIGIN } from '../shared/backend'
 
@@ -37,6 +37,33 @@ const BACKEND_BASE = app.isPackaged ? BACKEND_ORIGIN : 'http://localhost:8080'
 const RETURN_PATH = '/api/billing/return'
 
 /**
+ * 把后端返回的收银台路径解析为「必须仍在后端源上」的绝对 URL。
+ *
+ * 不能用字符串拼接（`BACKEND_BASE + path`）：若后端（或中间人）返回 `@evil.com/`
+ * 形态，拼出的 `https://host@evil.com/` 会把 host 段解析成 userinfo，实际打开
+ * evil.com。这里改用 URL 基址解析（`@x` 只会成为路径段），并强制校验：
+ *  - 解析后 origin 严格等于后端源（挡掉 `//evil.com`、绝对 URL 等换源形态）；
+ *  - 协议只允许 http/https；
+ *  - 不得带 userinfo（挡掉 `https://host@evil` 的等价形态）。
+ * 任一不满足返回 null，调用方拒绝加载。
+ */
+function resolveCheckoutUrl(checkoutPath: string): URL | null {
+  if (typeof checkoutPath !== 'string' || checkoutPath.length === 0) return null
+  let backend: URL
+  let resolved: URL
+  try {
+    backend = new URL(BACKEND_BASE)
+    resolved = new URL(checkoutPath, `${BACKEND_BASE}/`)
+  } catch {
+    return null
+  }
+  if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') return null
+  if (resolved.origin !== backend.origin) return null
+  if (resolved.username !== '' || resolved.password !== '') return null
+  return resolved
+}
+
+/**
  * 开发模式下的窗口图标，与 `main/index.ts` 的 DEV_ICON 保持同一来源。
  *
  * 打包产物不需要它：Windows 上图标由 electron-builder 从 build/icon.png 生成。
@@ -70,13 +97,20 @@ function notifyFinished(outTradeNo: string): void {
  * @param outTradeNo   该笔订单号，随完成事件一并回推给渲染层
  */
 export function openCheckout(checkoutPath: string, outTradeNo: string): void {
+  // 入口先校验：解析后必须仍在后端源上，否则拒绝开窗（后端返回值不可信）。
+  const target = resolveCheckoutUrl(checkoutPath)
+  if (!target) {
+    console.warn(`[checkout] rejected non-same-origin checkout path: ${String(checkoutPath).slice(0, 200)}`)
+    return
+  }
+
   activeOutTradeNo = outTradeNo
 
   // 同一时刻只允许一个收银台窗口：已存在则复用，但**必须重新加载新订单的收银台页面**。
   // 只 focus 而不刷新的话，后端已按新订单参数生成收银台，用户眼前却仍是旧订单 —— 会出现
   // 「改了金额却按旧金额付款」。同时更新 activeOutTradeNo，保证完成事件推的是当前这笔。
   if (activeWindow && !activeWindow.isDestroyed()) {
-    void activeWindow.loadURL(`${BACKEND_BASE}${checkoutPath}`)
+    void activeWindow.loadURL(target.href)
     activeWindow.focus()
     return
   }
@@ -98,6 +132,22 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
     }
   })
   activeWindow = win
+
+  // 收银台页内会跳到支付宝（第三方），属预期的页内导航；但第三方页面通过
+  // window.open/target=_blank 新开的窗口必须收口：仅 http/https 交系统浏览器，
+  // 其余协议（file:/自定义 scheme 等）一律拒绝，防止被外部程序接管。
+  win.webContents.setWindowOpenHandler((details) => {
+    let protocol = ''
+    try {
+      protocol = new URL(details.url).protocol
+    } catch {
+      protocol = ''
+    }
+    if (protocol === 'https:' || protocol === 'http:') {
+      void shell.openExternal(details.url)
+    }
+    return { action: 'deny' }
+  })
 
   // 只结束一次：命中回跳页和用户关闭都可能触发，用 finished 去重。
   let finished = false
@@ -135,7 +185,7 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
     }
   })
 
-  void win.loadURL(`${BACKEND_BASE}${checkoutPath}`)
+  void win.loadURL(target.href)
 }
 
 /**

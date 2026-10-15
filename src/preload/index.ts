@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 import type {
   ToolExecutionResult,
   FileChangeSummary,
@@ -292,17 +291,17 @@ const legacyApi = {
   ping: (): void => ipcRenderer.send('ping')
 }
 
+// 安全约束：只暴露白名单 API（nova/api），不得把 @electron-toolkit/preload 的
+// electronAPI（ipcRenderer 任意通道透传 + process.env 快照）暴露给渲染层——
+// 渲染层一旦有脚本执行，任意通道桥即可绕过 nova 的沙箱/工作目录约束直达主进程。
 if (process.contextIsolated) {
   try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
     contextBridge.exposeInMainWorld('nova', nova)
     contextBridge.exposeInMainWorld('api', legacyApi)
   } catch (error) {
     console.error(error)
   }
 } else {
-  // @ts-ignore (define in dts)
-  window.electron = electronAPI
   // @ts-ignore (define in dts)
   window.nova = nova
   // @ts-ignore (define in dts)
