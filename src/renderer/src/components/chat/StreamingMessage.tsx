@@ -158,11 +158,21 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   }, [currentConversation?.messages])
 
   // Show a toast when an error occurs during streaming.
+  // 去重：同一会话 + 同一错误文案在一次错误相位内只弹一次（组件会因无关 store
+  // 变化反复重渲染，旧写法在重挂载/重入 effect 时可能连弹多份）；离开 error
+  // 相位（新一轮开始）后清除指纹，同文案的下一次失败仍会正常提示。
+  const toastedErrorRef = useRef<string | null>(null)
   useEffect(() => {
     if (streamingStatus === 'error' && error) {
-      showToast('error', error)
+      const fingerprint = `${conversationId}:${error}`
+      if (toastedErrorRef.current !== fingerprint) {
+        toastedErrorRef.current = fingerprint
+        showToast('error', error)
+      }
+    } else {
+      toastedErrorRef.current = null
     }
-  }, [streamingStatus, error])
+  }, [streamingStatus, error, conversationId])
 
   const handleContinue = useCallback(async () => {
     if (conversationId <= 0) return

@@ -76,6 +76,15 @@ export const TaskSearchModal: FC = () => {
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
+    // Esc 关闭：弹窗上有 Esc 提示，却一直没有接线。
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      closeSearch()
+      return
+    }
+    // 中文输入法组词期间（keydown 携带 keyCode 229 / native isComposing）
+    // 不处理任何快捷键：否则组词中按 Enter 上屏会被当成「跳转选中项」。
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setActiveIndex((i) => (results.length === 0 ? 0 : (i + 1) % results.length))

@@ -59,8 +59,11 @@ function StatusBody({ status, appVersion }: { status: UpdateStatus; appVersion: 
   const [checking, setChecking] = useState(false)
 
   const manualCheck = (): void => {
+    if (checking) return
     setChecking(true)
-    void check()
+    // 检查结算（成功/失败/无更新）后必须复位：否则停在 error 相位时
+    // 「重试」按钮会被永久禁用。
+    void Promise.resolve(check()).finally(() => setChecking(false))
   }
 
   switch (status.phase) {

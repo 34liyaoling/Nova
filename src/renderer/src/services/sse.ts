@@ -286,15 +286,23 @@ export async function streamSSE(
         const line = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
         processSSELine(line, dispatch)
+        // 业务终态（done / error）：立即收口，不再消费同一帧里剩余的行。
+        if (sawTerminal) break
       }
+      // 收到终态事件后主动结束读取：不能指望服务端立刻关连接，
+      // 否则这条 HTTP 流与空闲看门狗会一直空转到超时。
+      if (sawTerminal) break
     }
 
-    // Flush the TextDecoder for any final bytes
-    buffer += decoder.decode()
+    // Flush the TextDecoder for any final bytes（终态已收到则丢弃残余缓冲，
+    // 避免迟到行在收尾后再次派发）。
+    if (!sawTerminal) {
+      buffer += decoder.decode()
 
-    // Process any remaining data in the buffer (last line without \n)
-    if (buffer.trim()) {
-      processSSELine(buffer, dispatch)
+      // Process any remaining data in the buffer (last line without \n)
+      if (buffer.trim()) {
+        processSSELine(buffer, dispatch)
+      }
     }
   } catch (err) {
     if (isAbortError(err)) return
@@ -303,6 +311,11 @@ export async function streamSSE(
   } finally {
     if (idleTimer !== undefined) clearTimeout(idleTimer)
     signal?.removeEventListener('abort', onAbort)
+    // 业务终态主动结束时服务端可能还开着连接：cancel 触发请求体中止，
+    // 真正释放这条流（releaseLock 本身不关连接）。
+    if (sawTerminal && !signal?.aborted) {
+      reader.cancel().catch((): void => {})
+    }
     reader.releaseLock()
   }
 

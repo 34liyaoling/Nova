@@ -1,4 +1,4 @@
-import { useState, useCallback, type FormEvent } from 'react'
+import { useState, useCallback, useEffect, useRef, type FormEvent } from 'react'
 import { Mail, KeyRound, ShieldCheck, ArrowLeft } from 'lucide-react'
 import { Button, Input } from '@/components/ui'
 import { forgotPassword, resetPassword } from '@/services/auth'
@@ -25,6 +25,14 @@ export function ForgotPasswordForm({ onBackToLogin }: ForgotPasswordFormProps) {
   const [submitting, setSubmitting] = useState(false)
   const [cooldown, setCooldown] = useState(0)
   const [notice, setNotice] = useState<Notice>(null)
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  // 卸载（返回登录 / 登录成功）时停表，避免对已卸载组件 setState 与 interval 泄漏。
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current)
+    }
+  }, [])
 
   const handleSendCode = useCallback(async () => {
     setNotice(null)
@@ -36,11 +44,13 @@ export function ForgotPasswordForm({ onBackToLogin }: ForgotPasswordFormProps) {
     try {
       await forgotPassword(email.trim())
       setNotice({ type: 'ok', text: '验证码已发送，请查收邮箱' })
+      if (timerRef.current) clearInterval(timerRef.current)
       setCooldown(60)
-      const timer = setInterval(() => {
+      timerRef.current = setInterval(() => {
         setCooldown((c) => {
           if (c <= 1) {
-            clearInterval(timer)
+            if (timerRef.current) clearInterval(timerRef.current)
+            timerRef.current = null
             return 0
           }
           return c - 1

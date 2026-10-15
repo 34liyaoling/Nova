@@ -1,4 +1,4 @@
-import { useState, useCallback, type FormEvent } from 'react'
+import { useState, useCallback, useEffect, useRef, type FormEvent } from 'react'
 import { Mail, ShieldCheck, LogIn, ExternalLink } from 'lucide-react'
 import { Button, Input } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
@@ -27,6 +27,15 @@ export function EmailCodeLoginForm({ onOpenRegister }: EmailCodeLoginFormProps) 
   const [sending, setSending] = useState(false)
   const [cooldown, setCooldown] = useState(0)
   const [sendNotice, setSendNotice] = useState<string | null>(null)
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  // 卸载（登录成功切走 / 切换登录方式）时必须停表：否则 interval 继续
+  // 对已卸载组件 setState，并泄漏到下次挂载的冷却判断。
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current)
+    }
+  }, [])
 
   const handleSendCode = useCallback(async () => {
     setSendNotice(null)
@@ -39,11 +48,13 @@ export function EmailCodeLoginForm({ onOpenRegister }: EmailCodeLoginFormProps) 
       await sendLoginCode(email.trim())
       setSendNotice('验证码已发送，请查收邮箱')
       // 60s 倒计时与后端 send interval 对齐（ForgotPasswordForm 同款写法）
+      if (timerRef.current) clearInterval(timerRef.current)
       setCooldown(60)
-      const timer = setInterval(() => {
+      timerRef.current = setInterval(() => {
         setCooldown((c) => {
           if (c <= 1) {
-            clearInterval(timer)
+            if (timerRef.current) clearInterval(timerRef.current)
+            timerRef.current = null
             return 0
           }
           return c - 1
