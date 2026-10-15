@@ -9,6 +9,7 @@ import {
   McpCallResult,
   McpStatusInfo,
   SelectFilesResult,
+  SelectImagesResult,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -73,6 +74,7 @@ interface NovaAPI {
   selectFolder(): Promise<{ canceled: boolean; path?: string }>
   /** 选择要附加的文本/代码文件（多选），返回读取后的内容；二进制/超大文件进 skipped。 */
   selectFiles(): Promise<SelectFilesResult>
+  selectImages(): Promise<SelectImagesResult>
   setProjectPath(
     path: string | null
   ): Promise<{ ok: boolean; projectPath: string | null; error?: string }>

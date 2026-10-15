@@ -14,6 +14,7 @@ import { tmpdir, release } from 'os'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { registerFileHandlers, killAllRunningCommands } from './ipc/fileHandlers'
+import { registerImageHandlers } from './ipc/imageHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
@@ -424,6 +425,7 @@ app.whenReady().then(async () => {
   // Register all file-system and command IPC handlers BEFORE the window
   // is created, so they are available as soon as the renderer loads.
   registerFileHandlers()
+  registerImageHandlers()
   registerSkillHandlers()
   registerMcpHandlers()
   registerTokenStoreHandlers()

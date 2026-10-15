@@ -10,6 +10,7 @@ import {
   backtrack as apiBacktrack,
 } from '@/services/conversation'
 import { executeAndSubmitTool } from '@/services/tools'
+import { toImagePayload } from '@/utils/image'
 import type {
   SSEEvent,
   SendMessageRequest,
@@ -17,6 +18,8 @@ import type {
   ApprovalRequest,
   ToolDefinition,
   ActiveFile,
+  ImagePayload,
+  ImageAttachment,
   AttachmentFile,
   BacktrackRequest
 } from '@shared/types'
@@ -43,6 +46,11 @@ export interface SendMessageOptions {
   tools?: ToolDefinition[]
   projectPath?: string
   activeFiles?: ActiveFile[]
+  /**
+   * 本轮随消息上行的图片（已压缩）。
+   * 传的是**渲染层持有态**（含 previewUrl），上行前会被剥成纯负载 —— 见 sendMessage 里的 toImagePayload。
+   */
+  images?: ImageAttachment[]
   /** 用户显式 /技能名 调用时指定的技能名；后端据此在 system prompt 追加加载指令。 */
   forcedSkill?: string
 }
@@ -266,6 +274,11 @@ export interface ComposerDraft {
   conversationId: number
   text: string
   attachments: AttachmentFile[]
+  /**
+   * 已压缩待发的图片。与 text / attachments 同属「没发出去就得还回去」的内容 ——
+   * 图片是用户在本地挑过、压过的，丢了比文字丢了更难受（得重挑重压）。
+   */
+  images?: ImageAttachment[]
   /** 写入时刻，供过期丢弃。 */
   at: number
 }
@@ -977,6 +990,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         content,
         status: 'complete',
         createTime: new Date().toISOString(),
+        // 本地预览：让图片在「发送瞬间」就出现在气泡里，不必等后端回填。
+        // 轮次结束后列表会重新拉取，届时由后端按 message_id 回填的同一份 data URL 覆盖。
+        images: options?.images?.map((img) => ({
+          mime: img.mime,
+          dataUrl: img.previewUrl,
+          width: img.width,
+          height: img.height,
+        })),
       })
 
     // 2. Build the request body
@@ -990,6 +1011,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       projectPath: effectiveProjectPath,
       sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
       activeFiles: options?.activeFiles,
+      // 上行只带纯负载：previewUrl / size 这类本地字段不能跟着走
+      //（previewUrl 与 dataBase64 体积相当，带上会把请求体白翻一倍）
+      images: options?.images?.map(toImagePayload),
       skills: useSkillStore.getState().enabledSkills(),
       forcedSkill: options?.forcedSkill,
     }

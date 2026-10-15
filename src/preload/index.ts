@@ -10,6 +10,7 @@ import type {
   McpCallResult,
   McpStatusInfo,
   SelectFilesResult,
+  SelectImagesResult,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -123,6 +124,10 @@ const nova = {
 
   // 选择要附加的文本/代码文件：主进程读内容后回传（二进制/超大文件被跳过）。
   selectFiles: (): Promise<SelectFilesResult> => ipcRenderer.invoke('dialog:select-files'),
+
+  // 选择要随消息发送的图片：主进程只读**原始字节**，压缩由渲染层 canvas 完成
+  //（Chromium canvas 能输出 webp，主进程 nativeImage 不能）。
+  selectImages: (): Promise<SelectImagesResult> => ipcRenderer.invoke('dialog:select-images'),
 
   setProjectPath: (
     path: string | null
