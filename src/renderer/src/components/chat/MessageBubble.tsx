@@ -35,15 +35,33 @@ const UserMessage: FC<{ message: Message; highlighted?: boolean }> = ({
     data-user-key={message.id}
     className="flex flex-col items-end gap-1 fade-in"
   >
-    <div
-      className={cn(
-        'max-w-[80%] whitespace-pre-wrap break-words',
-        'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground',
-        highlighted && 'ring-2 ring-primary/45'
-      )}
-    >
-      {message.content}
-    </div>
+    {/* 随消息发送的图片。src 是后端内联的 data URL —— 渲染层 CSP 必须放行 img-src data:，
+        否则会被拦成空白（这条曾踩过）。限高避免大图把整屏撑满。 */}
+    {message.images && message.images.length > 0 && (
+      <div className="flex max-w-[80%] flex-wrap justify-end gap-2">
+        {message.images.map((img, i) => (
+          <img
+            key={`${message.id}-img-${i}`}
+            src={img.dataUrl}
+            alt={`附图 ${i + 1}`}
+            title={img.width && img.height ? `${img.width}×${img.height}` : undefined}
+            className="max-h-64 rounded-xl border border-border object-contain"
+          />
+        ))}
+      </div>
+    )}
+    {/* 只发图不写字时正文为空，就不再渲染一个空气泡 */}
+    {message.content ? (
+      <div
+        className={cn(
+          'max-w-[80%] whitespace-pre-wrap break-words',
+          'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground',
+          highlighted && 'ring-2 ring-primary/45'
+        )}
+      >
+        {message.content}
+      </div>
+    ) : null}
     <span className="text-xs text-muted-foreground">
       {formatTime(message.createTime)}
     </span>

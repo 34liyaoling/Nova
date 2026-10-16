@@ -1,4 +1,6 @@
 import {
+  type ClipboardEvent,
+  type DragEvent,
   type FC,
   type KeyboardEvent,
   useCallback,
@@ -18,9 +20,11 @@ import {
   X,
   Paperclip,
   AlertTriangle,
+  Image as ImageIcon,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
-import type { ActiveFile, AttachmentFile } from '@shared/types'
+import type { ActiveFile, AttachmentFile, ImageAttachment } from '@shared/types'
+import { compressImage } from '@/utils/image'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -49,6 +53,9 @@ const PLACEHOLDER =
 
 /** 一次最多附加的文件数（与主进程上限保持一致）。 */
 const MAX_ATTACHMENTS = 10
+
+/** 一次最多附加的图片数，与后端 `image.max-count` 默认值保持一致。 */
+const MAX_IMAGES = 5
 
 export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 忙不忙只看「当前这个会话」的运行态：别的会话在后台跑，不该禁用这里的输入框。
@@ -88,6 +95,12 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const [value, setValue] = useState('')
   // 已附加的文本/代码文件（随本条消息上传，发送后清空）。
   const [attachments, setAttachments] = useState<AttachmentFile[]>([])
+  // 已附加的图片（本地压缩后随本条消息上传，发送后清空）。
+  const [images, setImages] = useState<ImageAttachment[]>([])
+  // 正在压缩图片：压缩要跑 canvas，期间按钮置灰避免重复触发。
+  const [imageBusy, setImageBusy] = useState(false)
+  // 拖拽悬停态：仅用于给输入框加一圈高亮，不影响业务。
+  const [dragActive, setDragActive] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   // 发送 in-flight 锁：覆盖「点发送 → 会话创建/工作目录解析 → isStreaming 置位」
   // 这段 store 尚未进入流式态的异步窗口，防止窗口内二次回车/双击建出重复会话与流。
@@ -105,8 +118,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     streamingStatus === 'awaiting_tool'
   const isInputDisabled = isBusy || !isAuthenticated
   const showStop = isStreaming
-  // 有文字或有附件都可发送（只附带文件、不写文字也允许）。
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && !isInputDisabled
+  // 有文字、有附件或有图片都可发送（只附带不写字也允许）。
+  const canSend =
+    (value.trim().length > 0 || attachments.length > 0 || images.length > 0) && !isInputDisabled
 
   // 占用输入框的原因不同，提示必须不同：把「等你授权」写成「正在生成」会让用户
   // 以为系统在忙、从而干等一个其实在等他自己的状态。
@@ -125,6 +139,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       : PLACEHOLDER
 
   const currentModel = models.find((m) => m.id === selectedModel)
+  // 当前模型是否支持图片输入：由后端随模型清单透出（网关配置里的 vision 位）。
+  // 不支持时禁用图片入口 —— 前端拦一层，后端还会在发图时二次拦截。
+  const visionEnabled = currentModel?.vision === true
 
   // ── 斜杠建议菜单 ────────────────────────────────────────────────────────
   // 只在输入「/ + 命令片段」时出现；一旦带上空格（开始写任务）就不再匹配，菜单自然收起。
@@ -190,8 +207,10 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 发送期间输入框是禁用的，回填时它通常还空着；万一期间被人塞了内容（如快捷提示
   // 事件注入），就把草稿放到已有内容之前，两头都不丢。
   const restoreDraft = useCallback(
-    (draft: { text: string; attachments: AttachmentFile[] }) => {
+    (draft: { text: string; attachments: AttachmentFile[]; images?: ImageAttachment[] }) => {
       setAttachments(draft.attachments)
+      // 图片一并还回去：它是用户在本地挑过、压过的产物，丢掉要重挑重压。
+      setImages(draft.images ?? [])
       setValue((prev) => (prev.trim() ? `${draft.text}\n${prev}` : draft.text))
       requestAnimationFrame(() => {
         const el = textareaRef.current
@@ -214,7 +233,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
    * 回填，否则留在 store 里，由新挂载的实例在挂载时取走。
    */
   const failDraftToInput = useCallback(
-    (draft: { text: string; attachments: AttachmentFile[] }) => {
+    (draft: { text: string; attachments: AttachmentFile[]; images: ImageAttachment[] }) => {
       // 会话可能在请求过程中被 sendMessage 创建出来（哪怕随后发送失败）：以 store
       // 里当前会话为准，草稿必须落在它最终归属的那个会话上。
       const targetId =
@@ -226,6 +245,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         conversationId: targetId,
         text: draft.text,
         attachments: draft.attachments,
+        images: draft.images,
         at: Date.now(),
       })
 
@@ -251,7 +271,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const handleSend = useCallback(async () => {
     const raw = value.trim()
     if (isInputDisabled) return
-    if (!raw && attachments.length === 0) return
+    if (!raw && attachments.length === 0 && images.length === 0) return
     // 重入锁（见 sendingRef 注释）：同一次发送落地前，双击/双回车只认第一次。
     if (sendingRef.current) return
     sendingRef.current = true
@@ -272,14 +292,16 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         }
       }
 
-      // 发送前的快照：输入框马上要腾空，失败时得靠它把原文还回来。
+      // 发送前的快照：输入框马上要腾空，失败时得靠它把原文、附件与图片还回来。
       const draftAttachments = attachments
-      const draft = { text: content, attachments: draftAttachments }
+      const draftImages = images
+      const draft = { text: content, attachments: draftAttachments, images: draftImages }
 
       // 入口立即清空文本与附件（不等流结束）：否则在「建会话完成前」的窗口里，
       // 二次回车时旧闭包仍能看到附件而绕过空内容拦截，造成重复提交。
       setValue('')
       setAttachments([])
+      setImages([])
       requestAnimationFrame(() => {
         const el = textareaRef.current
         if (el) el.style.height = `${MIN_HEIGHT}px`
@@ -293,7 +315,12 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         content: a.content,
       }))
       const finalContent =
-        content || (activeFiles.length > 0 ? '请参考我附加的文件。' : '')
+        content ||
+        (activeFiles.length > 0
+          ? '请参考我附加的文件。'
+          : draftImages.length > 0
+            ? '请看我发送的图片。'
+            : '')
 
       // 兜底：MCP 缓存为空说明就绪通知和启动重试都错过了（如主进程崩溃重启），
       // 发送前补拉一次，避免本轮 tools 永远缺 mcp__* / mcp_ro__*（IPC 就绪时是同步开销）。
@@ -306,6 +333,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         projectPath: projectPath || undefined,
         forcedSkill,
         activeFiles: activeFiles.length > 0 ? activeFiles : undefined,
+        // 图片随消息上行（首版 base64 内联）。传渲染层持有态，store 会剥成纯负载再发；
+        // 同时它会被放进乐观气泡，让图片在发送瞬间就可见。
+        images: draftImages.length > 0 ? draftImages : undefined,
       }
 
       // 会话是否存在交给 store 判断：没有会话时 sendMessage 会在落库首条消息前创建。
@@ -317,6 +347,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         // 消息基本没到服务端（连不上 / 鉴权失败 / 建连即报错）：原文回填等重发，
         // 同时撤掉那条乐观气泡 —— 它并不对应任何已落库的消息。
         failDraftToInput(draft)
+        // 图片也要还回来（failDraftToInput 已把 images 写入 store 草稿，
+        // 这里再补一份到当前实例的本地 state，跨实例替换时另由草稿接力）
+        setImages(draft.images)
         removeLocalMessage(result.userMessageId)
         // 402（余额不足）在对话里有专属错误卡片，文案与「去充值」按钮都在上面，
         // 再弹一条同样文案的 toast 只是重复打扰 —— 这类交给那张卡片说就够了。
@@ -341,7 +374,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         }
         console.error('[ChatInput] sendMessage interrupted:', result.error)
       }
-      // 附件已在发送入口立即清空，成功/有半成品路径无需再处理。
+      // 附件与图片已在发送入口立即清空，成功/有半成品路径无需再处理。
     } catch (err) {
       // 抛出来的都是「请求压根没发出去」（建会话 / 解析工作目录失败），
       // 此时必然零产出，原文一律回填。
@@ -349,7 +382,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         // draft 在 try 内声明，catch 里拿不到；用当前闭包里的最新值重建快照
         text: raw,
         attachments,
+        images,
       })
+      setImages(images)
       const message = err instanceof Error ? err.message : '发送失败，请重试'
       showToast('error', `${message}；内容已保留在输入框，可直接重发`)
       console.error('[ChatInput] sendMessage failed:', err)
@@ -359,6 +394,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   }, [
     value,
     attachments,
+    images,
     isInputDisabled,
     sendMessage,
     conversationId,
@@ -442,6 +478,119 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     setAttachments((prev) => prev.filter((a) => a.path !== path))
   }, [])
 
+  // ── Images（图片）──────────────────────────────────────────────────────
+  // 粘贴 / 拖拽 / 文件对话框三条入口最终都汇到 addImages：统一压缩后再入列，
+  // 保证无论从哪来，上行的尺寸与体积口径都一致。
+
+  /** 压缩并追加图片；逐张给出未加入的原因，不因单张失败丢掉其余。 */
+  const addImages = useCallback(
+    async (candidates: { blob?: Blob; dataBase64?: string; name: string }[]): Promise<void> => {
+      if (candidates.length === 0) return
+      if (!visionEnabled) {
+        showToast('info', '当前模型不支持图片输入，请先切换到支持视觉的模型')
+        return
+      }
+      setImageBusy(true)
+      const added: ImageAttachment[] = []
+      const failed: string[] = []
+      const room = MAX_IMAGES - images.length
+      for (const candidate of candidates) {
+        if (added.length >= room) {
+          failed.push(`${candidate.name}（已达 ${MAX_IMAGES} 张上限）`)
+          continue
+        }
+        try {
+          added.push(await compressImage(candidate))
+        } catch (e) {
+          failed.push(`${candidate.name}（${e instanceof Error ? e.message : '处理失败'}）`)
+        }
+      }
+      if (added.length > 0) setImages((prev) => [...prev, ...added])
+      setImageBusy(false)
+      if (failed.length > 0) {
+        showToast('info', `${failed.length} 张图片未添加：${failed.join('；')}`)
+      }
+    },
+    [images.length, visionEnabled]
+  )
+
+  /** 粘贴取图。没有图片时**不拦截**，普通文字粘贴照旧。 */
+  const handlePaste = useCallback(
+    (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      const files: File[] = []
+      for (const item of Array.from(e.clipboardData?.items ?? [])) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile()
+          if (file) files.push(file)
+        }
+      }
+      if (files.length === 0) return
+      // 必须拦住默认行为：否则截图会被当成文件名/路径插进正文
+      e.preventDefault()
+      void addImages(files.map((f) => ({ blob: f, name: f.name || 'clipboard.png' })))
+    },
+    [addImages]
+  )
+
+  const handleDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
+    // 只接手「拖文件」，拖文本进来不当作图片
+    if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
+    e.preventDefault()
+    setDragActive(true)
+  }, [])
+
+  const handleDragLeave = useCallback(() => setDragActive(false), [])
+
+  const handleDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      setDragActive(false)
+      const files = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
+        f.type.startsWith('image/')
+      )
+      if (files.length === 0) return
+      e.preventDefault()
+      void addImages(files.map((f) => ({ blob: f, name: f.name })))
+    },
+    [addImages]
+  )
+
+  /** 文件对话框：主进程只读原始字节，压缩仍在渲染层做。 */
+  const handleAddImages = useCallback(async () => {
+    if (!window.nova?.isElectron) {
+      showToast('info', '仅桌面端支持选择图片')
+      return
+    }
+    if (!visionEnabled) {
+      showToast('info', '当前模型不支持图片输入，请先切换到支持视觉的模型')
+      return
+    }
+    try {
+      const result = await window.nova.selectImages()
+      if (result.canceled) return
+      await addImages(result.images.map((r) => ({ dataBase64: r.dataBase64, name: r.name })))
+      if (result.skipped.length > 0) {
+        const detail = result.skipped.map((s) => `${s.name}（${s.reason}）`).join('、')
+        showToast('info', `${result.skipped.length} 张图片已跳过：${detail}`)
+      }
+    } catch (err) {
+      showToast('error', `选择图片失败：${err instanceof Error ? err.message : '未知错误'}`)
+      console.error('[ChatInput] selectImages error:', err)
+    }
+  }, [addImages, visionEnabled])
+
+  const handleRemoveImage = useCallback((id: string) => {
+    setImages((prev) => prev.filter((img) => img.id !== id))
+  }, [])
+
+  // 切到不支持视觉的模型时清掉已附加的图片 —— 否则会带着图发出去被后端拒绝，
+  // 用户只看到一条失败提示却不知为何。
+  useEffect(() => {
+    if (!visionEnabled && images.length > 0) {
+      setImages([])
+      showToast('info', '已切换的模型不支持图片输入，已移除已附加的图片')
+    }
+  }, [visionEnabled, images.length])
+
   // ── Keyboard handler ──────────────────────────────────────────────────
   // 斜杠菜单打开时先接管方向键 / Enter / Tab / Esc；否则 Enter 发送、Shift+Enter 换行。
   const handleKeyDown = useCallback(
@@ -507,9 +656,14 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             输入框是正文画布上唯一「抬起来」的容器：画布是白的，它也白，所以靠
             加重的描边 + 投影与画布分开；聚焦时投影再加一档，让当前焦点所在有物理感。 */}
         <div
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
           className={cn(
             'relative rounded-2xl border border-border-strong bg-card p-2 shadow-elevation-2 transition-all',
-            'focus-within:border-primary/60 focus-within:shadow-elevation-3'
+            'focus-within:border-primary/60 focus-within:shadow-elevation-3',
+            // 拖拽悬停时给一圈高亮，让「可以松手了」这件事可见
+            dragActive && 'border-primary/70 ring-2 ring-primary/20'
           )}
         >
           {/* 斜杠建议菜单：贴在输入框上方，候选为「已启用技能 ∩ 当前片段」。 */}
@@ -547,6 +701,30 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             </div>
           )}
 
+          {/* 图片缩略图：随本条消息上传，发送成功后清空。hover 显示名称与压缩后体积。 */}
+          {images.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-1 pb-1 pt-0.5">
+              {images.map((img) => (
+                <span key={img.id} className="relative">
+                  <img
+                    src={img.previewUrl}
+                    alt={img.name}
+                    title={`${img.name} · ${img.width}×${img.height} · ${Math.max(1, Math.round(img.size / 1024))} KB`}
+                    className="h-16 w-16 rounded-md border border-border object-cover"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`移除图片 ${img.name}`}
+                    onClick={() => handleRemoveImage(img.id)}
+                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {/* 附件 chips：显示已附加的文件名，可逐个移除；超限截断的给出标记。 */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-1 pb-1 pt-0.5">
@@ -579,6 +757,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             disabled={isInputDisabled}
             placeholder={inputPlaceholder}
             rows={1}
@@ -603,6 +782,23 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                 className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Plus className="h-4 w-4" />
+              </button>
+
+              {/* 添加图片：也可直接把截图粘进输入框、或把图片拖进来。
+                  当前模型不支持视觉时禁用 —— 后端还有一道拦截做双保险。 */}
+              <button
+                type="button"
+                aria-label={visionEnabled ? '添加图片' : '当前模型不支持图片输入'}
+                title={
+                  visionEnabled
+                    ? '添加图片（也可直接粘贴截图或拖入图片）'
+                    : '当前模型不支持图片输入，请先切换到支持视觉的模型'
+                }
+                onClick={() => void handleAddImages()}
+                disabled={isInputDisabled || !visionEnabled || imageBusy}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ImageIcon className="h-4 w-4" />
               </button>
 
               {/* 完全访问 dropdown */}

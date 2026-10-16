@@ -67,6 +67,15 @@ export interface CreateConversationRequest {
   projectPath?: string
 }
 
+/** 消息附图。后端用内联 data URL 下发（前端 <img> 无法带 Authorization 头，故不走独立图片接口）。 */
+export interface MessageImage {
+  mime: string
+  /** `data:<mime>;base64,...` */
+  dataUrl: string
+  width?: number
+  height?: number
+}
+
 export interface Message {
   id: number
   role: 'user' | 'assistant' | 'tool' | 'system'
@@ -79,6 +88,8 @@ export interface Message {
   toolCallId?: string
   status: 'complete' | 'interrupted'
   createTime: string
+  /** 该消息携带的图片（仅 user 消息）：历史消息由后端回填，乐观消息由前端本地填充。 */
+  images?: MessageImage[]
 }
 
 export interface ConversationDetail {
@@ -179,6 +190,55 @@ export interface SelectFilesResult {
   skipped: { name: string; reason: string }[]
 }
 
+// ==================== 图片（多模态） ====================
+//
+// 与「文本附件」是两条独立通道：文本附件被后端拼成一段系统文本注入，
+// 而图片必须作为 user 消息的内容分片交给模型（放系统段会被上游直接拒绝）。
+//
+// 传输形态：首版为 base64 内联（备案未下来，自建域名 URL 上游取不到）。
+// 压缩在**渲染层**用 canvas 完成 —— Chromium 的 canvas 能输出 webp，
+// 而主进程可用的 Electron nativeImage 只能输出 JPEG/PNG。
+
+/** 上行给后端的图片负载（纯 base64，不含 `data:` 前缀）。 */
+export interface ImagePayload {
+  /** 文件名，仅展示用。 */
+  name: string
+  /** 图片类型，须与真实格式一致（后端会按文件头魔数复核）。 */
+  mime: 'image/png' | 'image/jpeg' | 'image/webp'
+  /** 纯 base64（压缩后的数据）。 */
+  dataBase64: string
+  width: number
+  height: number
+}
+
+/** 渲染层持有的图片：上行负载 + 本地预览与体积（后两者不发送）。 */
+export interface ImageAttachment extends ImagePayload {
+  /** 渲染层生成的稳定标识，仅用于列表增删与 key。 */
+  id: string
+  /** 压缩后字节数。 */
+  size: number
+  /** 本地预览用 data URL，仅渲染、不上行。 */
+  previewUrl: string
+}
+
+/** 主进程读到的原始图片（未压缩）；压缩由渲染层完成。 */
+export interface RawImageFile {
+  name: string
+  path: string
+  /** 原始字节的 base64（不含 `data:` 前缀）。 */
+  dataBase64: string
+  /** 原始字节数。 */
+  size: number
+}
+
+/** 选图片对话框的结果。 */
+export interface SelectImagesResult {
+  canceled: boolean
+  images: RawImageFile[]
+  /** 被跳过的图片及原因（非图片/过大/超数量等），供前端提示。 */
+  skipped: { name: string; reason: string }[]
+}
+
 export interface ToolDefinition {
   type: 'function'
   function: {
@@ -235,6 +295,8 @@ export interface SendMessageRequest {
     toolCallId: string
   }>
   activeFiles?: ActiveFile[]
+  /** 本轮随消息上行的图片（已压缩；base64 内联）。后端会按魔数复核格式。 */
+  images?: ImagePayload[]
   /** 本次可用的技能元数据（客户端扫描本地技能目录后携带，已按启用状态与同名去重过滤）。 */
   skills?: SkillMeta[]
   /** 用户显式 /name 调用时指定的技能名，可空。 */
@@ -394,6 +456,8 @@ export interface ModelInfo {
   overridden: boolean
   // 模型官方上下文窗口（物理值，只读参考）
   context_window: number
+  // 该模型是否支持图片输入（后端由网关模型清单透出）。false 时前端应禁用贴图入口。
+  vision: boolean
   // 厂商官方最大输出（物理天花板）
   max_output_tokens: number
   // 默认输出（不含用户覆盖：网关默认 → 全局兜底）
