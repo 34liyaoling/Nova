@@ -302,14 +302,14 @@ export function restoreTurn(
       conflicts.push({ path: entry.path, reason: '文件超过快照上限，未保存内容' })
       continue
     }
-    const expectedHash = direction === 'back' ? entry.afterHash : entry.beforeHash
-    const expectedExists = direction === 'back' ? entry.afterExists : entry.existedBefore
     const actual = readCurrent(entry.path)
-    if (actual.exists !== expectedExists || actual.hash !== expectedHash) {
-      conflicts.push({
-        path: entry.path,
-        reason: actual.exists === expectedExists ? '文件在回合结束后被修改过' : '文件存在性与快照不一致'
-      })
+    // 冲突判定：当前内容既不是「回合前」也不是「回合后」，说明被外部改过。
+    // 只比对单侧会把「已经回退过、再回退一次」误判成冲突。
+    const matchesBefore =
+      actual.exists === entry.existedBefore && actual.hash === entry.beforeHash
+    const matchesAfter = actual.exists === entry.afterExists && actual.hash === entry.afterHash
+    if (!matchesBefore && !matchesAfter) {
+      conflicts.push({ path: entry.path, reason: '文件在该轮之后被修改过' })
     }
   }
 
