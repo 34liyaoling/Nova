@@ -6,9 +6,8 @@ import type {
   ToolResultRequest,
   ApprovalRequest,
   Checkpoint,
-  BacktrackRequest,
-  Branch,
-  SwitchBranchRequest
+  RollbackRequest,
+  RollbackResponse
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
 import { streamSSE, type SSECallbacks } from './sse'
@@ -96,35 +95,18 @@ export async function getCheckpoints(id: number): Promise<Checkpoint[]> {
 }
 
 /**
- * GET /api/conversations/{id}/branches
- * 返回该会话的全部分支（主线 + 各回溯分支）。
+ * POST /api/conversations/{id}/rollback
+ *
+ * 单时间线 · 破坏式回退：撤销目标用户轮及其之后的消息/检查点/记忆/产物，
+ * 返回影响面与被撤销的提问原文（供输入框回填）。不产生流、不续写。
  */
-export async function getBranches(id: number): Promise<Branch[]> {
-  return apiGet<Branch[]>(`${API_BASE_URL}/conversations/${id}/branches`)
-}
-
-/**
- * POST /api/conversations/{id}/switch-branch
- * 纯 HEAD 切换：不触发 LLM 生成、不增删消息、不改记忆。返回 204，无响应体。
- */
-export async function switchBranch(
+export async function rollbackConversation(
   id: number,
-  branchId: number | null
-): Promise<void> {
-  const body: SwitchBranchRequest = { branchId }
-  return apiPost<void>(`${API_BASE_URL}/conversations/${id}/switch-branch`, body)
-}
-
-/**
- * POST /api/conversations/{id}/backtrack
- * Returns an SSE stream (same format as messages/stream).
- */
-export async function backtrack(
-  id: number,
-  body: BacktrackRequest,
-  callbacks: SSECallbacks,
-  signal?: AbortSignal
-): Promise<void> {
-  const url = `${API_BASE_URL}/conversations/${id}/backtrack`
-  return streamSSE(url, body, callbacks, signal)
+  body: RollbackRequest
+): Promise<RollbackResponse> {
+  return apiPost<RollbackResponse>(
+    `${API_BASE_URL}/conversations/${id}/rollback`,
+    body,
+    { timeoutMs: 60_000 }
+  )
 }

@@ -7,7 +7,6 @@ import {
   cancelConversation,
   submitToolResult as apiSubmitToolResult,
   submitApproval as apiSubmitApproval,
-  backtrack as apiBacktrack,
 } from '@/services/conversation'
 import { executeAndSubmitTool } from '@/services/tools'
 import { STORAGE_KEYS } from '@/utils/constants'
@@ -22,7 +21,6 @@ import type {
   ImagePayload,
   ImageAttachment,
   AttachmentFile,
-  BacktrackRequest
 } from '@shared/types'
 
 export type StreamingStatus =
@@ -360,17 +358,6 @@ export interface ChatState {
     options?: SendMessageOptions
   ) => Promise<SendMessageResult>
 
-  /**
-   * 回溯到指定检查点并流式续写。与 sendMessage 复用同一套 SSE 回调（正文 /
-   * 思考 / 工具卡片 / 审批 / 子代理实时渲染），但不追加乐观用户消息。
-   * 返回的 Promise 与 sendMessage 一样在「流结束」时 resolve。
-   */
-  backtrackStream: (
-    conversationId: number,
-    checkpointId: number,
-    options?: { tools?: ToolDefinition[]; mode?: string }
-  ) => Promise<void>
-
   cancelStream: (conversationId: number) => Promise<void>
 
   /** 中断/出错后「继续」：以一条「继续」用户消息接着生成。 */
@@ -526,7 +513,7 @@ async function createConversationForFirstMessage(
 // ──────────────────────────────────────────────────────────────────────────
 // Reusable SSE callback factory
 //
-// sendMessage 与 backtrackStream 共用同一套流式渲染回调：正文 / 思考 / 工具卡片
+// 流式渲染回调工厂：正文 / 思考 / 工具卡片
 // （含前端真实执行）/ 审批 / 子代理 scoped 事件。所有写入都按 conversationId
 // 落到 `runs[conversationId]`，因此多个会话可以并行运行而互不串味。
 // ──────────────────────────────────────────────────────────────────────────
@@ -1152,7 +1139,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       forcedSkill: options?.forcedSkill,
     }
 
-    // 3. Build SSE callbacks via the shared factory (sendMessage / backtrackStream 共用)
+    // 3. Build SSE callbacks via the shared factory
     const callbacks = createStreamCallbacks(id, set, get, epoch)
 
     // 4. Start the SSE stream
@@ -1201,87 +1188,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // 无论建会话失败、流成功还是中断，都释放重入闸
       firstMessageInFlight = false
       activeSendIds.delete(id)
-    }
-  },
-
-  // ──────────────────────────────────────────────────────────────────────
-  // backtrackStream
-  //
-  // 回溯到指定检查点并流式续写。与 sendMessage 完全一致地重置流式状态、
-  // 复用同一套 SSE 回调实时渲染；区别仅在于不追加乐观用户消息（用户消息在
-  // 回溯点之前已存在），并改调 backtrack 接口。流结束由 chat:message-complete
-  // 统一触发消息与检查点刷新。
-  // ──────────────────────────────────────────────────────────────────────
-  backtrackStream: async (conversationId, checkpointId, options) => {
-    // 捕获运行态代次：await 期间登出则本轮全部作废（见 runsEpoch）。
-    const epoch = runsEpoch
-    await useWorkspaceStore.getState().ensureSessionWorkspace(conversationId)
-    // 0. 回溯 = 新一轮续写，文件变更追踪同样归零，卡片只统计分叉后的本轮。
-    await useConversationStore.getState().clearFileChanges(conversationId)
-
-    // await 期间若已登出（代次推进、runs 已清空）：不再建 run、不发流，避免幽灵 run。
-    if (epoch !== runsEpoch) return
-
-    // 1. Reset this conversation's run state (same as sendMessage, minus the optimistic user message)
-    const abortController = new AbortController()
-    set((state) =>
-      withRun(state, conversationId, {
-        isStreaming: true,
-        steps: [],
-        toolResults: {},
-        agentMap: {},
-        pendingApproval: null,
-        approvalExpired: false,
-        status: 'streaming',
-        error: null,
-        errorStatus: null,
-        abortController,
-        runStartedAt: Date.now(),
-        pendingRunDurationMs: null,
-      })
-    )
-
-    // 2. Build the request body
-    const body: BacktrackRequest = {
-      checkpointId,
-      tools: options?.tools,
-      mode: options?.mode,
-      sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
-    }
-
-    // 3. Build SSE callbacks via the shared factory
-    const callbacks = createStreamCallbacks(conversationId, set, get, epoch)
-
-    // 4. Start the SSE stream
-    try {
-      await apiBacktrack(conversationId, body, callbacks, abortController.signal)
-    } catch (error) {
-      // 登出 abort：代次过期，收尾写入/广播一律丢弃。
-      if (epoch === runsEpoch) {
-        // If the stream throws without having called onError/onDone
-        const run = get().runs[conversationId]
-        if (run?.status !== 'done' && run?.status !== 'error') {
-          const message =
-            error instanceof Error ? error.message : 'Stream connection failed'
-          set((state) => {
-            const current = state.runs[conversationId] ?? EMPTY_RUN
-            return withRun(state, conversationId, {
-              ...errorRunPatch(current),
-              error: message,
-            })
-          })
-          // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
-          notifyMessageComplete(conversationId)
-        }
-      }
-    } finally {
-      // Ensure abortController is cleared even if an unexpected error slips through
-      if (
-        epoch === runsEpoch &&
-        get().runs[conversationId]?.abortController === abortController
-      ) {
-        set((state) => withRun(state, conversationId, { abortController: null }))
-      }
     }
   },
 

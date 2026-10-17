@@ -7,7 +7,7 @@ import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
 import { EmptyState } from './EmptyState'
-import { CheckpointList } from '@/components/workspace/CheckpointList'
+import { TurnHistoryPanel } from '@/components/workspace/TurnHistoryPanel'
 
 /**
  * 版式：宽屏下正文列与输入框**一起**放宽，两者始终左右严格对齐。
@@ -161,8 +161,8 @@ export const ChatView: FC = () => {
         ) : null}
         <button
           type="button"
-          aria-label="历史检查点"
-          title="历史检查点 / 回溯"
+          aria-label="历史与回退"
+          title="历史 / 回退到某一轮之前"
           onClick={() => setCheckpointOpen((v) => !v)}
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent/60 hover:text-foreground ${
             checkpointOpen
@@ -183,7 +183,7 @@ export const ChatView: FC = () => {
       </div>
 
       {conversationId > 0 && (
-        <CheckpointList
+        <TurnHistoryPanel
           conversationId={conversationId}
           open={checkpointOpen}
           onOpenChange={setCheckpointOpen}

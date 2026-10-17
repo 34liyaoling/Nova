@@ -5,13 +5,15 @@ import {
   getConversationDetail,
   deleteConversation,
   getCheckpoints as apiGetCheckpoints,
+  rollbackConversation,
 } from '@/services/conversation'
 import type {
   Conversation,
   ConversationDetail,
   CreateConversationRequest,
   Checkpoint,
-  ToolDefinition,
+  RollbackResponse,
+  RollbackScope,
   Message,
   FileChangeSummary,
 } from '@shared/types'
@@ -68,11 +70,17 @@ export interface ConversationState {
 
   // ── Checkpoint actions ───────────────────────────────────────────────
   loadCheckpoints: (conversationId: number) => Promise<void>
-  backtrack: (
+  /**
+   * 回退到指定用户轮之前（单时间线 · 破坏式）。
+   *
+   * 流程：后端软删 → 清空本会话运行态 → 刷新消息与历史面板 → 把提问原文回填输入框。
+   * 不自动发送、不自动生成。文件还原（scope=files/both）由本地快照完成，见 P2。
+   */
+  rollback: (
     conversationId: number,
     checkpointId: number,
-    options?: { tools?: ToolDefinition[]; mode?: string }
-  ) => Promise<void>
+    scope: RollbackScope
+  ) => Promise<RollbackResponse>
 
   // ── Refresh messages after streaming completes ───────────────────────
   refreshCurrentMessages: () => Promise<void>
@@ -469,24 +477,37 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // backtrack
+  // rollback
   //
-  // 非破坏性回溯：后端把会话 HEAD 移到目标检查点对应消息，并开启一条新分支
-  // 继续对话（原对话完整保留），随后立即开始生成新的助手回复。
+  // 单时间线 · 破坏式回退：后端撤销目标轮及其之后的消息/检查点/记忆/产物，
+  // 并返回被撤销那一轮的提问原文。这里负责接力四件事：
+  //   1) 清空本会话运行态（避免上一轮的流式步骤残留）；
+  //   2) 刷新消息列表与历史面板（被撤销的轮从界面消失）；
+  //   3) 把提问原文放进草稿，交给 ChatInput 回填（不自动发送）；
+  //   4) 返回后端影响面，供调用方提示。
   //
-  // 流式渲染与状态重置统一由 chatStore.backtrackStream 负责（复用 sendMessage
-  // 的 SSE 回调），这里只负责「发起」——不 await 整个流，生成期间 UI 实时渲染，
-  // 流结束后由 chat:message-complete 统一触发消息与检查点刷新。
-  //
-  // 注意：chatStore 已静态 import 本模块，这里若静态 import chatStore 会形成
-  // ESM 循环依赖；故在函数体内动态 import，规避运行时 undefined。
+  // 注意：chatStore 静态 import 了本模块，这里静态 import 会形成 ESM 循环依赖，
+  // 故在函数体内动态 import。
   // ──────────────────────────────────────────────────────────────────────
-  backtrack: async (conversationId, checkpointId, options) => {
+  rollback: async (conversationId, checkpointId, scope) => {
+    const res = await rollbackConversation(conversationId, { checkpointId, scope })
+
     const { useChatStore } = await import('@/stores/chatStore')
-    // 仅发起流（不等待流结束），立即返回，避免阻塞回溯确认弹窗
-    void useChatStore
-      .getState()
-      .backtrackStream(conversationId, checkpointId, options)
+    useChatStore.getState().resetRun(conversationId)
+
+    if (res.userMessageContent) {
+      useChatStore.getState().keepComposerDraft({
+        conversationId,
+        text: res.userMessageContent,
+        attachments: [],
+        images: [],
+        at: Date.now(),
+      })
+    }
+
+    await get().refreshCurrentMessages()
+    await get().loadCheckpoints(conversationId)
+    return res
   },
 
   // ──────────────────────────────────────────────────────────────────────

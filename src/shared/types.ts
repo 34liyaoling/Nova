@@ -350,7 +350,7 @@ export type CheckpointType =
   | 'user_message'
   | 'assistant_message'
   | 'tool_complete'
-  /** 回溯 fork 出的分支哨兵档 */
+  /** 历史遗留：分支式回溯的哨兵档。单时间线改造后不再产生，仅为兼容旧数据保留。 */
   | 'BACKTRACK_FORK'
 
 export interface Checkpoint {
@@ -360,10 +360,7 @@ export interface Checkpoint {
   stepIndex: number | null
   label: string
   createdAt: string
-  /**
-   * 该检查点所属分支：null = 主线；非空 = 该分支的 BACKTRACK_FORK 档 id。
-   * 用于前端按分支分组渲染。
-   */
+  /** @deprecated 单时间线改造后后端恒为 null；保留字段仅为兼容旧接口返回。 */
   branchId: number | null
   /**
    * 是否可从该检查点回溯（后端 ConversationCheckpointResponse.recoverable：
@@ -373,32 +370,33 @@ export interface Checkpoint {
   recoverable?: boolean
 }
 
-/** 会话分支（主线 + 各回溯分支），对应 GET /conversations/{id}/branches。 */
-export interface Branch {
-  /** null = 主线；非空 = 该分支的 BACKTRACK_FORK 档 id。 */
-  branchId: number | null
-  /** 分支名称（主线为「主线」，分支取 fork 档 label）。 */
-  label: string
-  /** 该分支 HEAD 消息 id；为空表示无可用消息节点，不可切换。 */
-  headMessageId: number | null
-  /** 该分支最近一个检查点 id。 */
-  lastCheckpointId: number | null
-  /** 是否为当前活动分支。 */
-  isActive: boolean
-  /** 是否可切换（headMessageId 非空）。 */
-  switchable: boolean
-}
+/** 回退范围：仅对话 / 仅文件 / 两者（由用户在确认弹窗里选择）。 */
+export type RollbackScope = 'conversation' | 'files' | 'both'
 
-/** POST /conversations/{id}/switch-branch 请求体。 */
-export interface SwitchBranchRequest {
-  branchId: number | null
-}
-
-export interface BacktrackRequest {
+/** POST /conversations/{id}/rollback 请求体。 */
+export interface RollbackRequest {
   checkpointId: number
-  tools?: ToolDefinition[]
-  mode?: string
-  sandboxLevel?: string
+  scope?: RollbackScope
+}
+
+/** 回退结果（普通 JSON，不是 SSE）。 */
+export interface RollbackResponse {
+  rollbackId: number
+  scope: RollbackScope
+  targetCheckpointId: number | null
+  targetMessageId: number | null
+  /** 回退后的 HEAD；null 表示会话已空（撤销的是第一轮）。 */
+  headMessageId: number | null
+  deletedMessages: number
+  deletedCheckpoints: number
+  invalidatedMemories: number
+  invalidatedArtifacts: number
+  /** 被撤销那一轮的提问原文，用于回填输入框。 */
+  userMessageContent: string | null
+  userMessageCreatedAt: string | null
+  /** 是否需要调用本机文件快照还原（scope = files / both）。 */
+  fileRestoreRequired: boolean
+  undoUntil: string | null
 }
 
 // ==================== File Change Tracking Types ====================
