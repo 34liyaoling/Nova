@@ -177,7 +177,10 @@ const nova = {
       direction: 'back' | 'forward',
       force = false
     ): Promise<TurnRestoreResult> =>
-      ipcRenderer.invoke('file-turns:restore', conversationId, messageId, direction, force)
+      ipcRenderer.invoke('file-turns:restore', conversationId, messageId, direction, force),
+    /** 会话被删除时清掉该会话的全部本机快照。 */
+    drop: (conversationId: number): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('file-turns:drop', conversationId)
   },
 
   // ── MCP（Model Context Protocol）：本地 server 的工具发现与执行 ──────────

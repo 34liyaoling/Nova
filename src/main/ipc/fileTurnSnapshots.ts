@@ -452,6 +452,20 @@ function purgeOrphanBlobs(): void {
   }
 }
 
+/** 删除某会话的全部本机快照（会话被删除时调用，避免磁盘残留）。 */
+export function dropConversationSnapshots(conversationId: number): void {
+  try {
+    rmSync(snapshotRoot(conversationId), { recursive: true, force: true })
+    for (const key of Array.from(manifestCache.keys())) {
+      if (key.startsWith(`${conversationId}:`)) manifestCache.delete(key)
+    }
+    currentTurn.delete(conversationId)
+    purgeOrphanBlobs()
+  } catch (e) {
+    console.warn('[snapshot] 清理会话快照失败:', e)
+  }
+}
+
 // ── IPC 注册 ────────────────────────────────────────────────────────────
 
 /**
@@ -472,6 +486,12 @@ export function registerFileTurnSnapshotHandlers(): void {
   ipcMain.handle('file-turns:summary', (_event, conversationId: unknown, messageId: unknown) => {
     if (typeof conversationId !== 'number' || typeof messageId !== 'number') return []
     return summarizeTurn(conversationId, messageId)
+  })
+
+  ipcMain.handle('file-turns:drop', (_event, conversationId: unknown) => {
+    if (typeof conversationId !== 'number') return { ok: false }
+    dropConversationSnapshots(conversationId)
+    return { ok: true }
   })
 
   ipcMain.handle(

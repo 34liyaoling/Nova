@@ -415,6 +415,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   deleteConversation: async (id) => {
     await deleteConversation(id)
 
+    // 会话已删，本机文件快照一并清掉（含内容块引用回收），避免磁盘残留
+    if (window.nova?.isElectron) {
+      void window.nova.fileTurns.drop(id).catch(() => undefined)
+    }
+
     const wasCurrent = get().currentConversation?.id === id
     if (wasCurrent) {
       // 作废该会话在途的详情/分页响应

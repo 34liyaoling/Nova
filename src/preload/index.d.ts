@@ -102,6 +102,8 @@ interface NovaAPI {
       direction: 'back' | 'forward',
       force?: boolean
     ): Promise<TurnRestoreResult>
+    /** 会话被删除时清掉该会话的全部本机快照。 */
+    drop(conversationId: number): Promise<{ ok: boolean }>
   }
   /** MCP：本地 server 的工具发现与执行（工具名前缀化 mcp__<server>__<tool>）。 */
   mcp: {
