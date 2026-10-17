@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { AlertTriangle, ChevronRight, Cpu } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
+import { AlertTriangle, Check, ChevronRight, Copy, Cpu, RotateCcw, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
-import { Collapse } from '@/components/ui'
+import { Collapse, showToast } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message } from '@shared/types'
 import { useChatStore } from '@/stores/chatStore'
+import { useConversationStore } from '@/stores/conversationStore'
+import { findRollbackTargetByMessage, type RollbackTarget } from '@/utils/rollback'
+import { RollbackConfirmDialog } from '@/components/workspace/RollbackConfirmDialog'
 import { StepTimeline, buildRunSteps } from './StepTimeline'
 import { formatDuration, getRunDuration } from '@/utils/runDuration'
 
@@ -12,6 +15,8 @@ export interface MessageBubbleProps {
   message: Message
   /** 用户消息定位命中：给气泡描一圈主色（见 MessageList 的星标轨）。 */
   highlighted?: boolean
+  /** 所属会话：用户消息悬浮操作条据此取检查点、发起回退。 */
+  conversationId?: number
 }
 
 const formatTime = (iso: string): string => {
@@ -26,47 +31,142 @@ const formatTime = (iso: string): string => {
   }
 }
 
-const UserMessage: FC<{ message: Message; highlighted?: boolean }> = ({
-  message,
-  highlighted,
-}) => (
-  // data-user-key 是右侧星标轨的滚动锚点：点击某颗星时按它反查这条消息。
-  <div
-    data-user-key={message.id}
-    className="flex flex-col items-end gap-1 fade-in"
-  >
-    {/* 随消息发送的图片。src 是后端内联的 data URL —— 渲染层 CSP 必须放行 img-src data:，
-        否则会被拦成空白（这条曾踩过）。限高避免大图把整屏撑满。 */}
-    {message.images && message.images.length > 0 && (
-      <div className="flex max-w-[80%] flex-wrap justify-end gap-2">
-        {message.images.map((img, i) => (
-          <img
-            key={`${message.id}-img-${i}`}
-            src={img.dataUrl}
-            alt={`附图 ${i + 1}`}
-            title={img.width && img.height ? `${img.width}×${img.height}` : undefined}
-            className="max-h-64 rounded-xl border border-border object-contain"
-          />
-        ))}
-      </div>
+/** 悬浮操作条上的单个图标按钮。 */
+const ActionButton: FC<{
+  label: string
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+}> = ({ label, onClick, disabled, children }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    aria-label={label}
+    title={label}
+    className={cn(
+      'flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-fast ease-standard',
+      disabled
+        ? 'cursor-not-allowed text-muted-foreground/40'
+        : 'text-muted-foreground hover:bg-accent/10 hover:text-foreground'
     )}
-    {/* 只发图不写字时正文为空，就不再渲染一个空气泡 */}
-    {message.content ? (
-      <div
-        className={cn(
-          'max-w-[80%] whitespace-pre-wrap break-words',
-          'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground',
-          highlighted && 'ring-2 ring-primary/45'
-        )}
-      >
-        {message.content}
-      </div>
-    ) : null}
-    <span className="text-xs text-muted-foreground">
-      {formatTime(message.createTime)}
-    </span>
-  </div>
+  >
+    {children}
+  </button>
 )
+
+const UserMessage: FC<{
+  message: Message
+  highlighted?: boolean
+  conversationId?: number
+}> = ({ message, highlighted, conversationId }) => {
+  const checkpoints = useConversationStore((s) => s.checkpoints)
+  const isStreaming = useChatStore((s) =>
+    conversationId ? Boolean(s.runs[conversationId]?.isStreaming) : false
+  )
+  const [copied, setCopied] = useState(false)
+  const [confirmTarget, setConfirmTarget] = useState<RollbackTarget | null>(null)
+
+  // 回退点只能是用户轮：按这条消息的 id 反查它的 user_message 档。
+  // 历史会话可能没有检查点，此时按钮置灰而不是点了才报错。
+  const target = useMemo(
+    () =>
+      conversationId
+        ? findRollbackTargetByMessage(conversationId, checkpoints, message.id)
+        : null,
+    [conversationId, checkpoints, message.id]
+  )
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content ?? '')
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      showToast('error', '复制失败，请手动选择文本')
+    }
+  }
+
+  const handleRollback = () => {
+    if (isStreaming) {
+      showToast('error', '请先停止当前任务，再进行回退')
+      return
+    }
+    if (!target) {
+      showToast('error', '该轮没有可回退的记录（历史会话可能未生成检查点）')
+      return
+    }
+    setConfirmTarget(target)
+  }
+
+  return (
+    <>
+      {/* data-user-key 是右侧星标轨的滚动锚点：点击某颗星时按它反查这条消息。
+          group 让悬浮操作条只在鼠标进入本条消息时浮现（避免整屏都是图标）。 */}
+      <div
+        data-user-key={message.id}
+        className="group flex flex-col items-end gap-1 fade-in"
+      >
+        {/* 随消息发送的图片。src 是后端内联的 data URL —— 渲染层 CSP 必须放行 img-src data:，
+            否则会被拦成空白（这条曾踩过）。限高避免大图把整屏撑满。 */}
+        {message.images && message.images.length > 0 && (
+          <div className="flex max-w-[80%] flex-wrap justify-end gap-2">
+            {message.images.map((img, i) => (
+              <img
+                key={`${message.id}-img-${i}`}
+                src={img.dataUrl}
+                alt={`附图 ${i + 1}`}
+                title={img.width && img.height ? `${img.width}×${img.height}` : undefined}
+                className="max-h-64 rounded-xl border border-border object-contain"
+              />
+            ))}
+          </div>
+        )}
+        {/* 只发图不写字时正文为空，就不再渲染一个空气泡 */}
+        {message.content ? (
+          <div
+            className={cn(
+              'max-w-[80%] whitespace-pre-wrap break-words',
+              'rounded-2xl rounded-br-md bg-secondary px-3.5 py-2.5 text-sm text-secondary-foreground',
+              highlighted && 'ring-2 ring-primary/45'
+            )}
+          >
+            {message.content}
+          </div>
+        ) : null}
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            {formatTime(message.createTime)}
+          </span>
+          <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-fast ease-standard group-hover:opacity-100 focus-within:opacity-100">
+            <ActionButton label="复制提问" onClick={() => void handleCopy()}>
+              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            </ActionButton>
+            {/* 占位：重新生成是回答级能力，与回退（时间线级）不是一回事，后续单独实现 */}
+            <ActionButton
+              label="重新生成（即将上线）"
+              onClick={() => showToast('info', '重新生成功能即将上线，当前为占位入口')}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </ActionButton>
+            <ActionButton
+              label="回退到本轮对话发起前"
+              onClick={handleRollback}
+              disabled={!target}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </ActionButton>
+          </div>
+        </div>
+      </div>
+
+      <RollbackConfirmDialog
+        target={confirmTarget}
+        onClose={() => setConfirmTarget(null)}
+      />
+    </>
+  )
+}
 
 /**
  * Renders ONE agent run — the consecutive assistant + tool messages that
@@ -304,13 +404,20 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
 export const MessageBubble: FC<MessageBubbleProps> = ({
   message,
   highlighted,
+  conversationId,
 }) => {
   if (message.role === 'system') {
     return null
   }
 
   if (message.role === 'user') {
-    return <UserMessage message={message} highlighted={highlighted} />
+    return (
+      <UserMessage
+        message={message}
+        highlighted={highlighted}
+        conversationId={conversationId}
+      />
+    )
   }
 
   if (message.role === 'tool') {

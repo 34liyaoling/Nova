@@ -348,6 +348,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
               <MessageBubble
                 key={item.message.id}
                 message={item.message}
+                conversationId={conversationId}
                 highlighted={highlightUser?.id === item.message.id}
               />
             ) : (

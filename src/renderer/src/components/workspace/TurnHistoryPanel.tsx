@@ -6,15 +6,16 @@ import {
   ChevronRight,
   Clock,
   Wrench,
-  Undo2,
-  FileWarning
+  Undo2
 } from 'lucide-react'
-import { Modal, Button, Spinner, Badge, showToast } from '@/components/ui'
+import { Modal, Button, Spinner, showToast } from '@/components/ui'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useChatStore } from '@/stores/chatStore'
 import { getLatestRollback } from '@/services/conversation'
 import { cn } from '@/utils/cn'
-import type { Checkpoint, RollbackResponse, RollbackScope, TurnFileSummaryItem } from '@shared/types'
+import { questionText, rollbackTurns, type RollbackTarget } from '@/utils/rollback'
+import { RollbackConfirmDialog } from './RollbackConfirmDialog'
+import type { Checkpoint, RollbackResponse } from '@shared/types'
 
 /**
  * 历史 · 回退面板（单时间线 · 破坏式）。
@@ -26,8 +27,8 @@ import type { Checkpoint, RollbackResponse, RollbackScope, TurnFileSummaryItem }
  *   <li>回退 = 删除：被撤销的轮直接从列表消失，成功后把该轮提问填回输入框，不自动发送。</li>
  * </ul>
  *
- * <p>文件回退走本机快照（键 = 该轮用户消息 id）：确认前先取该轮文件清单做预览，
- * 执行后按清单反向还原；文件在回合结束后被改过的，先提示冲突再决定覆盖或跳过。</p>
+ * <p>确认流程（范围三选、文件快照预览、冲突处理）与消息悬浮操作条共用
+ * {@link RollbackConfirmDialog}，不在两处各写一套。</p>
  */
 
 export interface TurnHistoryPanelProps {
@@ -59,17 +60,9 @@ function formatRelativeTime(iso: string): string {
   return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-/** 提问摘要：去掉后端加的前缀。 */
-function questionText(label: string): string {
-  return (label || '').replace(/^用户消息[:：]\s*/, '').trim() || '（无文本提问）'
-}
-
 /** 把检查点切成「轮」：每个 user_message 是一轮，其后到下一轮之前的档算该轮步骤。 */
 function buildTurns(checkpoints: Checkpoint[]): TurnItem[] {
-  const valid = checkpoints
-    .filter((c) => c.checkpointType === 'user_message' && c.messageId !== null && c.recoverable !== false)
-    .slice()
-    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+  const valid = rollbackTurns(checkpoints)
 
   return valid.map((cp, i) => {
     const next = valid[i + 1]
@@ -84,29 +77,18 @@ function buildTurns(checkpoints: Checkpoint[]): TurnItem[] {
   })
 }
 
-const FILE_KIND_LABEL: Record<TurnFileSummaryItem['kind'], string> = {
-  created: '新建',
-  modified: '修改',
-  deleted: '删除'
-}
-
 export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHistoryPanelProps) {
   const checkpoints = useConversationStore((s) => s.checkpoints)
   const isLoading = useConversationStore((s) => s.isLoadingCheckpoints)
   const loadError = useConversationStore((s) => s.checkpointsError)
   const loadCheckpoints = useConversationStore((s) => s.loadCheckpoints)
-  const rollback = useConversationStore((s) => s.rollback)
   const undoRollback = useConversationStore((s) => s.undoRollback)
 
   const isStreaming = useChatStore((s) => Boolean(s.runs[conversationId]?.isStreaming))
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [confirmTurn, setConfirmTurn] = useState<TurnItem | null>(null)
-  const [scope, setScope] = useState<RollbackScope>('conversation')
-  const [busy, setBusy] = useState(false)
+  const [confirmTarget, setConfirmTarget] = useState<RollbackTarget | null>(null)
   const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_TURNS)
-  const [fileSummary, setFileSummary] = useState<TurnFileSummaryItem[] | null>(null)
-  const [conflict, setConflict] = useState<{ messageId: number; conflicts: Array<{ path: string; reason: string }> } | null>(null)
   const [latest, setLatest] = useState<RollbackResponse | null>(null)
   const [undoing, setUndoing] = useState(false)
 
@@ -116,40 +98,10 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
     void loadCheckpoints(conversationId)
     setExpanded(new Set())
     setVisibleCount(DEFAULT_VISIBLE_TURNS)
-    setScope('conversation')
-    setFileSummary(null)
-    setConflict(null)
     void getLatestRollback(conversationId)
       .then((res) => setLatest(res.undoable ? res.rollback : null))
       .catch(() => setLatest(null))
   }, [open, conversationId, loadCheckpoints])
-
-  // 选中某一轮后取该轮的文件清单（决定范围默认值与预览）
-  useEffect(() => {
-    if (!confirmTurn || !window.nova?.isElectron) {
-      setFileSummary(null)
-      return
-    }
-    const messageId = confirmTurn.checkpoint.messageId
-    if (messageId === null) {
-      setFileSummary([])
-      return
-    }
-    let cancelled = false
-    void window.nova.fileTurns
-      .summary(conversationId, messageId)
-      .then((list) => {
-        if (cancelled) return
-        setFileSummary(list)
-        setScope(list.length > 0 ? 'both' : 'conversation')
-      })
-      .catch(() => {
-        if (!cancelled) setFileSummary([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [confirmTurn, conversationId])
 
   const turns = useMemo(() => buildTurns(checkpoints), [checkpoints])
   const orderedDesc = useMemo(() => turns.slice().reverse(), [turns])
@@ -170,70 +122,16 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
         showToast('error', '请先停止当前任务，再进行回退')
         return
       }
-      setConfirmTurn(turn)
+      setConfirmTarget({
+        conversationId,
+        checkpointId: turn.checkpoint.id,
+        messageId: turn.checkpoint.messageId,
+        ordinal: turn.ordinal,
+        restCount: turns.length - turn.ordinal,
+        question: questionText(turn.checkpoint.label)
+      })
     },
-    [isStreaming]
-  )
-
-  const handleConfirm = useCallback(async () => {
-    if (!confirmTurn) return
-    setBusy(true)
-    const messageId = confirmTurn.checkpoint.messageId
-    try {
-      const res = await rollback(conversationId, confirmTurn.checkpoint.id, scope)
-
-      let fileNote = ''
-      if (res.fileRestoreRequired && messageId !== null && window.nova?.isElectron) {
-        const restored = await window.nova.fileTurns.restore(conversationId, messageId, 'back', false)
-        if (!restored.available) {
-          fileNote = '；该轮没有文件快照，文件未还原'
-        } else if (restored.conflicts.length > 0) {
-          // 对话已回退，文件留待用户决定：不能假装成功
-          setConflict({ messageId, conflicts: restored.conflicts })
-          setBusy(false)
-          return
-        } else {
-          fileNote = `；还原 ${restored.restored} 个文件`
-          if (restored.removed > 0) fileNote += `、删除 ${restored.removed} 个新建文件`
-          if (restored.skipped > 0) fileNote += `、跳过 ${restored.skipped} 个`
-        }
-      }
-
-      const scopeText = scope === 'conversation' ? '对话' : scope === 'files' ? '文件' : '对话与文件'
-      showToast(
-        'success',
-        `已回退到第 ${confirmTurn.ordinal} 轮之前（${scopeText}）：撤销 ${res.deletedMessages} 条消息${fileNote}`
-      )
-      setConfirmTurn(null)
-      onOpenChange(false)
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '回退失败，请重试')
-    } finally {
-      setBusy(false)
-    }
-  }, [confirmTurn, conversationId, scope, rollback, onOpenChange])
-
-  const resolveConflicts = useCallback(
-    async (force: boolean) => {
-      if (!conflict) return
-      setBusy(true)
-      try {
-        if (force) {
-          const res = await window.nova.fileTurns.restore(conversationId, conflict.messageId, 'back', true)
-          showToast('success', `已强制还原 ${res.restored} 个文件，跳过 ${res.skipped} 个`)
-        } else {
-          showToast('success', '已跳过冲突文件，对话回退已完成')
-        }
-        setConflict(null)
-        setConfirmTurn(null)
-        onOpenChange(false)
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : '文件还原失败')
-      } finally {
-        setBusy(false)
-      }
-    },
-    [conflict, conversationId, onOpenChange]
+    [isStreaming, conversationId, turns.length]
   )
 
   const handleUndo = useCallback(async () => {
@@ -261,12 +159,9 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
     }
   }, [latest, conversationId, undoRollback, onOpenChange])
 
-  const revokeCount = confirmTurn ? turns.length - confirmTurn.ordinal + 1 : 0
-  const filesAvailable = (fileSummary?.length ?? 0) > 0
-
   return (
     <>
-      <Modal isOpen={open} onClose={() => !busy && onOpenChange(false)} title="历史" size="md">
+      <Modal isOpen={open} onClose={() => onOpenChange(false)} title="历史" size="md">
         {latest && (
           <div className="mb-3 flex items-start gap-3 rounded-lg border border-border bg-surface-sunken px-3 py-2">
             <Undo2 className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -386,180 +281,11 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
         )}
       </Modal>
 
-      <Modal
-        isOpen={confirmTurn !== null}
-        onClose={() => !busy && setConfirmTurn(null)}
-        title={confirmTurn ? `回退到第 ${confirmTurn.ordinal} 轮之前` : '确认回退'}
-        size="sm"
-        closeOnOverlayClick={!busy}
-      >
-        <div className="space-y-4">
-          <div className="rounded-md bg-surface-sunken px-3 py-2">
-            <p className="text-xs text-muted-foreground">将撤销的提问</p>
-            <p className="mt-0.5 line-clamp-3 text-sm text-foreground">
-              {confirmTurn ? questionText(confirmTurn.checkpoint.label) : ''}
-            </p>
-            {revokeCount > 1 && (
-              <p className="mt-1.5 text-xs text-muted-foreground">连同之后的 {revokeCount - 1} 轮一并撤销</p>
-            )}
-          </div>
-
-          {fileSummary === null ? (
-            <p className="text-xs text-muted-foreground">正在读取该轮的文件快照…</p>
-          ) : fileSummary.length > 0 ? (
-            <div className="rounded-md border border-border px-3 py-2">
-              <p className="text-xs text-muted-foreground">该轮改动 {fileSummary.length} 个文件</p>
-              <ul className="mt-1 space-y-0.5">
-                {fileSummary.slice(0, 6).map((f) => (
-                  <li key={f.path} className="flex items-center gap-2 text-xs text-foreground">
-                    <span className="shrink-0 text-muted-foreground">{FILE_KIND_LABEL[f.kind]}</span>
-                    <span className="truncate">{f.path}</span>
-                    {!f.available && <span className="shrink-0 text-muted-foreground">（内容未存）</span>}
-                  </li>
-                ))}
-              </ul>
-              {fileSummary.length > 6 && (
-                <p className="mt-1 text-xs text-muted-foreground">另有 {fileSummary.length - 6} 个文件…</p>
-              )}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">该轮没有经过内置文件工具的文件改动。</p>
-          )}
-
-          <div className="space-y-2">
-            <p className="text-xs font-medium text-muted-foreground">回退范围</p>
-            <ScopeOption
-              value="conversation"
-              current={scope}
-              onChange={setScope}
-              title="对话 + 智能体状态"
-              desc="删除该轮及之后的消息、记忆与产物；文件不动"
-            />
-            <ScopeOption
-              value="both"
-              current={scope}
-              onChange={setScope}
-              title="对话 + 文件"
-              desc="在上一项基础上，同时把文件还原到该轮之前"
-              disabled={!filesAvailable}
-              hint={filesAvailable ? undefined : '该轮没有可还原的文件快照'}
-            />
-            <ScopeOption
-              value="files"
-              current={scope}
-              onChange={setScope}
-              title="仅文件"
-              desc="保留对话，只把文件还原到该轮之前"
-              disabled={!filesAvailable}
-              hint={filesAvailable ? undefined : '该轮没有可还原的文件快照'}
-            />
-          </div>
-
-          <p className="text-xs text-muted-foreground">
-            {scope === 'files'
-              ? '对话不会被删除，提问也不会回填。'
-              : '该轮提问会填回输入框，不会自动发送。'}
-            命令行、MCP 与你在编辑器里的改动不参与回退。
-          </p>
-
-          <div className="flex justify-end gap-3">
-            <Button variant="outline" size="md" disabled={busy} onClick={() => setConfirmTurn(null)}>
-              取消
-            </Button>
-            <Button variant="primary" size="md" isLoading={busy} disabled={busy} onClick={() => void handleConfirm()}>
-              确认回退
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal
-        isOpen={conflict !== null}
-        onClose={() => !busy && resolveConflicts(false)}
-        title="部分文件已被修改"
-        size="sm"
-        closeOnOverlayClick={false}
-      >
-        <div className="space-y-4">
-          <div className="flex items-start gap-3">
-            <FileWarning className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-            <p className="text-sm text-foreground">
-              对话已回退，但下面这些文件在该轮之后被修改过。覆盖会丢掉这些修改。
-            </p>
-          </div>
-          <ul className="max-h-40 space-y-1 overflow-y-auto rounded-md bg-surface-sunken px-3 py-2">
-            {conflict?.conflicts.map((c) => (
-              <li key={c.path} className="text-xs text-foreground">
-                <span className="block truncate">{c.path}</span>
-                <span className="text-muted-foreground">{c.reason}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="flex justify-end gap-3">
-            <Button variant="outline" size="md" disabled={busy} onClick={() => void resolveConflicts(false)}>
-              跳过这些文件
-            </Button>
-            <Button variant="primary" size="md" isLoading={busy} disabled={busy} onClick={() => void resolveConflicts(true)}>
-              仍然覆盖
-            </Button>
-          </div>
-        </div>
-      </Modal>
-    </>
-  )
-}
-
-/** 范围单选项：禁用项保留可见（让用户知道有三档），并说明原因。 */
-function ScopeOption({
-  value,
-  current,
-  onChange,
-  title,
-  desc,
-  disabled = false,
-  hint
-}: {
-  value: RollbackScope
-  current: RollbackScope
-  onChange: (v: RollbackScope) => void
-  title: string
-  desc: string
-  disabled?: boolean
-  hint?: string
-}) {
-  const active = current === value
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={() => onChange(value)}
-      className={cn(
-        'flex w-full items-start gap-3 rounded-lg border px-3 py-2 text-left transition-colors',
-        disabled
-          ? 'cursor-not-allowed border-border bg-card opacity-50'
-          : active
-            ? 'border-accent bg-accent/5'
-            : 'border-border bg-card hover:border-accent'
-      )}
-    >
-      <span
-        className={cn(
-          'mt-1 h-3 w-3 shrink-0 rounded-full border',
-          active && !disabled ? 'border-accent bg-accent' : 'border-border'
-        )}
+      <RollbackConfirmDialog
+        target={confirmTarget}
+        onClose={() => setConfirmTarget(null)}
+        onDone={() => onOpenChange(false)}
       />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2 text-sm text-foreground">
-          {title}
-          {active && !disabled && (
-            <Badge variant="success" className="shrink-0">
-              已选
-            </Badge>
-          )}
-        </span>
-        <span className="mt-0.5 block text-xs text-muted-foreground">{desc}</span>
-        {disabled && hint && <span className="mt-0.5 block text-xs text-muted-foreground/70">{hint}</span>}
-      </span>
-    </button>
+    </>
   )
 }
