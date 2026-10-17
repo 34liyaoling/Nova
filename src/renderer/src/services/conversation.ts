@@ -129,10 +129,13 @@ export async function getLatestRollback(id: number): Promise<LatestRollbackRespo
  */
 export async function undoRollback(
   id: number,
-  rollbackId: number
+  rollbackId: number,
+  discardAfter = false
 ): Promise<UndoRollbackResponse> {
+  // discardAfter=true 只在用户确认「丢弃回退之后新增的对话」后传，后端据此决定是否软删那段
+  const query = discardAfter ? '?discardAfter=true' : ''
   return apiPost<UndoRollbackResponse>(
-    `${API_BASE_URL}/conversations/${id}/rollback/${rollbackId}/undo`,
+    `${API_BASE_URL}/conversations/${id}/rollback/${rollbackId}/undo${query}`,
     {},
     { timeoutMs: 60_000 }
   )

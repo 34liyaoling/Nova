@@ -87,10 +87,14 @@ export interface ConversationState {
     scope: RollbackScope
   ) => Promise<RollbackResponse>
 
-  /** 撤销一次回退（7 天回收站）：恢复消息/检查点/产物与 HEAD；记忆不恢复。 */
+  /**
+   * 撤销一次回退（7 天回收站）：恢复消息/检查点/产物与 HEAD；记忆不恢复。
+   * discardAfter=true：回退后已继续对话时，先丢弃那段新对话再倒回时间线（需用户确认）。
+   */
   undoRollback: (
     conversationId: number,
-    rollbackId: number
+    rollbackId: number,
+    discardAfter?: boolean
   ) => Promise<UndoRollbackResponse>
 
   // ── Answer feedback actions (赞 / 踩) ────────────────────────────────
@@ -577,8 +581,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     return res
   },
 
-  undoRollback: async (conversationId, rollbackId) => {
-    const res = await apiUndoRollback(conversationId, rollbackId)
+  undoRollback: async (conversationId, rollbackId, discardAfter = false) => {
+    const res = await apiUndoRollback(conversationId, rollbackId, discardAfter)
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
     await get().refreshCurrentMessages()

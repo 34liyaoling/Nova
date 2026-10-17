@@ -91,6 +91,8 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
   const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_TURNS)
   const [latest, setLatest] = useState<RollbackResponse | null>(null)
   const [undoing, setUndoing] = useState(false)
+  /** 撤销会丢弃「回退之后新增的对话」时，先弹二次确认 */
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
 
   // 打开时拉检查点 + 可撤销回退；关闭时复位临时态
   useEffect(() => {
@@ -98,6 +100,7 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
     void loadCheckpoints(conversationId)
     setExpanded(new Set())
     setVisibleCount(DEFAULT_VISIBLE_TURNS)
+    setConfirmDiscard(false)
     void getLatestRollback(conversationId)
       .then((res) => setLatest(res.undoable ? res.rollback : null))
       .catch(() => setLatest(null))
@@ -134,30 +137,54 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
     [isStreaming, conversationId, turns.length]
   )
 
-  const handleUndo = useCallback(async () => {
-    if (!latest) return
-    setUndoing(true)
-    try {
-      const res = await undoRollback(conversationId, latest.rollbackId)
-      // 撤销后该轮已恢复，输入框里还留着它的提问：清掉，避免误发重复内容
-      useChatStore
-        .getState()
-        .resetComposer(conversationId, latest.userMessageContent ?? undefined)
-      if (res.fileMessageId !== null && window.nova?.isElectron) {
-        const forward = await window.nova.fileTurns.restore(conversationId, res.fileMessageId, 'forward', false)
-        if (forward.available && forward.conflicts.length > 0) {
-          showToast('error', `已恢复对话，但 ${forward.conflicts.length} 个文件在此期间被改过，未覆盖`)
+  const handleUndo = useCallback(
+    async (discardAfter: boolean) => {
+      if (!latest) return
+      setUndoing(true)
+      try {
+        const res = await undoRollback(conversationId, latest.rollbackId, discardAfter)
+        // 撤销后该轮已恢复，输入框里还留着它的提问：清掉，避免误发重复内容
+        useChatStore
+          .getState()
+          .resetComposer(conversationId, latest.userMessageContent ?? undefined)
+
+        if (window.nova?.isElectron) {
+          // 被丢弃的轮次先按「新 → 旧」反序还原文件，再对回退目标轮做正向还原：
+          // 否则被丢弃那几轮改过的文件会留在磁盘上，与恢复后的对话对不上。
+          const discarded = res.discardedTurnMessageIds ?? []
+          for (const messageId of [...discarded].reverse()) {
+            await window.nova.fileTurns
+              .restore(conversationId, messageId, 'back', false)
+              .catch(() => undefined)
+          }
+          if (res.fileMessageId !== null) {
+            const forward = await window.nova.fileTurns.restore(
+              conversationId,
+              res.fileMessageId,
+              'forward',
+              false
+            )
+            if (forward.available && forward.conflicts.length > 0) {
+              showToast('error', `已恢复对话，但 ${forward.conflicts.length} 个文件在此期间被改过，未覆盖`)
+            }
+          }
         }
+
+        setLatest(null)
+        setConfirmDiscard(false)
+        const discardedNote = res.discarded
+          ? `，并丢弃回退后的 ${res.discardedMessages ?? 0} 条对话`
+          : ''
+        showToast('success', `已撤销回退：恢复 ${res.restoredMessages} 条消息${discardedNote}`)
+        onOpenChange(false)
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : '撤销失败')
+      } finally {
+        setUndoing(false)
       }
-      setLatest(null)
-      showToast('success', `已撤销回退：恢复 ${res.restoredMessages} 条消息`)
-      onOpenChange(false)
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '撤销失败')
-    } finally {
-      setUndoing(false)
-    }
-  }, [latest, conversationId, undoRollback, onOpenChange])
+    },
+    [latest, conversationId, undoRollback, onOpenChange]
+  )
 
   return (
     <>
@@ -166,12 +193,24 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
           <div className="mb-3 flex items-start gap-3 rounded-lg border border-border bg-surface-sunken px-3 py-2">
             <Undo2 className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
-              <p className="text-sm text-foreground">最近一次回退仍可撤销</p>
+              <p className="text-sm text-foreground">
+                {latest.requiresDiscard
+                  ? `最近一次回退仍可撤销（会丢弃之后的 ${latest.discardTurns ?? 0} 轮）`
+                  : '最近一次回退仍可撤销'}
+              </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                撤销会恢复被删的消息与文件（记忆不恢复），7 天内有效
+                {latest.requiresDiscard
+                  ? '回退之后你又继续对话了：撤销会把这几轮一并丢弃，可在 7 天内再撤销'
+                  : '撤销会恢复被删的消息与文件（记忆不恢复），7 天内有效'}
               </p>
             </div>
-            <Button variant="outline" size="sm" isLoading={undoing} disabled={undoing} onClick={() => void handleUndo()}>
+            <Button
+              variant="outline"
+              size="sm"
+              isLoading={undoing}
+              disabled={undoing}
+              onClick={() => (latest.requiresDiscard ? setConfirmDiscard(true) : void handleUndo(false))}
+            >
               撤销回退
             </Button>
           </div>
@@ -279,6 +318,38 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
             回退点只能是用户消息；被回退的轮次会从会话中删除，可在 7 天内撤销。
           </p>
         )}
+      </Modal>
+
+      <Modal
+        isOpen={confirmDiscard}
+        onClose={() => !undoing && setConfirmDiscard(false)}
+        title="撤销回退会丢弃之后的对话"
+        size="sm"
+        closeOnOverlayClick={!undoing}
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-foreground">
+            这次回退之后你又聊了 {latest?.discardTurns ?? 0} 轮。撤销会把这几轮一起丢弃，
+            并把时间线倒回回退之前。
+          </p>
+          <p className="text-xs text-muted-foreground">
+            被丢弃的对话会进入回收站，7 天内还能再撤销回来；文件按本机快照还原。
+          </p>
+          <div className="flex justify-end gap-3">
+            <Button variant="outline" size="md" disabled={undoing} onClick={() => setConfirmDiscard(false)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              isLoading={undoing}
+              disabled={undoing}
+              onClick={() => void handleUndo(true)}
+            >
+              确认撤销并丢弃
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <RollbackConfirmDialog

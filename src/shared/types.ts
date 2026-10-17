@@ -412,6 +412,10 @@ export interface RollbackResponse {
   /** 是否需要调用本机文件快照还原（scope = files / both）。 */
   fileRestoreRequired: boolean
   undoUntil: string | null
+  /** 撤销这次回退会丢弃「回退之后新增的对话」（HEAD 已前移）。 */
+  requiresDiscard?: boolean
+  /** requiresDiscard=true 时，将被丢弃的用户轮数。 */
+  discardTurns?: number
 }
 
 /** 撤销回退的结果。 */
@@ -426,6 +430,11 @@ export interface UndoRollbackResponse {
   fileMessageId: number | null
   undoUntil: string | null
   note: string
+  /** 本次撤销是否顺带丢弃了「回退之后新增的对话」。 */
+  discarded?: boolean
+  discardedMessages?: number
+  /** 被丢弃的轮次（用户消息 id，从旧到新）：桌面端据此按轮反序还原这些轮的文件。 */
+  discardedTurnMessageIds?: number[]
 }
 
 /** 最近一次可撤销回退（恒 200，避免 204 空体）。 */
