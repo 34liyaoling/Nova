@@ -331,6 +331,14 @@ export interface ChatState {
   composerDraft: ComposerDraft | null
 
   /**
+   * 「清空输入框」请求（一次消费）：撤销回退后，被恢复那一轮的提问还留在输入框里，
+   * 直接发送会产生重复内容。带 expectedText 时只在内容未被用户改动过才清。
+   */
+  composerReset: { conversationId: number; expectedText?: string; at: number } | null
+  resetComposer: (conversationId: number, expectedText?: string) => void
+  consumeComposerReset: () => void
+
+  /**
    * 存一份待回填草稿。
    *
    * 只有当接手的输入框可能不是当前这个实例时才需要它（空态首条消息会把
@@ -983,11 +991,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
   previewResizing: false,
   stepFocus: null,
   composerDraft: null,
+  composerReset: null,
 
   // ──────────────────────────────────────────────────────────────────────
   // 输入框草稿
   // ──────────────────────────────────────────────────────────────────────
   keepComposerDraft: (draft) => set({ composerDraft: draft }),
+  resetComposer: (conversationId, expectedText) =>
+    set({ composerReset: { conversationId, expectedText, at: Date.now() } }),
+  consumeComposerReset: () => set({ composerReset: null }),
 
   takeComposerDraft: (conversationId) => {
     const draft = get().composerDraft

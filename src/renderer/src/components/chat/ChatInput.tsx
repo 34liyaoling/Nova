@@ -267,6 +267,22 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     if (mine) restoreDraft(mine)
   }, [composerDraft, conversationId, restoreDraft])
 
+  // 撤销回退后清空输入框：被恢复那一轮的提问还留在这里，直接发送会产生重复内容。
+  // 只在内容仍等于那轮提问时清（用户已经改过就保留他的编辑）。
+  const composerReset = useChatStore((s) => s.composerReset)
+  useEffect(() => {
+    if (!composerReset || composerReset.conversationId !== conversationId) return
+    const expected = composerReset.expectedText?.trim()
+    if (expected && value.trim() && value.trim() !== expected) {
+      useChatStore.getState().consumeComposerReset()
+      return
+    }
+    setValue('')
+    setAttachments([])
+    setImages([])
+    useChatStore.getState().consumeComposerReset()
+  }, [composerReset, conversationId, value])
+
   // ── Send handler ────────────────────────────────────────────────────────
   const handleSend = useCallback(async () => {
     const raw = value.trim()

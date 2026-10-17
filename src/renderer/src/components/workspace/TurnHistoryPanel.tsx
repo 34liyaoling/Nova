@@ -241,6 +241,10 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
     setUndoing(true)
     try {
       const res = await undoRollback(conversationId, latest.rollbackId)
+      // 撤销后该轮已恢复，输入框里还留着它的提问：清掉，避免误发重复内容
+      useChatStore
+        .getState()
+        .resetComposer(conversationId, latest.userMessageContent ?? undefined)
       if (res.fileMessageId !== null && window.nova?.isElectron) {
         const forward = await window.nova.fileTurns.restore(conversationId, res.fileMessageId, 'forward', false)
         if (forward.available && forward.conflicts.length > 0) {
