@@ -4,6 +4,7 @@
   "description": "Nova - AI Desktop Assistant powered by LLM Server",
   "main": "./out/main/index.js",
   "scripts": {
+    "test": "node --test tests/*.test.cjs",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",

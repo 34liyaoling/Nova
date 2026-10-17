@@ -27,6 +27,8 @@ type LoginMode = 'password' | 'email-code'
 export function LoginPage() {
   const checkSession = useAuthStore((s) => s.checkSession)
   const clearError = useAuthStore((s) => s.clearError)
+  const logoutWarning = useAuthStore((s) => s.logoutWarning)
+  const dismissLogoutWarning = useAuthStore((s) => s.dismissLogoutWarning)
   // 冷启动时服务不可达（断网 / 超时）：明确提示网络问题，区别于「未登录」。
   const sessionCheckError = useAuthStore((s) => s.sessionCheckError)
   const isCheckingSession = useAuthStore((s) => s.isLoading)
@@ -84,6 +86,12 @@ export function LoginPage() {
       </div>
 
       <div className="motion-hero-in relative z-10 w-full max-w-[380px]">
+        {logoutWarning && (
+          <div role="alert" className="mb-5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-foreground">
+            <p>{logoutWarning}</p>
+            <button type="button" className="mt-2 underline" onClick={dismissLogoutWarning}>知道了</button>
+          </div>
+        )}
         {/* ── 品牌头 ─────────────────────────────────────────────────── */}
         <div className="mb-6 flex flex-col items-center text-center">
           <h1 className="font-serif text-2xl font-semibold text-foreground">登录 Nova</h1>

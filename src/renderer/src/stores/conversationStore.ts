@@ -129,6 +129,8 @@ let refreshCurrentMessagesToken = 0
  * 这修掉了快速连点 A→B 时旧详情晚返回覆盖新会话、以及旧分页消息插进新会话的竞态。
  */
 let selectGeneration = 0
+let listGeneration = 0
+let accountGeneration = 0
 
 /** 重试间隔用的一拍等待。 */
 const sleep = (ms: number): Promise<void> =>
@@ -154,6 +156,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   reset: () => {
     // 作废所有在途的会话详情/分页/刷新响应
     ++selectGeneration
+    ++listGeneration
+    ++accountGeneration
     set({
       conversations: [],
       isLoadingList: false,
@@ -176,10 +180,12 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // loadConversations
   // ──────────────────────────────────────────────────────────────────────
   loadConversations: async () => {
+    const generation = ++listGeneration
     set({ isLoadingList: true, listError: null })
     try {
       // 拉取当前用户的全部会话（不按单目录过滤），前端再按 projectPath 分组展示（Trae 式）。
       const conversations = await getConversations()
+      if (generation !== listGeneration) return
       // Dedup by id: stale/duplicate rows on the backend (e.g. reused empty
       // conversations) would otherwise render duplicate React keys.
       const deduped = Array.from(
@@ -187,6 +193,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       )
       set({ conversations: deduped, isLoadingList: false, listError: null })
     } catch (err) {
+      if (generation !== listGeneration) return
       // 已有旧列表时保留旧数据，只挂错误（侧栏顶部给紧凑重试条）；首次加载失败
       // 则由空态位渲染失败卡片。
       set({
@@ -200,7 +207,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // createConversation
   // ──────────────────────────────────────────────────────────────────────
   createConversation: async (req) => {
+    const generation = accountGeneration
     const conversation = await apiCreateConversation(req)
+    if (generation !== accountGeneration) throw new Error('会话状态已重置')
     // Prepend the new conversation so it appears at the top of the sidebar.
     // Dedup by id: the backend may reuse an already-listed empty conversation
     // (findEmptyByUserIdOrderByCreateTimeAsc), which would otherwise insert a
@@ -338,6 +347,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const older = await getConversationDetail(targetId, {
         pageSize: current.pageSize || DEFAULTS.PAGE_SIZE,
         before: earliestMessage?.createTime,
+        beforeId: earliestMessage?.id,
       })
 
       set((state) => {

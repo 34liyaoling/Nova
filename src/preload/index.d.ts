@@ -83,7 +83,8 @@ interface NovaAPI {
   /** 查询主进程当前沙箱档位（权威值，启动对齐用）。 */
   getSandboxPermission(): Promise<{ permission: 'readonly' | 'standard' | 'full' }>
   setSessionWorkspace(
-    conversationId: number
+    conversationId: number,
+    projectPath?: string | null
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
   /** 新一轮任务发起前清空该会话累计的文件变更，使汇总卡只统计本轮。 */
@@ -153,11 +154,16 @@ interface AppApi {
   openLogs(): Promise<string>
   /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
   quit(): Promise<void>
+  /** 关窗确认已接住：渲染层摆出确认框后调用，主进程据此撤掉 ACK 前的无响应兜底。 */
+  quitAck(): Promise<void>
+  /** 关窗确认被用户取消：主进程据此撤掉本次关闭与兜底定时器。 */
+  cancelQuit(): Promise<void>
   /** 取应用版本号。 */
   getVersion(): Promise<string>
 }
 
 interface TokenStore {
+  replace(access: string | null, refresh: string | null): Promise<void>
   getAccess(): Promise<string | null>
   setAccess(token: string | null): Promise<void>
   getRefresh(): Promise<string | null>

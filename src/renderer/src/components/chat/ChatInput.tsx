@@ -330,7 +330,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         mode: currentSystemCode,
         model: selectedModel,
         tools: getClientTools(),
-        projectPath: projectPath || undefined,
+        projectPath,
         forcedSkill,
         activeFiles: activeFiles.length > 0 ? activeFiles : undefined,
         // 图片随消息上行（首版 base64 内联）。传渲染层持有态，store 会剥成纯负载再发；

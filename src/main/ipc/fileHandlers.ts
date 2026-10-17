@@ -217,7 +217,18 @@ interface ScopeCheck {
   kind: OpKind
   /** 越界被拒时的错误文案（缺省用 checkPathInScope 的 error）。 */
   denyMessage?: string
+  /**
+   * 扫描层已判定「落点静态不可知」（shell 变量展开）。置真时 {@link authorize}
+   * **跳过路径解析**、直接按违规处理 —— 结论以扫描层为准，执行层不得拿原始值
+   * 重判：重判会把 `%USERPROFILE%\x` 经 resolve(root,…) 解析成根内的**字面文件名**，
+   * 于是越界被洗成范围内而放行。
+   */
+  unresolvable?: boolean
 }
+
+/** 无法静态确定的检点的默认拒绝文案（specific 文案由调用方经 denyMessage 给出）。 */
+const UNRESOLVABLE_TARGET_ERROR =
+  '命令包含无法静态确定的目标（shell 变量展开），无法证明其落在沙箱内'
 
 /**
  * 用户手选的项目根（选择文件夹 / set-project 设置）。为空时按会话分配默认目录。
@@ -225,26 +236,27 @@ interface ScopeCheck {
  * 「用户已选目录」，第二个会话直接复用了第一个会话的工作目录。
  */
 let userSelectedRoot: string | null = null
-/** conversationId → 该会话的自动工作目录（仅在未手选根时使用）。 */
+let projectSelectionGeneration = 0
+/** conversationId → 已绑定的执行根，包含手选目录和自动目录。 */
 const sessionRoots = new Map<number, string>()
 
 /**
  * 本地沙箱授权策略：档位与「越界已授权」状态的唯一归属。
- * `escapeGranted` 在 full 档首次越界确认通过后置真，本会话后续越界静默放行；
+ * full 档越界授权按执行根保存，另一项目不会继承此授权；
  * 切换档位或更换工作目录即复位——不给新范围继承旧的一次性授权。
  */
 const sandboxPolicy = {
   permission: 'standard' as SandboxPermission,
-  escapeGranted: false,
+  escapeGrantedRoots: new Set<string>(),
   /** 切档位：变了才复位授权（同档位重发不清，避免误清热重载时的授权）。 */
   setPermission(level: SandboxPermission): void {
     if (level === this.permission) return
     this.permission = level
-    this.escapeGranted = false
+    this.escapeGrantedRoots.clear()
   },
   /** 工作目录变更后重新起算授权。 */
   resetGrant(): void {
-    this.escapeGranted = false
+    this.escapeGrantedRoots.clear()
   }
 }
 
@@ -496,20 +508,19 @@ function defaultWorkspaceRoot(): string {
 
 /**
  * 解析某次工具调用应使用的沙箱根。
- * 优先用户手选根；否则按会话分配（缺失时创建）默认工作目录。每次 mkdir 递归，
+ * 优先会话已绑定的根；首次绑定采用用户手选根或该会话的默认目录。每次 mkdir 递归，
  * 顺带保证目录被外部删除后能自愈。无法确定会话时抛错（不再退回全局根）。
  */
 async function resolveRootForConversation(
   conversationId: number | null | undefined
 ): Promise<string> {
-  if (userSelectedRoot) return userSelectedRoot
   if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) {
     throw new Error('尚未选择项目文件夹，且无法确定所属会话，禁止该操作。请先打开一个文件夹。')
   }
   const dir =
-    sessionRoots.get(conversationId) ?? join(defaultWorkspaceRoot(), String(conversationId))
-  await mkdir(dir, { recursive: true })
+    sessionRoots.get(conversationId) ?? userSelectedRoot ?? join(defaultWorkspaceRoot(), String(conversationId))
   sessionRoots.set(conversationId, dir)
+  await mkdir(dir, { recursive: true })
   return dir
 }
 
@@ -533,25 +544,10 @@ function resolveInProject(root: string, target: string): string {
   return resolve(root, target)
 }
 
-/** 路径是否包含 `..` 段（用于判断越界是否为显式上跳）。 */
-function hasDotDot(p: string): boolean {
-  return p.split(/[\\/]+/).includes('..')
-}
-
 /** 无害的空设备：这类根外路径不应被判为逃逸。 */
 function isSafeSink(p: string): boolean {
   const n = p.replace(/\\/g, '/').toLowerCase()
   return n === '/dev/null' || n === '/dev/stdout' || n === '/dev/stderr' || n === 'nul'
-}
-
-/** stat 成功即视为存在（不区分文件/目录）。 */
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await stat(p)
-    return true
-  } catch {
-    return false
-  }
 }
 
 /**
@@ -711,7 +707,16 @@ async function authorize(
   }
 
   const results = await Promise.all(
-    checks.map((c) => checkPathInScope(root, c.target, c.kind))
+    checks.map((c) =>
+      // 扫描层已定结论的检点不再进入路径解析：解析会把「静态不可知」洗成
+      // 「范围内字面文件名」，等于用重判覆盖扫描结论（见 ScopeCheck.unresolvable）。
+      c.unresolvable
+        ? Promise.resolve<ScopeResult>({
+            error: c.denyMessage ?? UNRESOLVABLE_TARGET_ERROR,
+            safePath: c.target
+          })
+        : checkPathInScope(root, c.target, c.kind)
+    )
   )
   const violations = results
     .map((res, i) => ({ res, check: checks[i] }))
@@ -726,7 +731,7 @@ async function authorize(
   }
 
   // full：越界需显式授权；本会话已授权则直接放行。
-  if (!sandboxPolicy.escapeGranted) {
+  if (!sandboxPolicy.escapeGrantedRoots.has(normalizeForCompare(root))) {
     const confirmed = await confirmEscape(
       window,
       violations.map((v) => ({ kind: v.check.kind, target: v.check.target }))
@@ -734,7 +739,7 @@ async function authorize(
     if (!confirmed) {
       throw new Error('用户取消了越界操作：' + violations[0].check.target)
     }
-    sandboxPolicy.escapeGranted = true
+    sandboxPolicy.escapeGrantedRoots.add(normalizeForCompare(root))
   }
   return results.map((r) => r.safePath)
 }
@@ -775,20 +780,33 @@ async function confirmEscape(
 // ---------------------------------------------------------------------------
 
 /**
- * 启发式扫描命令串中的路径型 token，返回解析后越出沙箱根的目标。
+ * 命令串扫描的**结论**：目标 + 判越界的理由。执行层据此拒绝，不得重新解析目标。
+ *  - `out-of-scope`：解析后落在沙箱根外；
+ *  - `dynamic`：含 shell 展开，落点静态不可知（解析它等于给出一个假的「范围内」结论）。
+ */
+interface ScanFinding {
+  target: string
+  reason: 'out-of-scope' | 'dynamic'
+}
+
+/**
+ * 启发式扫描命令串中的路径型 token，返回「无法保证落在沙箱根内」的目标及其理由。
  *
- * 判定只在「越界」且「可信」时成立：含 `..`（显式上跳）或在磁盘上真实存在。
- * 这样能挡住 `rm -rf ../../..`、`cat C:\Windows\...\hosts`，又不会误伤
- * `git commit -m "fix a/b"` 这类只是长得像路径的普通参数。
+ * 判定规则（任一条成立即视为不可保证）：
+ *  - 路径型 token 含 shell 展开（`%VAR%` / `$VAR`）：展开结果在调用点无法静态解析，
+ *    「保证在沙箱内」这一承诺不成立 —— 如 `%USERPROFILE%\notes.txt` 会被 cmd 展开到用户目录；
+ *  - 绝对路径落在根外：存在与否都不构成「在范围内」的证据，不再要求真实存在；
+ *  - 含 `..`（显式上跳）；
+ *  - 相对路径解析后落在根外（含 `~` 展开、符号链接指向根外）。
  *
- * 已知局限（刻意保守，避免误拦）：`-flag=/outside/path`、未落盘的根外绝对路径
- * （如重定向新建）不在拦截范围内。真正的系统级隔离需要 OS 层沙箱，非本层职责。
+ * 只有路径型 token 参与判定，`git commit -m "fix a/b"` 这类普通参数不会被误伤。
+ * 真正的系统级隔离需要 OS 层沙箱，非本层职责。
  */
 async function findEscapingCommandPaths(
   command: string,
   cwd: string,
   root: string
-): Promise<string[]> {
+): Promise<ScanFinding[]> {
   let rootNorm = normalizeForCompare(root)
   try {
     rootNorm = normalizeForCompare(await realpath(root))
@@ -796,41 +814,96 @@ async function findEscapingCommandPaths(
     // 根不可解析：保持词法比较
   }
 
-  const out: string[] = []
+  const out: ScanFinding[] = []
   // 按空白与常见 shell 分隔符切词，并剥掉引号。
   const tokens = command.split(/[\s;|&()<>"'`]+/).filter(Boolean)
   for (const token of tokens) {
     if (!token) continue
     // URL：跳过（http:// 等）
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(token)) continue
-    // 选项开关：跳过（-rf / --prefix）
-    if (token.startsWith('-')) continue
-    // 只在「像路径」时处理：含分隔符、以 ~ 开头、或盘符绝对路径
-    const looksLikePath = /[\\/]/.test(token) || token.startsWith('~') || /^[a-zA-Z]:[\\/]/.test(token)
-    if (!looksLikePath) continue
-    if (isSafeSink(token)) continue
-
-    let candidate: string
-    if (token.startsWith('~')) {
-      candidate = join(homedir(), token.slice(1))
-    } else if (isAbsolute(token)) {
-      candidate = token
-    } else {
-      candidate = resolve(cwd, token)
+    const cls = classifyCommandToken(token)
+    // 纯开关（`-rf` / `--prefix` / win32 的 `/c` `/all`）：不是路径，跳过。
+    if (cls.kind === 'switch') continue
+    const value = cls.value
+    // shell 展开静态不可解析：无法证明落在沙箱内，直接判越界（理由记 dynamic）。
+    if (hasShellExpansion(value)) {
+      out.push({ target: value, reason: 'dynamic' })
+      continue
     }
+    // 只有形如文件系统路径的值才进入越界判定；普通参数与裸文件名不参与。
+    if (!isPathShaped(value)) continue
+    if (isSafeSink(value)) continue
+
+    const candidate = value.startsWith('~')
+      ? join(homedir(), value.slice(1))
+      : isAbsolute(value)
+        ? value
+        : resolve(cwd, value)
 
     const candNorm = normalizeForCompare(candidate)
     const rel = relative(rootNorm, candNorm)
     const isInside =
       rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
-    if (isInside) continue
-
-    // 越界：仅当显式上跳或真实存在时才判定为逃逸，降低误报。
-    if (hasDotDot(token) || (await pathExists(candidate))) {
-      out.push(candidate)
-    }
+    // 分类器已把非路径 token 挡在外面，故解析到根外即判逃逸：绝对路径、盘符相对路径
+    // （`C:file`）、显式上跳（`..`）与 `~` 展开都不再需要额外放宽条件 —— 此前的那些
+    // 「放宽」正是漏检 `-o=<path>` 与盘符相对路径的来源。
+    if (!isInside) out.push({ target: candidate, reason: 'out-of-scope' })
   }
   return out
+}
+
+/** 命令 token 的分类：纯开关、内联带值的开关（取其值）、或普通值。 */
+type CommandToken = { kind: 'switch' } | { kind: 'value'; value: string }
+
+/** `-x` / `--long`（不含 `=`）与 `-o=<value>`。 */
+const DASH_SWITCH = /^-{1,2}[A-Za-z][A-Za-z0-9_-]*$/
+const DASH_SWITCH_VALUE = /^-{1,2}[A-Za-z][A-Za-z0-9_-]*=(.*)$/
+/** win32 的 `/x` / `/all`（不含 `=`）与 `/x=<value>`；POSIX 下 `/x` 是绝对路径，不能当开关。 */
+const SLASH_SWITCH = /^\/[A-Za-z][A-Za-z0-9?]*$/
+const SLASH_SWITCH_VALUE = /^\/[A-Za-z][A-Za-z0-9?]*=(.*)$/
+
+/**
+ * 把一个 token 归类，避免「开关」被误当成路径（此前 `/c` 因 `path.isAbsolute('/c') === true`
+ * 被判成绝对路径，导致 `cmd /c`、`ipconfig /all` 等在 standard 档被硬拒）。
+ * <ul>
+ *   <li>`-rf`、`--prefix`、win32 的 `/c` `/all` → 纯开关，跳过；</li>
+ *   <li>`-o=<path>`、`--config=<path>`、win32 的 `/x=<path>` → 只校验 `=` 右侧的值；</li>
+ *   <li>其余按普通值处理。</li>
+ * </ul>
+ * 斜杠开关只在 win32 判定：POSIX 下 `/x` 是绝对路径，必须继续按路径校验。
+ */
+function classifyCommandToken(token: string): CommandToken {
+  const dashValue = token.match(DASH_SWITCH_VALUE)
+  if (dashValue) return { kind: 'value', value: dashValue[1] }
+  if (process.platform === 'win32') {
+    const slashValue = token.match(SLASH_SWITCH_VALUE)
+    if (slashValue) return { kind: 'value', value: slashValue[1] }
+  }
+  if (DASH_SWITCH.test(token)) return { kind: 'switch' }
+  if (process.platform === 'win32' && SLASH_SWITCH.test(token)) return { kind: 'switch' }
+  return { kind: 'value', value: token }
+}
+
+/**
+ * 值 token 是否形如文件系统路径：含分隔符、以 `~` 开头、或有盘符前缀（含 `C:file` 这种
+ * 盘符相对路径）。只有形如路径的值才进入越界判定 —— 普通参数与裸文件名一律不参与，
+ * 从源头避免把开关、或文件名里的 `$`/`%` 误判成越界路径。
+ */
+function isPathShaped(value: string): boolean {
+  return /[\\/]/.test(value) || value.startsWith('~') || /^[A-Za-z]:/.test(value)
+}
+
+/**
+ * 值 token 是否含「调用点无法静态解析」的 shell 展开：cmd 的 `%VAR%`、POSIX 的 `$VAR`/`${VAR}`。
+ * 这类值只有 shell 真正执行时才成形，因此无法证明它落在沙箱内。
+ *
+ * <p>只在两种位置认定展开，避免把普通文件名里的 `$`/`%` 当成展开（如 `a$config.txt`、
+ * `100%x%y.txt`）：变量引用出现在 token 开头，或该 token 本身是路径形态。</p>
+ */
+function hasShellExpansion(value: string): boolean {
+  const headOrPath = value.startsWith('$') || value.startsWith('%') || isPathShaped(value)
+  if (!headOrPath) return false
+  return /%[A-Za-z_][A-Za-z0-9_]*%/.test(value) || /\$\{?[A-Za-z_]/.test(value)
 }
 
 // ---------------------------------------------------------------------------
@@ -931,13 +1004,15 @@ async function handleSetProject(
   _event: Electron.IpcMainInvokeEvent,
   path: string | null
 ): Promise<{ ok: boolean; projectPath: string | null; error?: string }> {
-  // 清空路径：直接解绑用户手选根，退回按会话分配。
+  const generation = ++projectSelectionGeneration
+  // 此处只更新界面选择；后台会话已绑定的根不受影响。
   if (!path || !path.trim()) {
     userSelectedRoot = null
     sandboxPolicy.resetGrant()
     return { ok: true, projectPath: null }
   }
   const res = await validateUserRoot(path)
+  if (generation !== projectSelectionGeneration) return { ok: false, projectPath: userSelectedRoot, error: '目录选择已更新' }
   if ('error' in res) {
     // 非法根：保持当前根不变，把错误回给渲染层提示。
     return { ok: false, projectPath: userSelectedRoot, error: res.error }
@@ -1001,19 +1076,26 @@ async function handleSetPermission(
 
 async function handleSetSessionWorkspace(
   _event: Electron.IpcMainInvokeEvent,
-  conversationId: number
+  conversationId: number,
+  requestedRoot?: string | null
 ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }> {
   try {
     if (!Number.isInteger(conversationId)) {
       return { ok: false, path: null, created: false, error: '无效的会话参数' }
     }
-    // 用户已手选项目目录：以用户选择为准，不创建默认工作目录。
-    if (userSelectedRoot) {
-      return { ok: true, path: userSelectedRoot, created: false }
+    // 仅回合开始时可显式重绑；界面选择变化不会改变已绑定的后台会话。
+    if (requestedRoot !== undefined) {
+      if (requestedRoot) {
+        const checked = await validateUserRoot(requestedRoot)
+        if ('error' in checked) throw new Error(checked.error)
+        sessionRoots.set(conversationId, checked.root)
+      } else {
+        sessionRoots.set(conversationId, join(defaultWorkspaceRoot(), String(conversationId)))
+      }
     }
     // 会话 id 为全局自增主键，天然唯一，直接作为目录名隔离各会话。
     const existing = sessionRoots.get(conversationId)
-    const dir = existing ?? join(defaultWorkspaceRoot(), String(conversationId))
+    const dir = existing ?? userSelectedRoot ?? join(defaultWorkspaceRoot(), String(conversationId))
     await mkdir(dir, { recursive: true })
     sessionRoots.set(conversationId, dir)
     return { ok: true, path: dir, created: existing === undefined }
@@ -1283,6 +1365,21 @@ interface RunningCommandEntry {
 /** 会话 → 该会话全部在跑命令。 */
 const runningCommands = new Map<number, Set<RunningCommandEntry>>()
 
+/**
+ * 会话 → 取消代际。用户每次「停止」都会自增，与「当前有没有在跑的命令」无关。
+ *
+ * <p>为什么需要它：命令从 IPC 受理到真正 spawn 之间隔着若干 await（解析沙箱根、
+ * realpath、越界确认对话框），这段时间它还没进 runningCommands，仅靠「枚举在跑的子进程」
+ * 的取消链路看不到它 —— 用户点了停止，这条命令照样会启动。代际把「取消」变成一次单调的
+ * 意图记录：准入时快照代际，spawn 前比对，不一致就不再启动。</p>
+ */
+const cancelGenerationByConversation = new Map<number, number>()
+
+function currentCancelGeneration(conversationId: number | undefined): number {
+  if (typeof conversationId !== 'number') return 0
+  return cancelGenerationByConversation.get(conversationId) ?? 0
+}
+
 function registerRunningCommand(
   conversationId: number | undefined,
   entry: RunningCommandEntry
@@ -1309,6 +1406,11 @@ function unregisterRunningCommand(
  * 0 = 该会话当前没有在跑的命令（正常：回合可能正卡在 LLM 流或审批上）。
  */
 export function killRunningCommandsForConversation(conversationId: number): number {
+  // 无论当前有没有在跑的命令，都推进取消代际：让「已准入但尚未 spawn」的命令也能被这次取消命中。
+  cancelGenerationByConversation.set(
+    conversationId,
+    currentCancelGeneration(conversationId) + 1
+  )
   const set = runningCommands.get(conversationId)
   if (!set || set.size === 0) return 0
   let killed = 0
@@ -1453,6 +1555,10 @@ async function handleRunCommand(
     // 主进程侧硬校验：拦截高危/破坏性命令（独立于前端，作为攻击面兜底）。
     assertCommandSafe(command)
 
+    // 取消可能发生在「准备阶段」（解析沙箱根、realpath、越界确认对话框都是 await）：
+    // 准入时快照取消代际，spawn 前比对一次，用户已停止则这条命令不再启动。
+    const admittedGeneration = currentCancelGeneration(conversationId)
+
     const root = await resolveRootForConversation(conversationId)
     const window = BrowserWindow.fromWebContents(event.sender)
 
@@ -1467,13 +1573,23 @@ async function handleRunCommand(
     // 命令串里的路径也要受沙箱约束（cwd 合规不代表命令内容不越界）。cwd 本身越界时
     // 不再按越界 cwd 解析相对路径，避免把同一次越界重复计入。
     if (!cwdCheck.error) {
-      const escapes = await findEscapingCommandPaths(command, cwdCheck.safePath, root)
-      for (const p of escapes) {
-        checks.push({
-          target: p,
-          kind: 'command',
-          denyMessage: `命令被拒绝：包含沙箱范围外的路径 ${p}`
-        })
+      const findings = await findEscapingCommandPaths(command, cwdCheck.safePath, root)
+      for (const f of findings) {
+        checks.push(
+          f.reason === 'dynamic'
+            ? {
+                target: f.target,
+                kind: 'command',
+                // 落点静态不可知：不交给 authorize 重解析，直接把扫描结论带成违规。
+                unresolvable: true,
+                denyMessage: `${UNRESOLVABLE_TARGET_ERROR}：${f.target}`
+              }
+            : {
+                target: f.target,
+                kind: 'command',
+                denyMessage: `命令被拒绝：包含沙箱范围外的路径 ${f.target}`
+              }
+        )
       }
     }
 
@@ -1487,6 +1603,16 @@ async function handleRunCommand(
       Math.max(rawTimeout, MIN_COMMAND_TIMEOUT_MS),
       MAX_COMMAND_TIMEOUT_MS
     )
+
+    // spawn 前的最后一道门：准备期间若用户已停止，这条命令不再启动。
+    // 与 execWithTimeout 之间没有 await，因此这里通过就必然先于 spawn 生效。
+    if (currentCancelGeneration(conversationId) !== admittedGeneration) {
+      return JSON.stringify({
+        stdout: '',
+        stderr: '[Process terminated: user cancelled]',
+        exitCode: null
+      })
+    }
 
     const result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
 
@@ -1734,27 +1860,53 @@ export async function resolveProjectRootForConversation(
 }
 
 /**
- * 供 MCP 只读工具复用：按会话解析沙箱根，并校验目标路径是否可读。
- * 返回 `null` 表示放行，返回字符串为拒绝原因。
+ * 只读路径授权结果：放行时携带「已规范化、已解析符号链接」的绝对路径。
  *
- * 语义与文件工具保持一致：readonly/standard 档越界即拒绝；full 档放行。
- * （这里不做越界交互确认——只读误判成本低，且每次检索都弹窗会淹没用户。）
+ * <p>放行时必须把这份路径交给调用方去执行，而不是只回一个「可以」——
+ * 「被检查的路径」与「实际使用的路径」必须是同一个值。</p>
+ */
+export type ReadPathAuthorization =
+  | { ok: true; resolvedPath: string }
+  | { ok: false; error: string }
+
+/**
+ * 供 MCP 只读工具复用：按会话解析沙箱根，并校验目标路径是否可读。
+ *
+ * <p>语义与文件工具保持一致：readonly/standard 档越界即拒绝；full 档放行。
+ * （这里不做越界交互确认——只读误判成本低，且每次检索都弹窗会淹没用户。）</p>
  */
 export async function authorizeReadPathForConversation(
   conversationId: number | undefined,
   target: string
-): Promise<string | null> {
+): Promise<ReadPathAuthorization> {
   let root: string
   try {
     root = await resolveRootForConversation(conversationId)
   } catch (e) {
-    return e instanceof Error ? e.message : String(e)
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
   const absPath = resolveInProject(root, target)
   const res = await checkPathInScope(root, absPath, 'read')
-  if (res.error === null) return null
-  if (sandboxPolicy.permission === 'full') return null
-  return res.error
+  if (res.error === null || sandboxPolicy.permission === 'full') {
+    return { ok: true, resolvedPath: res.safePath }
+  }
+  return { ok: false, error: res.error }
+}
+
+/**
+ * MCP 子进程的起始目录（沙箱基目录）：用户手选根优先，否则默认工作目录根。
+ * 与文件沙箱同源，避免子进程从 Electron 进程 cwd 解析相对路径而落到项目之外。
+ */
+export function sandboxBaseDir(): string {
+  const dir = userSelectedRoot ?? defaultWorkspaceRoot()
+  // 子进程 cwd 必须真实存在，否则 spawn 直接 ENOENT（首启 / 未选文件夹时该目录还没被建）。
+  // 与 resolveRootForConversation 一样按需递归创建，保证「返回的路径一定可用」。
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch {
+    /* 无法创建时保持原路径，交由 spawn 报错并让上层降级 */
+  }
+  return dir
 }
 
 /**

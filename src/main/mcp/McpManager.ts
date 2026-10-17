@@ -3,7 +3,11 @@ import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { McpClient, type McpToolDef } from './McpClient'
-import { authorizeReadPathForConversation, resolveProjectRootForConversation } from '../ipc/fileHandlers'
+import {
+  authorizeReadPathForConversation,
+  resolveProjectRootForConversation,
+  sandboxBaseDir
+} from '../ipc/fileHandlers'
 import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/types'
 
 /** 配置里声明的单个 server。 */
@@ -192,7 +196,9 @@ export class McpManager {
         resolved,
         cfg.args ?? [],
         serverName,
-        this.needsShell(resolved, cfg.shell)
+        this.needsShell(resolved, cfg.shell),
+        // 子进程起始目录固定为沙箱基目录：相对路径不再落到 Electron 进程 cwd。
+        sandboxBaseDir()
       )
       try {
         await client.start()
@@ -377,23 +383,42 @@ export class McpManager {
       return { success: false, error: `子工具 ${toolName} 被本地策略拒绝执行` }
     }
 
-    // 根约束：只读工具必须落在会话沙箱根内，否则会比自研 read_file 更宽（能搜全盘）。
+    // 无会话上下文时无法确定可读范围：fail-closed 直接拒绝，而不是退化成子进程默认 cwd。
     if (conversationId === undefined) {
       return { success: false, error: '缺少会话上下文，无法确定可读范围，已拒绝该检索' }
     }
-    let effectiveArgs = args
-    const presentPathKeys = PATH_ARG_KEYS.filter((k) => typeof args[k] === 'string')
+    // 根约束 + 路径归一：只读工具必须落在会话沙箱根内。
+    // 关键：把每个已给的路径参数改写为「授权时那份规范化绝对路径」再执行 ——
+    // 检查用路径与执行用路径必须是同一个值。否则 `{"path":"."}` 能通过校验，
+    // 却让 MCP server 按它自己的 cwd（Electron 进程 cwd）解析 "."，读到沙箱之外。
+    const effectiveArgs: Record<string, unknown> = { ...args }
+    const properties = (def.inputSchema?.properties ?? {}) as Record<string, unknown>
+    // 未声明的字段既不能满足根约束，也不能交给不同 parser 自行解释。
+    const unknownKey = Object.keys(args).find((k) => !Object.prototype.hasOwnProperty.call(properties, k))
+    if (unknownKey) return { success: false, error: `参数校验失败：未知参数 ${unknownKey}` }
+    const declaredPathKeys = PATH_ARG_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(properties, k))
+    const invalidPathKey = declaredPathKeys.find((k) => args[k] != null && typeof args[k] !== 'string')
+    if (invalidPathKey) return { success: false, error: `参数 ${invalidPathKey} 必须为路径字符串` }
+    const presentPathKeys = declaredPathKeys.filter((k) => typeof args[k] === 'string' && (args[k] as string).trim() !== '')
     for (const k of presentPathKeys) {
-      const err = await authorizeReadPathForConversation(conversationId, args[k] as string)
-      if (err) return { success: false, error: `路径超出可用范围：${err}` }
+      const auth = await authorizeReadPathForConversation(conversationId, args[k] as string)
+      if (!auth.ok) return { success: false, error: `路径超出可用范围：${auth.error}` }
+      effectiveArgs[k] = auth.resolvedPath
     }
     // 未给路径但工具声明了某个"路径类"参数：默认注入项目根，避免落到 Electron 的进程 cwd。
     const injectKey = pathArgKeyOf(def.inputSchema)
+    // null/空白路径也必须变成确定的会话根，不能让 server 采用进程 cwd。
+    for (const key of declaredPathKeys) {
+      if (key in effectiveArgs && !presentPathKeys.includes(key)) delete effectiveArgs[key]
+    }
     if (presentPathKeys.length === 0 && injectKey) {
       try {
-        effectiveArgs = { ...args, [injectKey]: await resolveProjectRootForConversation(conversationId) }
-      } catch {
-        /* 取根失败则不注入，交给 server 默认行为 */
+        effectiveArgs[injectKey] = await resolveProjectRootForConversation(conversationId)
+      } catch (e) {
+        // 取根失败**不能**放任转发：此时没有可施加的沙箱根，server 会按它自己的
+        // cwd 解析路径，等于在沙箱外检索。与下方"无路径类参数"分支同一口径：fail-closed。
+        console.warn(`[mcp:${server}] ${toolName} 会话根目录不可用，已拒绝执行:`, e)
+        return { success: false, error: '会话根目录不可用，无法施加沙箱约束，已拒绝执行' }
       }
     } else if (presentPathKeys.length === 0 && !injectKey) {
       // 理论不可达：直出前已要求"必须声明路径类参数"。留作防御性断言——fail-closed。

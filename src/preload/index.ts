@@ -145,9 +145,10 @@ const nova = {
     ipcRenderer.invoke('sandbox:get-permission'),
 
   setSessionWorkspace: (
-    conversationId: number
+    conversationId: number,
+    projectPath?: string | null
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }> =>
-    ipcRenderer.invoke('sandbox:set-session-workspace', conversationId),
+    ipcRenderer.invoke('sandbox:set-session-workspace', conversationId, projectPath),
 
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
@@ -221,6 +222,8 @@ const nova = {
 
   // Bearer token 安全存储（主进程 safeStorage 加密），renderer 通过 IPC 存取
   tokenStore: {
+    replace: (access: string | null, refresh: string | null): Promise<void> =>
+      ipcRenderer.invoke('token:replace', access, refresh),
     getAccess: (): Promise<string | null> => ipcRenderer.invoke('token:get-access'),
     setAccess: (token: string | null): Promise<void> => ipcRenderer.invoke('token:set-access', token),
     getRefresh: (): Promise<string | null> => ipcRenderer.invoke('token:get-refresh'),
@@ -286,6 +289,12 @@ const nova = {
     toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggle-devtools'),
     /** 在系统文件管理器中打开日志目录（用户数据目录），返回错误串（空串表示成功）。 */
     openLogs: (): Promise<string> => ipcRenderer.invoke('app:open-logs'),
+    /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
+    quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
+    /** 关窗确认已接住：渲染层摆出确认框后调用，主进程据此撤掉 ACK 前的无响应兜底。 */
+    quitAck: (): Promise<void> => ipcRenderer.invoke('app:quit-ack'),
+    /** 关窗确认被用户取消：主进程据此撤掉本次关闭与兜底定时器。 */
+    cancelQuit: (): Promise<void> => ipcRenderer.invoke('app:cancel-quit'),
     /** 取应用版本号。 */
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version')
   }

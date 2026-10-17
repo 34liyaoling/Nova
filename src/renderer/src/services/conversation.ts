@@ -38,11 +38,12 @@ export async function getConversations(projectPath?: string): Promise<Conversati
  */
 export async function getConversationDetail(
   id: number,
-  params?: { pageSize?: number; before?: string }
+  params?: { pageSize?: number; before?: string; beforeId?: number }
 ): Promise<ConversationDetail> {
   const searchParams = new URLSearchParams()
   searchParams.set('pageSize', String(params?.pageSize ?? DEFAULTS.PAGE_SIZE))
   if (params?.before) searchParams.set('before', params.before)
+  if (params?.beforeId != null) searchParams.set('beforeId', String(params.beforeId))
 
   return apiGet<ConversationDetail>(
     `${API_BASE_URL}/conversations/${id}?${searchParams.toString()}`

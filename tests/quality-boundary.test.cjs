@@ -1,0 +1,89 @@
+'use strict'
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { createRequire } = require('node:module')
+const projectRequire = createRequire(path.resolve(__dirname, '../package.json'))
+const ts = projectRequire('typescript')
+const { load, deferred, tick } = projectRequire('./tests/helpers/load-ts.cjs')
+
+test('background conversation tools must retain their own selected project', async () => {
+  const sourcePath = path.resolve(__dirname, '../src/main/ipc/fileHandlers.ts')
+  const source = fs.readFileSync(sourcePath, 'utf8') + '\nexports.reviewSetProject = handleSetProject;\nexports.reviewRead = handleReadFile;\nexports.reviewBind = handleSetSessionWorkspace;\n'
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const reads = []
+  const mocks = {
+    'fs/promises': {
+      mkdir: async () => {}, stat: async () => ({ isDirectory: () => true }),
+      realpath: async p => p,
+      readFile: async p => { reads.push(p); return 'mock content' }
+    },
+    fs: { existsSync: () => false },
+    electron: { app: { getPath: () => 'D:\\mock-userdata' },
+      BrowserWindow: { fromWebContents: () => null }, dialog: {}, ipcMain: {} },
+    path: require('node:path'), os: require('node:os'), child_process: {}
+  }
+  const mod = { exports: {} }
+  new Function('require', 'module', 'exports', compiled)(name => {
+    if (!Object.hasOwn(mocks, name)) throw new Error('Unexpected dependency ' + name)
+    return mocks[name]
+  }, mod, mod.exports)
+  const event = { sender: {} }
+  await mod.exports.reviewSetProject(event, 'D:\\project-A')
+  await mod.exports.reviewRead(event, 'src\\config.ts', 101)
+  // Actual selectConversation synchronizes project B through the same set-project IPC.
+  await mod.exports.reviewSetProject(event, 'D:\\project-B')
+  const result = await mod.exports.reviewRead(event, 'src\\config.ts', 101)
+  console.log('conversation 101 reads:', reads, 'success:', result.success)
+  assert.equal(reads[1], reads[0], 'Conversation A must retain project A after switching the UI to project B')
+  await mod.exports.reviewBind(event, 202)
+  await mod.exports.reviewRead(event, 'src\\config.ts', 202)
+  assert.equal(reads[2], 'D:\\project-B\\src\\config.ts')
+  await mod.exports.reviewRead(event, 'src\\config.ts', 101)
+  assert.equal(reads[3], reads[0])
+  const unscoped = await mod.exports.reviewRead(event, 'src\\config.ts')
+  assert.equal(unscoped.success, false)
+  await mod.exports.reviewBind(event, 303, null)
+  await mod.exports.reviewRead(event, 'src\\config.ts', 303)
+  assert.match(reads[4], /work-mode-projects[\\/]303[\\/]/)
+  await mod.exports.reviewBind(event, 101, null)
+  await mod.exports.reviewRead(event, 'src\\config.ts', 101)
+  assert.match(reads[5], /work-mode-projects[\\/]101[\\/]/)
+
+})
+
+test('late conversation list responses must not restore a previous account after reset', async () => {
+  const oldResponse = deferred()
+  const constants = { API_BASE_URL: 'https://test.invalid/api', DEFAULTS: { PAGE_SIZE: 20 },
+    STORAGE_KEYS: { ACCESS_TOKEN: 'access', REFRESH_TOKEN: 'refresh' } }
+  const window = { nova: { isElectron: true, tokenStore: {
+    getAccess: async () => 'old-access', getRefresh: async () => 'old-refresh', replace: async () => {}
+  } }, dispatchEvent: () => {} }
+  const globals = { window, fetch: () => oldResponse.promise }
+  const tokens = load('src/renderer/src/services/tokenStore.ts', { '@/utils/constants': constants }, globals)
+  const api = load('src/renderer/src/services/api.ts', { '@/utils/constants': constants, './tokenStore': tokens }, globals)
+  const conversations = load('src/renderer/src/services/conversation.ts', {
+    '@/utils/constants': constants, './api': api, './sse': {}
+  }, globals)
+  const store = load('src/renderer/src/stores/conversationStore.ts', {
+    zustand: projectRequire('zustand'),
+    '@/services/conversation': conversations,
+    '@/utils/constants': constants,
+    '@/utils/runDuration': {}, '@/stores/workspaceStore': {},
+    '@/services/api': api
+  }).useConversationStore
+  const pending = store.getState().loadConversations()
+  await tick()
+  await tokens.clearTokens()
+  store.getState().reset()
+  await tokens.setTokens('new-account-access', 'new-account-refresh')
+  oldResponse.resolve(new Response(JSON.stringify([{ id: 101, title: 'Previous account private task', userId: 1 }]), {
+    headers: { 'Content-Type': 'application/json' }
+  }))
+  await pending
+  console.log('list after account reset:', store.getState().conversations)
+  assert.deepEqual(store.getState().conversations, [], 'Old account responses must stay discarded after reset')
+})

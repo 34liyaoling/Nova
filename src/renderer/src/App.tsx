@@ -110,7 +110,12 @@ function MainApp(): JSX.Element {
   // ── 关窗确认（取消链路的一环） ──────────────────────────────────────────
   // 主进程 intercept close 后询问这里：有活跃任务 → 弹确认框，用户确认后
   // 逐会话 cancelStream（杀本地工具 + 后端落库 interrupted）再放行退出；
-  // 零任务 → 直接放行。主进程侧有 5s 无响应超时兜底，渲染层崩溃也关得掉。
+  // 零任务 → 直接放行。
+  //
+  // 弹框前先回报 app:quit-ack：主进程那个 5s 兜底只用于「渲染层没接住询问」
+  // （崩溃/卡死到连这条消息都没收到），一旦接住就该归用户慢慢决定 —— 不 ACK
+  // 的话，用户看确认框超过 5s 会被超时直接关窗。ACK 之后主进程改由存活信号
+  // （render-process-gone / unresponsive）兜「用户决策前渲染层挂掉」。
   const [quitConfirmOpen, setQuitConfirmOpen] = useState(false)
   useEffect(() => {
     if (!window.nova?.isElectron) return
@@ -118,8 +123,10 @@ function MainApp(): JSX.Element {
       const activeCount = Object.values(useChatStore.getState().runs).filter(
         (r) => r.isStreaming
       ).length
-      if (activeCount > 0) setQuitConfirmOpen(true)
-      else void window.nova.app.quit()
+      if (activeCount > 0) {
+        setQuitConfirmOpen(true)
+        void window.nova.app.quitAck()
+      } else void window.nova.app.quit()
     })
   }, [])
 
@@ -134,6 +141,13 @@ function MainApp(): JSX.Element {
       activeIds.map((id) => useChatStore.getState().cancelStream(id))
     )
     await window.nova.app.quit()
+  }
+
+  // 用户放弃退出：关掉确认框，并回报主进程撤掉这次的关闭与兜底定时器。
+  // 不回报的话，主进程那个 5s 超时仍会到点关窗 —— 「取消」等于没生效。
+  const handleQuitCancel = (): void => {
+    setQuitConfirmOpen(false)
+    void window.nova.app.cancelQuit()
   }
 
   // ── 窄窗口下自动收拢两侧栏 ──────────────────────────────────────────────
@@ -230,7 +244,7 @@ function MainApp(): JSX.Element {
       {/* 关窗确认：有任务在跑时拦截退出（见 onConfirmQuit 订阅） */}
       <Modal
         isOpen={quitConfirmOpen}
-        onClose={() => setQuitConfirmOpen(false)}
+        onClose={handleQuitCancel}
         title="退出确认"
       >
         <div className="flex flex-col gap-4">
@@ -240,7 +254,7 @@ function MainApp(): JSX.Element {
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setQuitConfirmOpen(false)}
+              onClick={handleQuitCancel}
               className="rounded-md border border-border bg-card px-3 py-1.5 text-sm text-foreground shadow-elevation-1 transition-colors hover:border-primary/40 hover:bg-accent/50"
             >
               取消

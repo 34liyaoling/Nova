@@ -45,7 +45,7 @@ export interface SendMessageOptions {
   mode?: string
   model?: string
   tools?: ToolDefinition[]
-  projectPath?: string
+  projectPath?: string | null
   activeFiles?: ActiveFile[]
   /**
    * 本轮随消息上行的图片（已压缩）。
@@ -513,7 +513,7 @@ async function createConversationForFirstMessage(
     model: options?.model,
     // 建会话时带上手选文件夹（后端按它做空会话复用归组）；本轮实际的 projectPath
     // 由 ensureSessionWorkspace 解析，可能落在按会话分配的目录上。
-    projectPath: options?.projectPath,
+    projectPath: options?.projectPath ?? undefined,
   })
   // 立刻选中：currentConversation 是乐观消息与流式渲染的落点，不能停在空态。
   await conversationStore.selectConversation(conversation.id)
@@ -1074,8 +1074,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 0b. 解析本会话的有效工作目录（幂等申请/复用）。后端 system prompt 的工作目录注入
     //     取的是请求里的 projectPath 而非会话记录，所以每次发消息都要带上，统一在这里算。
     const effectiveProjectPath =
-      (await useWorkspaceStore.getState().ensureSessionWorkspace(id)) ??
-      options?.projectPath
+      (await useWorkspaceStore.getState().ensureSessionWorkspace(id, options?.projectPath)) ??
+      options?.projectPath ?? undefined
 
     // 0c. 新一轮开始：清空主进程文件变更追踪与渲染层卡片状态。
     //     追踪表只增不清会把上一轮文件累积进本轮卡片，且旧 oldContent 会让 diff 失真；
@@ -1215,6 +1215,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   backtrackStream: async (conversationId, checkpointId, options) => {
     // 捕获运行态代次：await 期间登出则本轮全部作废（见 runsEpoch）。
     const epoch = runsEpoch
+    await useWorkspaceStore.getState().ensureSessionWorkspace(conversationId)
     // 0. 回溯 = 新一轮续写，文件变更追踪同样归零，卡片只统计分叉后的本轮。
     await useConversationStore.getState().clearFileChanges(conversationId)
 
