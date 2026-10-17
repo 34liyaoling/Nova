@@ -1,6 +1,6 @@
 import { API_BASE_URL } from '@/utils/constants'
 import { refreshOnceForAuthRetry } from '@/services/api'
-import { getAccessToken } from '@/services/tokenStore'
+import { getAccessToken, getAuthGeneration } from '@/services/tokenStore'
 import type { SSEEvent, SendMessageRequest } from '@shared/types'
 
 /** SSE 空闲超时：连续这么久没收到任何字节（含服务端 comment 心跳）即判定连接已死。
@@ -164,6 +164,8 @@ export async function streamSSE(
 ): Promise<void> {
   let response: Response
   let refreshed = false
+  const generation = getAuthGeneration()
+  let requestAccessToken: string | null = null
 
   // 裸 fetch + Bearer token。401/403（长时间闲置导致 access token 过期）时续期一次再重试，
   // 对齐 apiFetch 的自动续期行为，避免流式聊天直接 401。
@@ -171,6 +173,8 @@ export async function streamSSE(
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       const accessToken = await getAccessToken()
+      if (signal?.aborted || generation !== getAuthGeneration()) return
+      requestAccessToken = accessToken
       if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`
       response = await fetch(url, {
         method: 'POST',
@@ -191,7 +195,8 @@ export async function streamSSE(
       // 续期核心（与 apiFetch 同一份）：刷新一次，失败即登出。
       // 此处不再自行 dispatchAuthLogout —— 核心已按「是否本来持有 refreshToken」
       // 决定是否广播 auth:session-expired（旧实现漏了这一分支，与普通请求不一致）。
-      const refreshedOnce = await refreshOnceForAuthRetry()
+      if (generation !== getAuthGeneration()) return
+      const refreshedOnce = await refreshOnceForAuthRetry(requestAccessToken)
       if (refreshedOnce.ok) {
         refreshed = true
         continue // 重试一次
@@ -209,6 +214,10 @@ export async function streamSSE(
     return
   }
 
+  if (signal?.aborted || generation !== getAuthGeneration()) {
+    await response.body?.cancel().catch(() => {})
+    return
+  }
   const stream = response.body
   if (!stream) {
     callbacks.onError?.('No response body received from server')

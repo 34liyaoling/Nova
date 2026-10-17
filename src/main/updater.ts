@@ -108,16 +108,46 @@ function currentStatus(): UpdateStatus {
 // ---------------------------------------------------------------------------
 
 /**
- * 从 update-available 事件里推导静态源根目录：electron-updater 回传的 file.url
- * 是完整地址（feed base + 文件名），去掉文件名即 base —— 与 electron-builder.yml
- * 的 publish.url 同源，避免在代码里硬编码第二份 URL（单一事实来源）。
+ * 更新静态源根地址（含尾斜杠）—— policy.json 与 latest.yml 同目录。
+ *
+ * 旧实现从 update-available 的 file.url 反推：manifest 里的文件名允许是**相对路径**
+ * （electron-builder 默认写法，如 `Nova-Setup-1.0.1.exe`），按最后一个 '/' 截断会得到 null，
+ * 于是整份策略（minVersion / 维护开关 / 公告）被静默跳过，且上一轮残留的 policy 继续生效。
+ *
+ * 改为读 electron-updater 自己那份配置：打包态 `resources/app-update.yml`，
+ * dev 联调 `dev-app-update.yml`。它就是 electron-builder publish.url 的落地副本 ——
+ * 真正的单一事实来源，不必在代码里硬编码第二份 URL，也不受清单书写格式影响。
  */
-function deriveBaseUrl(updateInfo: { files?: Array<{ url?: string }> }): string | null {
-  const url = updateInfo.files?.[0]?.url
-  if (!url) return null
-  const idx = url.lastIndexOf('/')
-  if (idx <= 0) return null
-  return url.slice(0, idx + 1) // 含尾斜杠
+function resolveUpdateBaseUrl(): string | null {
+  const candidates: string[] = []
+  if (DEV_UPDATE_ENABLED && !app.isPackaged) {
+    candidates.push(join(app.getAppPath(), 'dev-app-update.yml'))
+  }
+  candidates.push(join(process.resourcesPath, 'app-update.yml'))
+  for (const file of candidates) {
+    const url = readTopLevelUrlScalar(file)
+    if (url) return url.endsWith('/') ? url : `${url}/`
+  }
+  console.warn('[updater] 未找到更新源配置（app-update.yml / dev-app-update.yml）')
+  return null
+}
+
+/**
+ * 从 electron-updater 生成的 YAML 里读顶层 `url` 标量。
+ * 该文件由构建工具产出、形状固定（generic provider 的 url 恒在顶层），
+ * 因此只做定向取值，不为一行配置引入 YAML 运行时依赖。
+ */
+function readTopLevelUrlScalar(file: string): string | null {
+  try {
+    if (!existsSync(file)) return null
+    for (const raw of readFileSync(file, 'utf-8').split(/\r?\n/)) {
+      const m = /^url:\s*(['"]?)([^'"\s#]+)\1\s*(?:#.*)?$/.exec(raw.trim())
+      if (m && m[2]) return m[2]
+    }
+  } catch (e: unknown) {
+    console.warn('[updater] 读取更新源配置失败:', file, e)
+  }
+  return null
 }
 
 /**
@@ -219,10 +249,16 @@ function scheduleNextCheck(delayMs?: number): void {
   // 不 unref：主进程常驻，timer 挂着即可
 }
 
-/** 退避重试（仅自动检查）：1/4/15min，用尽后等下个定时周期。 */
+/**
+ * 退避重试（仅自动检查）：1/4/15min，用尽后回落到常规周期。
+ *
+ * <p>关键：退避用尽**不等于**停止检查 —— 那时必须排下一次常规周期检查，
+ * 否则一次连续失败就把自动更新永久停摆（L1：周期检查的每个终点都要续上下一次）。</p>
+ */
 function scheduleRetry(): void {
   if (retryCount >= RETRY_DELAYS_MS.length) {
-    console.warn('[updater] 自动检查连续失败，等待下个定时周期')
+    console.warn('[updater] 自动检查连续失败，回落到常规周期检查')
+    scheduleNextCheck()
     return
   }
   if (retryTimer) clearTimeout(retryTimer)
@@ -242,6 +278,19 @@ async function checkDiskSpace(neededBytes: number): Promise<boolean> {
 
 async function doCheck(source: CheckSource): Promise<void> {
   if (!canUpdate() || checking) return
+
+  // 终态守卫：「已下载待安装」是终态。轮询回落到此态会广播 checking（随后拿到
+  // update-available），把 downloaded 覆盖成 checking/available —— 而 installNow 只在
+  // downloaded 态生效，于是「立即安装」被静默作废。下载中同理：重新检查会与进行中的
+  // 下载并发、重复拉同一版本。
+  // 守卫放在状态机入口，而不是在 scheduleNextCheck 里清定时器 —— 后者治标不治本。
+  if (status.phase === 'downloaded' || status.phase === 'downloading') {
+    // 仍要续上下一次：用户可能一直留着应用（既不安装也不忽略），
+    // 等他用「忽略此版本」把状态推回 up-to-date 后，下个周期必须照常检查。
+    scheduleNextCheck()
+    return
+  }
+
   currentSource = source
   checking = true
   retryCount = source === 'auto' ? retryCount : 0
@@ -269,14 +318,23 @@ function handleUpdateAvailable(version: string, notes?: string): void {
   }
 
   if (!mandatory && version === prefs.ignoredVersion) {
-    // 可选更新且用户已忽略该版本：静默，不打扰（强制更新不受忽略影响）
+    // 可选更新且用户已忽略该版本：静默，不打扰（强制更新不受忽略影响）。
+    // 仍要续下一次周期检查 —— 「忽略这个版本」不等于「不要再看了」。
     broadcast({ phase: 'up-to-date', version: app.getVersion() })
+    scheduleNextCheck()
     return
   }
 
   broadcast({ phase: 'available', version, mandatory, notes })
-  // 强制：直接开始下载，不给「不更新」选项（§4.4）
-  if (mandatory) void startDownload()
+  if (mandatory) {
+    // 强制：直接开始下载，不给「不更新」选项（§4.4）。
+    // 不排下一次周期检查：下载链路自己会产出进度/完成/失败事件，失败由 error 分支续期，
+    // 此处再排会与下载并发，重复拉同一版本。
+    void startDownload()
+  } else {
+    // 可选：仅提示、等用户决定。仍须续下一次周期检查，否则一次可选更新就把自动检查断掉。
+    scheduleNextCheck()
+  }
 }
 
 /** 最近一次 update-available 的清单引用（取安装包 size 做磁盘预检用）。 */
@@ -292,6 +350,9 @@ async function startDownload(): Promise<void> {
         message: '磁盘空间不足，无法下载更新。请清理磁盘后重试。',
         retriable: true
       })
+      // 直接广播错误、不发 autoUpdater 'error' 事件 —— 若不在此续期，检查循环会就此停摆。
+      // 磁盘可能被清理，下一个周期仍有意义。
+      scheduleNextCheck()
       return
     }
     await autoUpdater.downloadUpdate()
@@ -338,13 +399,17 @@ export function initUpdater(): void {
   autoUpdater.on('update-available', (info) => {
     retryCount = 0
     lastUpdateInfo = info as { files?: Array<{ size?: number }>; version: string }
-    const baseUrl = deriveBaseUrl(info)
+    const baseUrl = resolveUpdateBaseUrl()
     if (!baseUrl) {
-      console.warn('[updater] 无法推导更新源地址，按无策略处理')
+      // 源地址不可得：显式降级为「无策略」，并清掉上一轮残留的 policy。
+      // 残留会让旧的 minVersion / 维护开关继续对新清单生效 —— 错配且不可见。
+      policy = null
       handleUpdateAvailable(info.version, undefined)
       return
     }
     void fetchPolicy(baseUrl).then((p) => {
+      // 取不到有效策略（缺失 / 非 JSON / schema 不合法 / 验签不通过）时同样显式清空，
+      // 语义是「本轮无策略 = 永不强推」，而不是沿用旧值。
       policy = p
       handleUpdateAvailable(info.version, p?.announcement?.body)
     })

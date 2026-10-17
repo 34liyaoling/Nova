@@ -13,6 +13,45 @@ import { STORAGE_KEYS } from '@/utils/constants'
 
 let cachedAccess: string | null | undefined
 let cachedRefresh: string | null | undefined
+let authGeneration = 0
+let writes: Promise<void> = Promise.resolve()
+
+export function getAuthGeneration(): number { return authGeneration }
+
+/** 退出开始时立即使在途续期失效，仍保留凭证供服务端吊销请求使用。 */
+export function invalidateAuthSession(): number { return ++authGeneration }
+
+function enqueueWrite(action: () => Promise<void>): Promise<void> {
+  const next = writes.then(action)
+  writes = next.catch(() => {})
+  return next
+}
+
+async function persistPair(access: string | null, refresh: string | null): Promise<void> {
+  if (hasSafeStorage()) {
+    await window.nova.tokenStore.replace(access, refresh)
+  } else {
+    if (access) localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, access)
+    else localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN)
+    localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
+  }
+}
+
+export async function setTokens(access: string, refresh: string): Promise<void> {
+  ++authGeneration
+  cachedAccess = access
+  cachedRefresh = refresh
+  await enqueueWrite(() => persistPair(access, refresh))
+}
+
+export async function updateTokensIfCurrent(generation: number, previousRefresh: string,
+                                          access: string, refresh: string): Promise<boolean> {
+  if (generation !== authGeneration || cachedRefresh !== previousRefresh) return false
+  cachedAccess = access
+  cachedRefresh = refresh
+  await enqueueWrite(() => persistPair(access, refresh))
+  return generation === authGeneration
+}
 
 function hasSafeStorage(): boolean {
   return (
@@ -41,47 +80,25 @@ async function loadTokens(): Promise<{ access: string | null; refresh: string | 
 
 export async function getAccessToken(): Promise<string | null> {
   if (cachedAccess === undefined) {
-    cachedAccess = (await loadTokens()).access
+    const generation = authGeneration
+    const tokens = await loadTokens()
+    if (generation === authGeneration && cachedAccess === undefined) cachedAccess = tokens.access
   }
-  return cachedAccess
+  return cachedAccess ?? null
 }
 
 export async function getRefreshToken(): Promise<string | null> {
   if (cachedRefresh === undefined) {
-    cachedRefresh = (await loadTokens()).refresh
+    const generation = authGeneration
+    const tokens = await loadTokens()
+    if (generation === authGeneration && cachedRefresh === undefined) cachedRefresh = tokens.refresh
   }
-  return cachedRefresh
-}
-
-export async function setAccessToken(token: string | null): Promise<void> {
-  cachedAccess = token
-  if (hasSafeStorage()) {
-    await window.nova.tokenStore.setAccess(token)
-  } else if (token) {
-    localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, token)
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN)
-  }
-}
-
-export async function setRefreshToken(token: string | null): Promise<void> {
-  cachedRefresh = token
-  if (hasSafeStorage()) {
-    await window.nova.tokenStore.setRefresh(token)
-  } else {
-    // 浏览器回退：refresh token 只留在内存（cachedRefresh），不落 localStorage；
-    // 同时保证旧版本残留键被清掉。
-    localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
-  }
+  return cachedRefresh ?? null
 }
 
 export async function clearTokens(): Promise<void> {
+  ++authGeneration
   cachedAccess = null
   cachedRefresh = null
-  if (hasSafeStorage()) {
-    await window.nova.tokenStore.clear()
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN)
-    localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
-  }
+  await enqueueWrite(() => persistPair(null, null))
 }

@@ -1,13 +1,13 @@
 import { API_BASE_URL } from '@/utils/constants'
 import type { UserInfo, RefreshRequest, ApiError } from '@shared/types'
-import { getAccessToken, getRefreshToken, setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
+import { getAccessToken, getRefreshToken, getAuthGeneration, updateTokensIfCurrent, clearTokens } from './tokenStore'
 
 // ---------------------------------------------------------------------------
 // Token refresh state — a shared promise so that concurrent 401s only
 // trigger ONE refresh request at a time.
 // ---------------------------------------------------------------------------
 
-let refreshPromise: Promise<string | null> | null = null
+let refreshFlight: { generation: number; promise: Promise<string | null> } | null = null
 
 /**
  * Attempt to refresh the JWT by calling POST /api/auth/refresh and swap in the
@@ -15,36 +15,36 @@ let refreshPromise: Promise<string | null> | null = null
  * token on success, or `null` on failure. Concurrent callers share the same
  * in-flight promise.
  */
-export async function doRefresh(): Promise<string | null> {
-  if (refreshPromise) return refreshPromise
-
-  const token = await getRefreshToken()
-  if (!token) return null
-
-  refreshPromise = (async (): Promise<string | null> => {
+export function doRefresh(): Promise<string | null> {
+  const generation = getAuthGeneration()
+  if (refreshFlight?.generation === generation) return refreshFlight.promise
+  // 在任何 await 前登记 promise，读取凭证也属于单飞范围。
+  const promise = Promise.resolve().then(async (): Promise<string | null> => {
     try {
+      const token = await getRefreshToken()
+      if (!token || generation !== getAuthGeneration()) return null
       const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: token } satisfies RefreshRequest)
+        body: JSON.stringify({ refreshToken: token } satisfies RefreshRequest),
+        signal: AbortSignal.timeout(30000)
       })
       if (!response.ok) return null
 
       const data: UserInfo = await response.json()
-      if (data.refreshToken) {
-        await setRefreshToken(data.refreshToken)
-        if (data.accessToken) await setAccessToken(data.accessToken)
-        return data.refreshToken
+      if (data.refreshToken && data.accessToken) {
+        const applied = await updateTokensIfCurrent(generation, token, data.accessToken, data.refreshToken)
+        return applied ? data.refreshToken : null
       }
       return null
     } catch {
       return null
     } finally {
-      refreshPromise = null
+      if (refreshFlight?.promise === promise) refreshFlight = null
     }
-  })()
-
-  return refreshPromise
+  })
+  refreshFlight = { generation, promise }
+  return promise
 }
 
 /**
@@ -84,11 +84,19 @@ export interface AuthRetryOutcome {
  *
  * 返回值：`ok=true` → 调用方带上新令牌重试一次；`ok=false` → 已登出，调用方直接失败。
  */
-export async function refreshOnceForAuthRetry(): Promise<AuthRetryOutcome> {
+export async function refreshOnceForAuthRetry(failedAccessToken?: string | null): Promise<AuthRetryOutcome> {
+  const generation = getAuthGeneration()
+  if (failedAccessToken !== undefined) {
+    const current = await getAccessToken()
+    if (generation !== getAuthGeneration()) return { ok: false, expired: false }
+    if (current && current !== failedAccessToken) return { ok: true, expired: false }
+  }
   // 刷新之前先看一眼有没有 refreshToken：有 → 刷新失败即「会话过期」；
   // 没有 → 只是未登录。两者都清 token，但只有前者额外广播过期事件。
   const hadRefreshToken = (await getRefreshToken()) !== null
+  if (generation !== getAuthGeneration()) return { ok: false, expired: false }
   const newToken = await doRefresh()
+  if (generation !== getAuthGeneration()) return { ok: false, expired: false }
   if (newToken !== null) {
     return { ok: true, expired: false }
   }
@@ -174,6 +182,8 @@ export async function apiFetch<T>(
   path: string,
   options: ApiFetchOptions = {}
 ): Promise<T> {
+  const requestGeneration = getAuthGeneration()
+  let requestAccessToken: string | null = null
   const { skipRefresh, textResponse, timeoutMs, headers: customHeaders, ...rest } = options
 
   // 未显式指定 timeoutMs 时套用默认超时；显式传 0 表示禁用超时（沿用 rest.signal）。
@@ -188,6 +198,8 @@ export async function apiFetch<T>(
     // 每次请求都重取 access token 并附加 Authorization: Bearer，保证 refresh 后重试能带上新 token
     const headers = new Headers(baseHeaders)
     const accessToken = await getAccessToken()
+    if (requestGeneration !== getAuthGeneration()) throw new ApiRequestError(401, '登录状态已改变')
+    requestAccessToken = accessToken
     if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
     const signal =
       effectiveTimeoutMs > 0
@@ -213,6 +225,10 @@ export async function apiFetch<T>(
   }
 
   let response = await runFetch()
+  const assertCurrentAccount = (): void => {
+    if (requestGeneration !== getAuthGeneration()) throw new ApiRequestError(401, '登录状态已改变')
+  }
+  assertCurrentAccount()
 
   // ---- 401 / 403 handling: refresh once, then retry ---------------------
   // The backend inconsistently returns 401 for auth endpoints and 403 for
@@ -220,13 +236,14 @@ export async function apiFetch<T>(
   // status codes as potential auth failures and attempt a token refresh.
   if ((response.status === 401 || response.status === 403) && !skipRefresh) {
     // 续期核心（与 streamSSE 同一份）：刷新一次 → 失败即按是否持有 refreshToken 广播登出
-    const refreshed = await refreshOnceForAuthRetry()
+    if (requestGeneration !== getAuthGeneration()) throw new ApiRequestError(401, '登录状态已改变')
+    const refreshed = await refreshOnceForAuthRetry(requestAccessToken)
     if (refreshed.ok) {
       // Retry the original request with the refreshed cookie
       response = await runFetch()
       if (response.status === 401 || response.status === 403) {
         // Still unauthorized after refresh — no more retries (prevent loops)
-        dispatchAuthLogout(true)
+        if (requestGeneration === getAuthGeneration()) dispatchAuthLogout(true)
         throw new ApiRequestError(
           response.status,
           'Authentication failed after token refresh'
@@ -242,6 +259,7 @@ export async function apiFetch<T>(
     let message = `Request failed: ${response.statusText || response.status}`
     let apiError: ApiError | undefined
     const rawBody = await response.text().catch(() => '')
+    assertCurrentAccount()
     if (rawBody) {
       try {
         apiError = JSON.parse(rawBody) as ApiError
@@ -263,17 +281,22 @@ export async function apiFetch<T>(
 
   // ---- Text responses --------------------------------------------------
   if (textResponse) {
-    return (await response.text()) as unknown as T
+    const result = await response.text()
+    assertCurrentAccount()
+    return result as unknown as T
   }
 
   // ---- JSON / void responses ------------------------------------------
   const contentType = response.headers.get('content-type') || ''
   if (contentType.includes('application/json')) {
-    return response.json() as Promise<T>
+    const result = await response.json() as T
+    assertCurrentAccount()
+    return result
   }
 
   // No JSON content-type — try to parse, fall back to text, then void
   const text = await response.text()
+  assertCurrentAccount()
   if (!text) return undefined as unknown as T
   try {
     return JSON.parse(text) as T

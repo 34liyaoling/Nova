@@ -1,14 +1,16 @@
 import { API_BASE_URL } from '@/utils/constants'
 import type { UserInfo, LoginRequest, EmailCodeLoginRequest } from '@shared/types'
 import { apiPost, apiGet } from './api'
-import { setAccessToken, setRefreshToken, clearTokens } from './tokenStore'
+import { setTokens, getAuthGeneration, invalidateAuthSession } from './tokenStore'
 
 /**
  * 认证 / 授权成功后，把 accessToken 与 refreshToken 交给 tokenStore 安全存储。
  */
-async function persistTokens(user: UserInfo): Promise<void> {
-  if (user.accessToken) await setAccessToken(user.accessToken)
-  if (user.refreshToken) await setRefreshToken(user.refreshToken)
+async function persistTokens(user: UserInfo, generation: number): Promise<void> {
+  if (generation !== getAuthGeneration()) throw new Error('登录操作已取消')
+  if (!user.accessToken || !user.refreshToken) throw new Error('登录响应缺少凭证，请重新登录')
+  await setTokens(user.accessToken, user.refreshToken)
+  if (generation + 1 !== getAuthGeneration()) throw new Error('登录操作已取消')
 }
 
 /**
@@ -16,12 +18,13 @@ async function persistTokens(user: UserInfo): Promise<void> {
  * On success, saves accessToken + refreshToken to the secure token store.
  */
 export async function login(body: LoginRequest): Promise<UserInfo> {
+  const generation = invalidateAuthSession()
   const user = await apiPost<UserInfo>(
     `${API_BASE_URL}/auth/login`,
     body,
     { skipRefresh: true }
   )
-  await persistTokens(user)
+  await persistTokens(user, generation)
   return user
 }
 
@@ -41,12 +44,13 @@ export async function sendLoginCode(email: string): Promise<string> {
  * On success, saves accessToken + refreshToken to the secure token store.
  */
 export async function loginByEmailCode(body: EmailCodeLoginRequest): Promise<UserInfo> {
+  const generation = invalidateAuthSession()
   const user = await apiPost<UserInfo>(
     `${API_BASE_URL}/auth/login/email-code`,
     body,
     { skipRefresh: true }
   )
-  await persistTokens(user)
+  await persistTokens(user, generation)
   return user
 }
 
@@ -62,7 +66,7 @@ export async function checkAuth(): Promise<UserInfo> {
 
 /**
  * POST /api/auth/logout
- * Clears the stored tokens on success.
+ * Requests server revocation; authStore owns local cleanup even on failure.
  */
 export async function logout(refreshToken?: string): Promise<void> {
   await apiPost<void>(
@@ -70,7 +74,6 @@ export async function logout(refreshToken?: string): Promise<void> {
     { refreshToken },
     { skipRefresh: true }
   )
-  await clearTokens()
 }
 
 /**

@@ -15,6 +15,19 @@ interface TokenFile {
   refresh: string | null
 }
 
+// 所有读改写共用队列，防止 access / refresh / logout 的磁盘写入相互覆盖。
+let mutationQueue: Promise<void> = Promise.resolve()
+function mutateTokens(update: (tokens: TokenFile) => TokenFile): Promise<void> {
+  const operation = mutationQueue.then(async () => writeTokens(update(await readTokens())))
+  mutationQueue = operation.catch(() => {})
+  return operation
+}
+
+async function readSettledTokens(): Promise<TokenFile> {
+  await mutationQueue
+  return readTokens()
+}
+
 function tokenFilePath(): string {
   return join(app.getPath('userData'), 'auth-tokens.json')
 }
@@ -66,26 +79,25 @@ function decrypt(value: string | null): string | null {
  * 那条链路不经过渲染层，不能走 IPC handler。
  */
 export async function saveTokens(access: string | null, refresh: string | null): Promise<void> {
-  await writeTokens({ access: encrypt(access), refresh: encrypt(refresh) })
+  await mutateTokens(() => ({ access: encrypt(access), refresh: encrypt(refresh) }))
 }
 
 /**
  * 注册 token 存取 IPC handler。必须在 app ready 之后调用（依赖 userData / safeStorage）。
  */
 export function registerTokenStoreHandlers(): void {
-  ipcMain.handle('token:get-access', async () => decrypt((await readTokens()).access))
+  ipcMain.handle('token:get-access', async () => decrypt((await readSettledTokens()).access))
   ipcMain.handle('token:set-access', async (_e, token: string | null) => {
-    const tokens = await readTokens()
-    tokens.access = encrypt(token)
-    await writeTokens(tokens)
+    await mutateTokens(tokens => ({ ...tokens, access: encrypt(token) }))
   })
-  ipcMain.handle('token:get-refresh', async () => decrypt((await readTokens()).refresh))
+  ipcMain.handle('token:get-refresh', async () => decrypt((await readSettledTokens()).refresh))
   ipcMain.handle('token:set-refresh', async (_e, token: string | null) => {
-    const tokens = await readTokens()
-    tokens.refresh = encrypt(token)
-    await writeTokens(tokens)
+    await mutateTokens(tokens => ({ ...tokens, refresh: encrypt(token) }))
+  })
+  ipcMain.handle('token:replace', async (_e, access: string | null, refresh: string | null) => {
+    await saveTokens(access, refresh)
   })
   ipcMain.handle('token:clear', async () => {
-    await writeTokens({ access: null, refresh: null })
+    await saveTokens(null, null)
   })
 }

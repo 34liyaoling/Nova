@@ -60,7 +60,12 @@ export class McpClient {
      * 是否经 shell 启动。Windows 上 `npx` 是 `.cmd` 批处理，`shell:false` 会 ENOENT；
      * 而 `uvx` 是真 `.exe` 不需要。由上层按命令形态决定（见 McpManager.needsShell）。
      */
-    private readonly useShell = false
+    private readonly useShell = false,
+    /**
+     * 子进程起始目录。由上层传入沙箱基目录，使 server 内部按相对路径解析时
+     * 也落在沙箱内，而不是从 Electron 进程 cwd 出发。
+     */
+    private readonly cwd?: string
   ) {}
 
   get isReady(): boolean {
@@ -72,7 +77,8 @@ export class McpClient {
     this.child = spawn(this.command, this.useShell ? this.args.map(quoteForShell) : this.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      shell: this.useShell
+      shell: this.useShell,
+      cwd: this.cwd
     })
     this.child.stdout.setEncoding('utf-8')
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk))

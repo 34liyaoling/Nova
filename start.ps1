@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   Nova 桌面端本地启动脚本（dev :5173 + Electron）
 

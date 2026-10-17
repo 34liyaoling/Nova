@@ -45,11 +45,11 @@ export interface WorkspaceState {
   replaceModel: (model: ModelInfo) => void
   setSystem: (code: string) => void
   /**
-   * 确保当前会话有可用的工作目录：向主进程申请该会话的有效沙箱根（用户手选根优先，
-   * 否则按会话 id 分配隔离目录）。返回本次发消息应下发的 projectPath。
+   * 确保会话有已绑定的执行根；显式 projectPath 在回合开始时重绑，null 改用自动目录。
+   * 未指定路径时复用会话绑定。返回本次消息应下发的 projectPath。
    * 每次都问主进程，不在前端缓存，避免第二个会话复用第一个会话的目录。
    */
-  ensureSessionWorkspace: (conversationId: number) => Promise<string | undefined>
+  ensureSessionWorkspace: (conversationId: number, projectPath?: string | null) => Promise<string | undefined>
   setModel: (model: string) => void
   /**
    * 设置/清空「用户手选的项目根」。自动分配的会话目录不写这里。
@@ -125,6 +125,10 @@ function getInitialSidebarCollapsed(): boolean {
 }
 
 // system 主题的媒体监听器（跟随系统亮暗变化）
+let systemsGeneration = 0
+let modelsGeneration = 0
+let projectGeneration = 0
+
 let mediaListener: ((e: MediaQueryListEvent) => void) | null = null
 
 interface WithMqlMatch {
@@ -166,7 +170,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   sidebarCollapsed: getInitialSidebarCollapsed(),
   searchOpen: false,
 
-  reset: () =>
+  reset: () => {
+    ++systemsGeneration
+    ++modelsGeneration
+    ++projectGeneration
     set({
       systems: [],
       models: [],
@@ -174,12 +181,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       isLoadingModels: false,
       systemsError: null,
       modelsError: null,
-    }),
+    })
+  },
 
   loadSystems: async () => {
+    const generation = ++systemsGeneration
     set({ isLoadingSystems: true, systemsError: null })
     try {
       const systems = await getSystems()
+      if (generation !== systemsGeneration) return
       const code = get().currentSystemCode
       const resolvedCode =
         systems.find((s: AgentSystem) => s.code === code)?.code ??
@@ -193,6 +203,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       })
       localStorage.setItem(STORAGE_KEYS.SELECTED_WORKSPACE, resolvedCode)
     } catch (err) {
+      if (generation !== systemsGeneration) return
       set({
         isLoadingSystems: false,
         systemsError: describeLoadError(err, '工作区加载失败，请稍后重试'),
@@ -201,9 +212,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   loadModels: async () => {
+    const generation = ++modelsGeneration
     set({ isLoadingModels: true, modelsError: null })
     try {
       const response: ModelsResponse = await getModels()
+      if (generation !== modelsGeneration) return
       // 防御后端结构异常：models 字段缺失或非数组时退化为空列表，避免 .some 抛错
       const list = Array.isArray(response?.models) ? response.models : []
       if (list.length === 0 && response) {
@@ -224,6 +237,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       })
       localStorage.setItem(STORAGE_KEYS.SELECTED_MODEL, selectedModel)
     } catch (err) {
+      if (generation !== modelsGeneration) return
       set({
         isLoadingModels: false,
         modelsError: describeLoadError(err, '模型列表加载失败，请稍后重试'),
@@ -245,17 +259,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   // 后端 system prompt 的工作目录注入取的是「请求里的 projectPath」而不是会话记录里的
   // （UnifiedStreamService 里 sysCtxReq.setProjectPath(request.getProjectPath())），
   // 所以每次发消息都必须带上，否则提示词会丢掉工作目录。三个发消息入口共用这一处。
-  ensureSessionWorkspace: async (conversationId) => {
+  ensureSessionWorkspace: async (conversationId, projectPath) => {
     // 每次都向主进程要「本会话的有效根」：它可能来自用户手选，也可能是按会话分配的
     // 默认目录。前端不自作主张缓存，否则第二个会话会拿到第一个会话的目录。
     if (!window.nova?.isElectron) return undefined
-    try {
-      const ws = await window.nova.setSessionWorkspace(conversationId)
-      if (ws.ok && ws.path) return ws.path
-    } catch {
-      // 分配失败不阻塞发消息：仍以空 projectPath 继续
-    }
-    return undefined
+    const ws = await window.nova.setSessionWorkspace(conversationId, projectPath)
+    if (ws.ok && ws.path) return ws.path
+    throw new Error(ws.error || '工作目录绑定失败')
   },
 
   setModel: (model) => {
@@ -264,6 +274,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   setProjectPath: (path, opts) => {
+    const generation = ++projectGeneration
     const syncToMain = opts?.syncToMain ?? true
     const next = path ? path : null
     set({ projectPath: next })
@@ -277,7 +288,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return window.nova
       .setProjectPath(next)
       .then((res) => {
-        if (res.projectPath !== next) {
+        if (generation === projectGeneration && res.projectPath !== next) {
           set({ projectPath: res.projectPath })
           localStorage.setItem(STORAGE_KEYS.PROJECT_PATH, res.projectPath ?? '')
         }

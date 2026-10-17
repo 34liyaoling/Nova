@@ -182,10 +182,34 @@ const DEV_ICON = join(app.getAppPath(), 'build', 'icon.png')
 const QUIT_CONFIRM_TIMEOUT_MS = 5000
 
 /**
- * 关窗确认流程的放行回调（close 拦截期间挂起，由 app:quit IPC 触发）。
- * 模块级单值：当前只有一个窗口，且同一时刻只会有一个待确认的关闭。
+ * 关窗确认流程的放行回调（close 拦截期间挂起，由 app:quit / app:cancel-quit /
+ * 存活信号兜底触发）。模块级单值：当前只有一个窗口，且同一时刻只会有一个待确认的关闭。
  */
 let pendingCloseFinish: ((allow: boolean) => void) | null = null
+
+/**
+ * 「ACK 之前」的无响应兜底定时器：只覆盖**渲染层根本没接住询问**（崩溃 / 卡死到
+ * 连 app:confirm-quit 都没收到）这一段。到点放行关闭 —— 此时没有任何用户决策可言。
+ *
+ * 它**不是**「用户想太久」的替代：渲染层一旦 ACK（= 已把确认框摆出来，接下来归用户
+ * 决定），这个定时器立刻撤掉，不再由主进程替用户决定。
+ */
+let pendingCloseTimer: NodeJS.Timeout | null = null
+
+/**
+ * 渲染层 ACK 处理器（渲染层回报「已接住询问、确认框已显示」时调用）。
+ * 置空即表示当前没有待确认的关闭。
+ */
+let pendingCloseAckHandler: (() => void) | null = null
+
+/**
+ * ACK 之后挂上的**存活信号**监听撤销器。
+ *
+ * 为什么撤掉超时后还要单挂这个：ACK 之后进入「等用户决定」，此时若渲染层在用户点按钮
+ * 前崩溃/卡死，就没人会再调 app:quit 或 app:cancel-quit，而这个窗口被
+ * `pendingCloseFinish` 挡着连第二次 close 都关不掉 → 必须由主进程从存活信号收敛。
+ */
+let pendingCloseLivenessOff: (() => void) | null = null
 
 /** 已走完确认流程、允许真正关闭（防止 close 事件里递归触发确认）。 */
 let quitting = false
@@ -257,15 +281,26 @@ function createWindow(): void {
   // 主题，用渲染层 UI 而非原生 dialog。
   //
   // 时序：close → preventDefault → 问渲染层（app:confirm-quit）→
-  //   · 渲染层弹确认框 → 用户确认 → 逐会话 cancelStream（杀本地工具 +
-  //     后端落库 interrupted）→ 调 app:quit → 这里置 quitting 重新 close；
-  //   · 用户点「取消」→ 什么都不做，窗口留着；
-  //   · 渲染层崩溃 / 无响应 → 超时放行（兜底 kill 收敛子进程，不留孤儿）。
-  // 超时是硬约束：绝不能把用户卡死在关不掉的窗口上。
+  //   · 渲染层零任务 → 直接调 app:quit 放行；
+  //   · 渲染层有任务 → 摆出确认框并回报 app:quit-ack（撤掉 ACK 前的兜底，进入等用户决定）
+  //     → 用户确认 → 逐会话 cancelStream（杀本地工具 + 后端落库 interrupted）→ app:quit；
+  //   · 用户点「取消」→ 调 app:cancel-quit，撤掉本次关闭，窗口留着；
+  //   · 渲染层崩溃 / 卡死 → 由兜底收敛：ACK 前靠 5s 定时器，ACK 后靠存活信号
+  //     （render-process-gone / unresponsive）。两者都是「渲染层无响应」的判据，
+  //     **不是**「用户想太久」——用户一旦接住询问，等多久都由用户说了算。
   mainWindow.on('close', (e) => {
     if (quitting) return
     e.preventDefault()
+    // 一次询问只挂一套状态：重复 close（连点标题栏关闭等）不再叠问。
+    if (pendingCloseFinish) return
     const finish = (allow: boolean): void => {
+      if (pendingCloseTimer) {
+        clearTimeout(pendingCloseTimer)
+        pendingCloseTimer = null
+      }
+      pendingCloseLivenessOff?.()
+      pendingCloseLivenessOff = null
+      pendingCloseAckHandler = null
       pendingCloseFinish = null
       if (allow) {
         quitting = true
@@ -273,8 +308,23 @@ function createWindow(): void {
       }
     }
     pendingCloseFinish = finish
+    // ACK：撤掉「没接住询问」的兜底，改挂存活信号兜「用户决策前渲染层挂掉」。
+    pendingCloseAckHandler = () => {
+      if (pendingCloseTimer) {
+        clearTimeout(pendingCloseTimer)
+        pendingCloseTimer = null
+      }
+      const releaseOnDeath = (): void => finish(true)
+      const releaseOnHang = (): void => finish(true)
+      mainWindow.webContents.once('render-process-gone', releaseOnDeath)
+      mainWindow.webContents.on('unresponsive', releaseOnHang)
+      pendingCloseLivenessOff = () => {
+        mainWindow.webContents.removeListener('render-process-gone', releaseOnDeath)
+        mainWindow.webContents.removeListener('unresponsive', releaseOnHang)
+      }
+    }
     mainWindow.webContents.send('app:confirm-quit')
-    setTimeout(() => finish(true), QUIT_CONFIRM_TIMEOUT_MS)
+    pendingCloseTimer = setTimeout(() => finish(true), QUIT_CONFIRM_TIMEOUT_MS)
   })
 
   // 叠层按钮由系统绘制，但其底色/字体色是应用给的静态值，不会自己跟随主题，
@@ -438,6 +488,17 @@ function registerAppHandlers(): void {
   // —— 渲染层的确认流程对「零任务」是直接放行的。
   ipcMain.handle('app:quit', () => {
     pendingCloseFinish?.(true)
+  })
+
+  // 关窗确认的「已接住」信号：渲染层摆出确认框后调用。主进程据此撤掉 ACK 前的
+  // 5s 兜底 —— 之后是「等用户决定」，不该由超时替用户决定。
+  ipcMain.handle('app:quit-ack', () => {
+    pendingCloseAckHandler?.()
+  })
+
+  // 关窗确认被用户取消：撤掉本次待确认的关闭与兜底定时器，窗口留着。
+  ipcMain.handle('app:cancel-quit', () => {
+    pendingCloseFinish?.(false)
   })
 }
 
