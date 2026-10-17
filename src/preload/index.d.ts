@@ -1,6 +1,7 @@
 import {
   ToolExecutionResult,
   FileChangeSummary,
+  TurnFileSummary,
   TurnFileSummaryItem,
   TurnRestoreResult,
   SkillInfo,
@@ -95,7 +96,7 @@ interface NovaAPI {
   /** 按轮的文件快照（只在本机，不上传）。 */
   fileTurns: {
     begin(conversationId: number, messageId: number): Promise<{ ok: boolean }>
-    summary(conversationId: number, messageId: number): Promise<TurnFileSummaryItem[]>
+    summary(conversationId: number, messageId: number): Promise<TurnFileSummary>
     restore(
       conversationId: number,
       messageId: number,

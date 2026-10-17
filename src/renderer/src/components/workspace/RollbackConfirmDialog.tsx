@@ -4,7 +4,7 @@ import { Modal, Button, Badge, showToast } from '@/components/ui'
 import { useConversationStore } from '@/stores/conversationStore'
 import { cn } from '@/utils/cn'
 import type { RollbackTarget } from '@/utils/rollback'
-import type { RollbackScope, TurnFileSummaryItem } from '@shared/types'
+import type { RollbackScope, TurnFileSummary, TurnFileSummaryItem } from '@shared/types'
 
 /**
  * 回退确认弹窗（单时间线 · 破坏式）。
@@ -39,7 +39,7 @@ export function RollbackConfirmDialog({
 
   const [scope, setScope] = useState<RollbackScope>('conversation')
   const [busy, setBusy] = useState(false)
-  const [fileSummary, setFileSummary] = useState<TurnFileSummaryItem[] | null>(null)
+  const [fileSummary, setFileSummary] = useState<TurnFileSummary | null>(null)
   const [conflict, setConflict] = useState<{
     messageId: number
     conflicts: Array<{ path: string; reason: string }>
@@ -53,19 +53,19 @@ export function RollbackConfirmDialog({
     setConflict(null)
 
     if (!window.nova?.isElectron || target.messageId === null) {
-      setFileSummary([])
+      setFileSummary({ available: false, items: [] })
       return
     }
     let cancelled = false
     void window.nova.fileTurns
       .summary(target.conversationId, target.messageId)
-      .then((list) => {
+      .then((summary) => {
         if (cancelled) return
-        setFileSummary(list)
-        setScope(list.length > 0 ? 'both' : 'conversation')
+        setFileSummary(summary)
+        setScope(summary.items.length > 0 ? 'both' : 'conversation')
       })
       .catch(() => {
-        if (!cancelled) setFileSummary([])
+        if (!cancelled) setFileSummary({ available: false, items: [] })
       })
     return () => {
       cancelled = true
@@ -144,7 +144,7 @@ export function RollbackConfirmDialog({
     [conflict, target, onClose, onDone]
   )
 
-  const filesAvailable = (fileSummary?.length ?? 0) > 0
+  const filesAvailable = (fileSummary?.items.length ?? 0) > 0
 
   return (
     <>
@@ -170,13 +170,13 @@ export function RollbackConfirmDialog({
 
           {fileSummary === null ? (
             <p className="text-xs text-muted-foreground">正在读取该轮的文件快照…</p>
-          ) : fileSummary.length > 0 ? (
+          ) : fileSummary.items.length > 0 ? (
             <div className="rounded-md border border-border px-3 py-2">
               <p className="text-xs text-muted-foreground">
-                该轮改动 {fileSummary.length} 个文件
+                该轮改动 {fileSummary.items.length} 个文件
               </p>
               <ul className="mt-1 space-y-0.5">
-                {fileSummary.slice(0, 6).map((f) => (
+                {fileSummary.items.slice(0, 6).map((f) => (
                   <li key={f.path} className="flex items-center gap-2 text-xs text-foreground">
                     <span className="shrink-0 text-muted-foreground">{FILE_KIND_LABEL[f.kind]}</span>
                     <span className="truncate">{f.path}</span>
@@ -184,12 +184,19 @@ export function RollbackConfirmDialog({
                   </li>
                 ))}
               </ul>
-              {fileSummary.length > 6 && (
-                <p className="mt-1 text-xs text-muted-foreground">另有 {fileSummary.length - 6} 个文件…</p>
+              {fileSummary.items.length > 6 && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  另有 {fileSummary.items.length - 6} 个文件…
+                </p>
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground">该轮没有经过内置文件工具的文件改动。</p>
+            // 两种情况必须分开说：没有快照 ≠ 这轮没改文件
+            <p className="text-xs text-muted-foreground">
+              {fileSummary.available
+                ? '该轮没有改动文件（没有通过内置文件工具写过、改过或删过文件）。'
+                : '该轮没有文件快照——功能上线前的旧对话，或快照已超过保留期（50 轮 / 30 天）。只能回退对话。'}
+            </p>
           )}
 
           <div className="space-y-2">
@@ -208,7 +215,7 @@ export function RollbackConfirmDialog({
               title="对话 + 文件"
               desc="在上一项基础上，同时把文件还原到该轮之前"
               disabled={!filesAvailable}
-              hint={filesAvailable ? undefined : '该轮没有可还原的文件快照'}
+              hint={filesAvailable ? undefined : fileSummary?.available ? '该轮没有改动文件' : '该轮没有文件快照'}
             />
             <ScopeOption
               value="files"
@@ -217,7 +224,7 @@ export function RollbackConfirmDialog({
               title="仅文件"
               desc="保留对话，只把文件还原到该轮之前"
               disabled={!filesAvailable}
-              hint={filesAvailable ? undefined : '该轮没有可还原的文件快照'}
+              hint={filesAvailable ? undefined : fileSummary?.available ? '该轮没有改动文件' : '该轮没有文件快照'}
             />
           </div>
 

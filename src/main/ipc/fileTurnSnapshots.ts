@@ -78,6 +78,17 @@ export interface TurnFileSummaryItem {
   available: boolean
 }
 
+/**
+ * 一轮的快照摘要。
+ *
+ * <p>`available=false`（没有快照）与 `items=[]`（有快照但没动文件）必须分开，
+ * 前端才能说清「这轮没改文件」与「这轮没有快照」。</p>
+ */
+export interface TurnFileSummary {
+  available: boolean
+  items: TurnFileSummaryItem[]
+}
+
 export interface TurnRestoreResult {
   ok: boolean
   /** 该轮是否存在快照；false 表示老会话或无文件改动。 */
@@ -268,15 +279,25 @@ export function recordTurnSnapshot(
 
 // ── 对外：预览与还原 ────────────────────────────────────────────────────
 
-export function summarizeTurn(conversationId: number, messageId: number): TurnFileSummaryItem[] {
+/**
+ * 一轮的文件快照摘要。
+ *
+ * <p>`available=false` 与 `items=[]` 是两件事：前者是「这一轮没有快照」
+ * （旧对话 / 未记录 / 已被保留策略淘汰），后者是「有记录，但这轮没动过文件」。
+ * 弹窗据此说不同的话，避免把「没改文件」误读成「功能坏了」。</p>
+ */
+export function summarizeTurn(conversationId: number, messageId: number): TurnFileSummary {
   const manifest = loadManifest(conversationId, messageId)
-  if (!manifest) return []
-  return manifest.entries.map((e) => ({
-    path: relativeOrAbsolute(e.root, e.path),
-    root: e.root,
-    kind: !e.existedBefore ? 'created' : !e.afterExists ? 'deleted' : 'modified',
-    available: !e.contentSkipped && (e.beforeHash !== null || !e.existedBefore)
-  }))
+  if (!manifest) return { available: false, items: [] }
+  return {
+    available: true,
+    items: manifest.entries.map((e) => ({
+      path: relativeOrAbsolute(e.root, e.path),
+      root: e.root,
+      kind: !e.existedBefore ? 'created' : !e.afterExists ? 'deleted' : 'modified',
+      available: !e.contentSkipped && (e.beforeHash !== null || !e.existedBefore)
+    }))
+  }
 }
 
 /**
@@ -484,7 +505,9 @@ export function registerFileTurnSnapshotHandlers(): void {
   })
 
   ipcMain.handle('file-turns:summary', (_event, conversationId: unknown, messageId: unknown) => {
-    if (typeof conversationId !== 'number' || typeof messageId !== 'number') return []
+    if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
+      return { available: false, items: [] }
+    }
     return summarizeTurn(conversationId, messageId)
   })
 

@@ -446,6 +446,19 @@ export interface TurnFileSummaryItem {
   available: boolean
 }
 
+/**
+ * 一轮的文件快照摘要。
+ *
+ * <p>{@code available=false} 表示这一轮**根本没有快照**（功能上线前的旧对话、
+ * 或已被保留策略淘汰）；{@code available=true} 但 {@code items} 为空表示
+ * 「记录了，只是这轮没动过文件」。两者在弹窗里必须说成不同的话 ——
+ * 否则用户会把「没改文件」误读成「功能坏了」。</p>
+ */
+export interface TurnFileSummary {
+  available: boolean
+  items: TurnFileSummaryItem[]
+}
+
 /** 按轮文件快照的还原结果。 */
 export interface TurnRestoreResult {
   ok: boolean

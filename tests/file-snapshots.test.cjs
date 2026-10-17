@@ -48,12 +48,13 @@ test('turn snapshots restore files back and forward, and detect conflicts', () =
   snap.recordTurnSnapshot(cid, proj, c, 'old', '', false)
 
   const summary = snap.summarizeTurn(cid, mid)
-  assert.equal(summary.length, 3, '三个文件都应进入清单')
-  const kinds = Object.fromEntries(summary.map((x) => [x.path, x.kind]))
+  assert.equal(summary.available, true, '这一轮应当有快照')
+  assert.equal(summary.items.length, 3, '三个文件都应进入清单')
+  const kinds = Object.fromEntries(summary.items.map((x) => [x.path, x.kind]))
   assert.equal(kinds['a.txt'], 'modified')
   assert.equal(kinds['b.txt'], 'created')
   assert.equal(kinds['c.txt'], 'deleted')
-  assert.ok(summary.every((x) => x.available), '三个文件内容都应可回退')
+  assert.ok(summary.items.every((x) => x.available), '三个文件内容都应可回退')
 
   // 反向还原：回到该轮开始前
   const back = snap.restoreTurn(cid, mid, 'back', false)

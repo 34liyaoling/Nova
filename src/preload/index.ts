@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   ToolExecutionResult,
   FileChangeSummary,
+  TurnFileSummary,
   TurnFileSummaryItem,
   TurnRestoreResult,
   SkillInfo,
@@ -168,7 +169,7 @@ const nova = {
     begin: (conversationId: number, messageId: number): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('file-turns:begin', conversationId, messageId),
     /** 该轮动过的文件（用于回退前预览）。 */
-    summary: (conversationId: number, messageId: number): Promise<TurnFileSummaryItem[]> =>
+    summary: (conversationId: number, messageId: number): Promise<TurnFileSummary> =>
       ipcRenderer.invoke('file-turns:summary', conversationId, messageId),
     /** 还原：back=回到该轮之前；forward=撤销回退时回到该轮结束后。 */
     restore: (
