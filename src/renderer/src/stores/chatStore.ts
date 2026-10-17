@@ -577,6 +577,14 @@ function createStreamCallbacks(
       })
     },
 
+    onStarted: (event: SSEEvent) => {
+      // 本机文件快照：把本轮的内置文件工具写入归到「该轮用户消息 id」。
+      // 失败不阻塞对话（快照只是回退增强，不影响生成）。
+      const messageId = event.userMessageId
+      if (typeof messageId !== 'number' || !window.nova?.isElectron) return
+      void window.nova.fileTurns.begin(conversationId, messageId).catch(() => undefined)
+    },
+
     onToolCalls: async (event: SSEEvent) => {
       // 畸形事件（缺 toolCallId / toolName）：直接忽略。
       // 旧实现先渲染卡片并把 status 置为 awaiting_tool 再 return —— 前端无法执行、

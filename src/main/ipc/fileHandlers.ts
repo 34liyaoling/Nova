@@ -18,6 +18,7 @@ import {
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
+import { recordTurnSnapshot, registerFileTurnSnapshotHandlers } from './fileTurnSnapshots'
 import {
   exec,
   type ExecException,
@@ -459,6 +460,10 @@ function trackFileChange(
     })
     conversationFileChanges.set(conversationId, conv)
     scheduleTrackingFlush(conversationId)
+
+    // 按轮的文件快照（仅在用户本机）：供「回退到某一轮之前」还原文件。
+    // existsAfter 用磁盘现状判断——删除与写入空文件都传 ''，只有现况能区分。
+    recordTurnSnapshot(conversationId, root, absPath, oldContent, newContent, existsSync(absPath))
   } catch (e) {
     console.warn('[trackFileChange] failed', e)
   }
@@ -1934,6 +1939,8 @@ export function registerFileHandlers(): void {
 
   // 启动自恢复上次档位（在窗口创建前，渲染层首次查询即得权威值）。
   restorePermission()
+  // 按轮的文件快照 IPC（只在本机读写，不上传）
+  registerFileTurnSnapshotHandlers()
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
 
   // 取消链路：用户「停止任务」时由渲染层调用，杀掉该会话全部在跑命令。

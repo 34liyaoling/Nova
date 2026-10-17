@@ -6,6 +6,7 @@ import {
   deleteConversation,
   getCheckpoints as apiGetCheckpoints,
   rollbackConversation,
+  undoRollback as apiUndoRollback,
 } from '@/services/conversation'
 import type {
   Conversation,
@@ -14,6 +15,7 @@ import type {
   Checkpoint,
   RollbackResponse,
   RollbackScope,
+  UndoRollbackResponse,
   Message,
   FileChangeSummary,
 } from '@shared/types'
@@ -81,6 +83,12 @@ export interface ConversationState {
     checkpointId: number,
     scope: RollbackScope
   ) => Promise<RollbackResponse>
+
+  /** 撤销一次回退（7 天回收站）：恢复消息/检查点/产物与 HEAD；记忆不恢复。 */
+  undoRollback: (
+    conversationId: number,
+    rollbackId: number
+  ) => Promise<UndoRollbackResponse>
 
   // ── Refresh messages after streaming completes ───────────────────────
   refreshCurrentMessages: () => Promise<void>
@@ -495,7 +503,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
 
-    if (res.userMessageContent) {
+    // 仅文件范围对话未变，回填提问反而制造重复；只有对话被撤销时才回填。
+    if (scope !== 'files' && res.userMessageContent) {
       useChatStore.getState().keepComposerDraft({
         conversationId,
         text: res.userMessageContent,
@@ -505,6 +514,15 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       })
     }
 
+    await get().refreshCurrentMessages()
+    await get().loadCheckpoints(conversationId)
+    return res
+  },
+
+  undoRollback: async (conversationId, rollbackId) => {
+    const res = await apiUndoRollback(conversationId, rollbackId)
+    const { useChatStore } = await import('@/stores/chatStore')
+    useChatStore.getState().resetRun(conversationId)
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)
     return res

@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   ToolExecutionResult,
   FileChangeSummary,
+  TurnFileSummaryItem,
+  TurnRestoreResult,
   SkillInfo,
   SkillOpResult,
   SkillScope,
@@ -156,6 +158,27 @@ const nova = {
   /** 新一轮任务发起前清空该会话累计的文件变更，使汇总卡只统计本轮。 */
   resetFileChanges: (conversationId: number): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('tracking:reset-file-changes', conversationId),
+
+  /**
+   * 按轮的文件快照（只在本机）：键是该轮用户消息 id。
+   * 回退到某一轮之前时用它还原文件；路径与内容不离开本机、不上传服务器。
+   */
+  fileTurns: {
+    /** 回合开始：之后的内置文件工具写入都归到该轮。 */
+    begin: (conversationId: number, messageId: number): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('file-turns:begin', conversationId, messageId),
+    /** 该轮动过的文件（用于回退前预览）。 */
+    summary: (conversationId: number, messageId: number): Promise<TurnFileSummaryItem[]> =>
+      ipcRenderer.invoke('file-turns:summary', conversationId, messageId),
+    /** 还原：back=回到该轮之前；forward=撤销回退时回到该轮结束后。 */
+    restore: (
+      conversationId: number,
+      messageId: number,
+      direction: 'back' | 'forward',
+      force = false
+    ): Promise<TurnRestoreResult> =>
+      ipcRenderer.invoke('file-turns:restore', conversationId, messageId, direction, force)
+  },
 
   // ── MCP（Model Context Protocol）：本地 server 的工具发现与执行 ──────────
   // 工具名已由主进程前缀化为 mcp__<server>__<tool>，渲染层可当作普通客户端工具使用。

@@ -19,6 +19,11 @@ export interface SSECallbacks {
   /** 审批超时后端通知自动拒绝（agent_approval_expired），前端据此关闭滞留的审批弹窗。 */
   onApprovalExpired?: (event: SSEEvent) => void
   onDone?: (summary: string) => void
+  /**
+   * 回合开始（started）：携带本轮用户消息 id。
+   * 渲染层据此让主进程把之后的内置文件工具写入归到该轮（本机文件快照）。
+   */
+  onStarted?: (event: SSEEvent) => void
   /** 出错回调。`status` 为 HTTP 状态码（有响应时），供调用方按 402 等语义分支处理。 */
   onError?: (message: string, status?: number) => void
 
@@ -86,6 +91,9 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
       } else {
         callbacks.onToolCalls?.(event)
       }
+      break
+    case 'started':
+      callbacks.onStarted?.(event)
       break
     case 'agent_queued':
       callbacks.onAgentQueued?.(event)

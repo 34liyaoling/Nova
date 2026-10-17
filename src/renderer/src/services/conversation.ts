@@ -7,7 +7,9 @@ import type {
   ApprovalRequest,
   Checkpoint,
   RollbackRequest,
-  RollbackResponse
+  RollbackResponse,
+  UndoRollbackResponse,
+  LatestRollbackResponse
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
 import { streamSSE, type SSECallbacks } from './sse'
@@ -107,6 +109,29 @@ export async function rollbackConversation(
   return apiPost<RollbackResponse>(
     `${API_BASE_URL}/conversations/${id}/rollback`,
     body,
+    { timeoutMs: 60_000 }
+  )
+}
+
+/**
+ * GET /api/conversations/{id}/rollbacks/latest
+ * 最近一次仍可撤销的回退（恒 200，无可撤销项时 undoable=false）。
+ */
+export async function getLatestRollback(id: number): Promise<LatestRollbackResponse> {
+  return apiGet<LatestRollbackResponse>(`${API_BASE_URL}/conversations/${id}/rollbacks/latest`)
+}
+
+/**
+ * POST /api/conversations/{id}/rollback/{rollbackId}/undo
+ * 撤销一次回退：恢复消息/检查点/产物并还原 HEAD；记忆不恢复。
+ */
+export async function undoRollback(
+  id: number,
+  rollbackId: number
+): Promise<UndoRollbackResponse> {
+  return apiPost<UndoRollbackResponse>(
+    `${API_BASE_URL}/conversations/${id}/rollback/${rollbackId}/undo`,
+    {},
     { timeoutMs: 60_000 }
   )
 }

@@ -129,6 +129,8 @@ export type SSEEventType =
   | 'agent_approval_expired'
   /** 后端执行的工具结果（如 web_search）：仅用于前端展示卡片，前端不执行该工具。 */
   | 'server_tool_result'
+  /** 回合开始：携带本轮用户消息 id（本机文件快照的轮次键）。 */
+  | 'started'
 
 export interface SSEEvent {
   type: SSEEventType
@@ -151,6 +153,8 @@ export interface SSEEvent {
   agentName?: string
   agentAvatar?: string
   success?: boolean
+  /** started 事件：本回合用户消息 id（本机文件快照的轮次键）。 */
+  userMessageId?: number
 }
 
 // ==================== Message Stream Types ====================
@@ -399,7 +403,48 @@ export interface RollbackResponse {
   undoUntil: string | null
 }
 
+/** 撤销回退的结果。 */
+export interface UndoRollbackResponse {
+  rollbackId: number
+  scope: RollbackScope
+  restoredMessages: number
+  restoredCheckpoints: number
+  restoredArtifacts: number
+  headMessageId: number | null
+  /** 被撤销那一轮的用户消息 id：文件正向还原以它为快照键。 */
+  fileMessageId: number | null
+  undoUntil: string | null
+  note: string
+}
+
+/** 最近一次可撤销回退（恒 200，避免 204 空体）。 */
+export interface LatestRollbackResponse {
+  undoable: boolean
+  rollback: RollbackResponse | null
+}
+
 // ==================== File Change Tracking Types ====================
+
+/** 按轮文件快照的预览项（只在本机，不上传）。 */
+export interface TurnFileSummaryItem {
+  /** 相对项目根的路径（根外文件给绝对路径）。 */
+  path: string
+  root: string
+  kind: 'created' | 'modified' | 'deleted'
+  /** 内容是否可回退（超限或读取失败为 false）。 */
+  available: boolean
+}
+
+/** 按轮文件快照的还原结果。 */
+export interface TurnRestoreResult {
+  ok: boolean
+  /** 该轮是否存在快照；false = 老会话或该轮没有内置工具改动。 */
+  available: boolean
+  restored: number
+  removed: number
+  skipped: number
+  conflicts: Array<{ path: string; reason: string }>
+}
 
 /** 单个文件的变更（oldContent=修改前全文，newContent=修改后全文；新增文件 oldContent 为空） */
 export interface FileChangeInfo {
