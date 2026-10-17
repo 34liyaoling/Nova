@@ -72,6 +72,12 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     if (conversationId > 0) void loadCheckpoints(conversationId)
   }, [conversationId, loadCheckpoints])
 
+  // 赞/踩的选中态：与检查点一起按会话加载（失败静默，不打断会话）。
+  const loadFeedbacks = useConversationStore((s) => s.loadFeedbacks)
+  useEffect(() => {
+    if (conversationId > 0) void loadFeedbacks(conversationId)
+  }, [conversationId, loadFeedbacks])
+
   const navItems = useMemo(() => {
     const loadedIds = new Set(messages.map((m) => m.id))
     const users = checkpoints.filter(
@@ -356,6 +362,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
                 key={`run-${item.runKey}`}
                 runKey={item.runKey}
                 messages={item.messages}
+                conversationId={conversationId}
               />
             )
           )}

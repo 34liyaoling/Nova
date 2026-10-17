@@ -92,6 +92,17 @@ export interface Message {
   images?: MessageImage[]
 }
 
+// ==================== Answer Feedback (赞 / 踩) ====================
+
+/** 回答级评价：赞或踩。 */
+export type FeedbackRating = 'up' | 'down'
+
+/** 一条消息上的评价；rating 为 null 表示未评价（接口只会返回有值的行）。 */
+export interface MessageFeedback {
+  messageId: number
+  rating: FeedbackRating
+}
+
 export interface ConversationDetail {
   id: number
   userId: number

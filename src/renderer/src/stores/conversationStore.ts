@@ -7,6 +7,8 @@ import {
   getCheckpoints as apiGetCheckpoints,
   rollbackConversation,
   undoRollback as apiUndoRollback,
+  getFeedbacks as apiGetFeedbacks,
+  submitFeedback as apiSubmitFeedback,
 } from '@/services/conversation'
 import type {
   Conversation,
@@ -16,6 +18,7 @@ import type {
   RollbackResponse,
   RollbackScope,
   UndoRollbackResponse,
+  FeedbackRating,
   Message,
   FileChangeSummary,
 } from '@shared/types'
@@ -89,6 +92,17 @@ export interface ConversationState {
     conversationId: number,
     rollbackId: number
   ) => Promise<UndoRollbackResponse>
+
+  // ── Answer feedback actions (赞 / 踩) ────────────────────────────────
+  /** 该会话所有可见消息的评价，键为消息 id。 */
+  feedbacks: Record<number, FeedbackRating>
+  loadFeedbacks: (conversationId: number) => Promise<void>
+  /** 提交（rating 有值）或取消（null）一条评价：乐观更新，失败回滚并抛出。 */
+  setFeedback: (
+    conversationId: number,
+    messageId: number,
+    rating: FeedbackRating | null
+  ) => Promise<void>
 
   // ── Refresh messages after streaming completes ───────────────────────
   refreshCurrentMessages: () => Promise<void>
@@ -167,6 +181,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   checkpoints: [],
   isLoadingCheckpoints: false,
   checkpointsError: null,
+  feedbacks: {},
   fileChanges: null,
 
   reset: () => {
@@ -188,6 +203,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       checkpoints: [],
       isLoadingCheckpoints: false,
       checkpointsError: null,
+      feedbacks: {},
       fileChanges: null,
     })
   },
@@ -284,6 +300,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       detailError: null,
       olderError: null,
       checkpointsError: null,
+      // 评价按消息 id 索引，换会话必须先清空，否则会串到别的会话的同 id 消息上
+      feedbacks: {},
       lastDetailId: id,
     })
     try {
@@ -486,6 +504,41 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         isLoadingCheckpoints: false,
         checkpointsError: describeLoadError(err, '检查点加载失败，请重试'),
       })
+    }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
+  // loadFeedbacks / setFeedback（赞 / 踩）
+  //
+  // 评价是增强信息：拉取失败不设错误态、不打断会话，图标回到未选中即可。
+  // 提交走乐观更新 —— 点赞这一下必须立刻有反馈，失败再回滚并抛出，
+  // 由调用方弹提示。
+  // ──────────────────────────────────────────────────────────────────────
+  loadFeedbacks: async (conversationId) => {
+    const gen = selectGeneration
+    try {
+      const rows = await apiGetFeedbacks(conversationId)
+      if (gen !== selectGeneration) return
+      const map: Record<number, FeedbackRating> = {}
+      for (const row of rows) map[row.messageId] = row.rating
+      set({ feedbacks: map })
+    } catch {
+      if (gen !== selectGeneration) return
+      set({ feedbacks: {} })
+    }
+  },
+
+  setFeedback: async (conversationId, messageId, rating) => {
+    const previous = get().feedbacks
+    const optimistic = { ...previous }
+    if (rating) optimistic[messageId] = rating
+    else delete optimistic[messageId]
+    set({ feedbacks: optimistic })
+    try {
+      await apiSubmitFeedback(conversationId, messageId, rating)
+    } catch (err) {
+      set({ feedbacks: previous })
+      throw err
     }
   },
 

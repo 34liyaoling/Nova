@@ -9,7 +9,9 @@ import type {
   RollbackRequest,
   RollbackResponse,
   UndoRollbackResponse,
-  LatestRollbackResponse
+  LatestRollbackResponse,
+  MessageFeedback,
+  FeedbackRating
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
 import { streamSSE, type SSECallbacks } from './sse'
@@ -134,4 +136,27 @@ export async function undoRollback(
     {},
     { timeoutMs: 60_000 }
   )
+}
+
+/**
+ * GET /api/conversations/{id}/feedback
+ * 该会话所有「仍可见」消息的赞/踩评价（被回退的消息不返回）。
+ */
+export async function getFeedbacks(id: number): Promise<MessageFeedback[]> {
+  return apiGet<MessageFeedback[]>(`${API_BASE_URL}/conversations/${id}/feedback`)
+}
+
+/**
+ * POST /api/conversations/{id}/feedback
+ * 提交或取消（rating = null）一条回答评价。同一条消息只有一条评价，重复提交即覆盖。
+ */
+export async function submitFeedback(
+  id: number,
+  messageId: number,
+  rating: FeedbackRating | null
+): Promise<MessageFeedback> {
+  return apiPost<MessageFeedback>(`${API_BASE_URL}/conversations/${id}/feedback`, {
+    messageId,
+    rating
+  })
 }

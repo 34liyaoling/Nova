@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
-import { AlertTriangle, Check, ChevronRight, Copy, Cpu, RotateCcw, Undo2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, Copy, Cpu, Forward, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse, showToast } from '@/components/ui'
 import { cn } from '@/utils/cn'
@@ -30,6 +30,34 @@ const formatTime = (iso: string): string => {
     return ''
   }
 }
+
+/** 回答末尾操作条上的单个图标按钮（赞/踩有选中态）。 */
+const RunAction: FC<{
+  label: string
+  onClick: () => void
+  active?: boolean
+  disabled?: boolean
+  children: ReactNode
+}> = ({ label, onClick, active, disabled, children }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    aria-label={label}
+    title={label}
+    aria-pressed={active}
+    className={cn(
+      'flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-fast ease-standard',
+      disabled
+        ? 'cursor-not-allowed text-muted-foreground/40'
+        : active
+          ? 'bg-accent/15 text-primary'
+          : 'text-muted-foreground hover:bg-accent/10 hover:text-foreground'
+    )}
+  >
+    {children}
+  </button>
+)
 
 /** 悬浮操作条上的单个图标按钮。 */
 const ActionButton: FC<{
@@ -142,13 +170,7 @@ const UserMessage: FC<{
             <ActionButton label="复制提问" onClick={() => void handleCopy()}>
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             </ActionButton>
-            {/* 占位：重新生成是回答级能力，与回退（时间线级）不是一回事，后续单独实现 */}
-            <ActionButton
-              label="重新生成（即将上线）"
-              onClick={() => showToast('info', '重新生成功能即将上线，当前为占位入口')}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </ActionButton>
+            {/* 重新生成是回答级能力，放在回答末尾（见 AgentRunBubble），这里只留提问级的两项 */}
             <ActionButton
               label="回退到本轮对话发起前"
               onClick={handleRollback}
@@ -181,12 +203,15 @@ export interface AgentRunBubbleProps {
   runKey?: string
   /** When every step is part of a live agent turn. */
   isStreaming?: boolean
+  /** 所属会话：赞/踩要提交到后端，复制/重新生成/转发也按回合归属。 */
+  conversationId?: number
 }
 
 export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   messages,
   runKey,
   isStreaming,
+  conversationId,
 }) => {
   const steps = useMemo(() => buildRunSteps(messages), [messages])
   const [expanded, setExpanded] = useState(false)
@@ -270,6 +295,53 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
     if (agents) parts.push(`${agents} 个子代理`)
     return parts.join(' · ')
   }, [processSteps])
+
+  // ── 回答末尾操作条（复制 / 重新生成 / 转发 / 赞 / 踩 / 消耗）───────────
+  // 评价挂在「最后一条有正文的助手消息」上：一回合可能分多段正文，但用户评的是
+  // 这段回答整体，落在收尾那条最好定位，也方便后端按 message_id 去重。
+  const feedbackMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.role === 'assistant' && m.content?.trim()) return m.id
+    }
+    return null
+  }, [messages])
+
+  const rating = useConversationStore((s) =>
+    feedbackMessageId === null ? undefined : s.feedbacks[feedbackMessageId]
+  )
+  const setFeedback = useConversationStore((s) => s.setFeedback)
+
+  const answerText = useMemo(
+    () =>
+      messages
+        .filter((m) => m.role === 'assistant' && m.content?.trim())
+        .map((m) => m.content.trim())
+        .join('\n\n'),
+    [messages]
+  )
+  const [answerCopied, setAnswerCopied] = useState(false)
+
+  const copyAnswer = async () => {
+    try {
+      await navigator.clipboard.writeText(answerText)
+      setAnswerCopied(true)
+      window.setTimeout(() => setAnswerCopied(false), 1500)
+    } catch {
+      showToast('error', '复制失败，请手动选择文本')
+    }
+  }
+
+  const toggleFeedback = async (next: 'up' | 'down') => {
+    if (!conversationId || feedbackMessageId === null) return
+    // 再点同一个 = 取消评价
+    const target = rating === next ? null : next
+    try {
+      await setFeedback(conversationId, feedbackMessageId, target)
+    } catch {
+      showToast('error', '反馈提交失败，请重试')
+    }
+  }
 
   // A run that ended up with no renderable body.
   if (steps.length === 0) {
@@ -357,6 +429,53 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
           </span>
         )}
       </div>
+      {!isStreaming && (
+        <div className="mt-0.5 flex items-center gap-1">
+          <RunAction label="复制回答" onClick={() => void copyAnswer()}>
+            {answerCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          </RunAction>
+          {/* 重新生成与转发是回答级能力，本期只放图标占位，不触发任何请求 */}
+          <RunAction
+            label="重新生成"
+            onClick={() => showToast('info', '重新生成功能即将上线，当前为占位入口')}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </RunAction>
+          <RunAction
+            label="转发"
+            onClick={() => showToast('info', '转发功能即将上线，当前为占位入口')}
+          >
+            <Forward className="h-3.5 w-3.5" />
+          </RunAction>
+          <RunAction
+            label="赞"
+            active={rating === 'up'}
+            disabled={feedbackMessageId === null}
+            onClick={() => void toggleFeedback('up')}
+          >
+            <ThumbsUp className="h-3.5 w-3.5" />
+          </RunAction>
+          <RunAction
+            label="踩"
+            active={rating === 'down'}
+            disabled={feedbackMessageId === null}
+            onClick={() => void toggleFeedback('down')}
+          >
+            <ThumbsDown className="h-3.5 w-3.5" />
+          </RunAction>
+          <span className="mx-1 h-3 w-px bg-border" />
+          {/* 消耗先占位：计费口径（额度/积分）未定，这里不编造数字 */}
+          <span
+            className="flex items-center gap-1 text-xs text-muted-foreground"
+            title="计费标准制定中，暂不展示数值"
+          >
+            消耗
+            <Sparkles className="h-3 w-3" />
+            —
+          </span>
+          <span className="ml-auto text-xs text-muted-foreground/70">由 AI 生成</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -426,7 +545,7 @@ export const MessageBubble: FC<MessageBubbleProps> = ({
 
   // Assistant messages are normally aggregated per agent run in MessageList;
   // this fallback keeps a lone assistant message rendering correctly.
-  return <AgentRunBubble messages={[message]} />
+  return <AgentRunBubble messages={[message]} conversationId={conversationId} />
 }
 
 export default MessageBubble
