@@ -11,7 +11,8 @@ import type {
   UndoRollbackResponse,
   LatestRollbackResponse,
   MessageFeedback,
-  FeedbackRating
+  FeedbackRating,
+  ConversationUsage
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
 import { streamSSE, type SSECallbacks } from './sse'
@@ -162,4 +163,13 @@ export async function submitFeedback(
     messageId,
     rating
   })
+}
+
+/**
+ * GET /api/conversations/{id}/usage
+ * 任务计费：该会话按消息聚合的用量与金额。口径为一个回合的全部模型调用（含缓存命中与加价），
+ * 金额由后端按已落库的 cost 汇总，未定价的调用不会被折算成 0 元。
+ */
+export async function getConversationUsage(id: number): Promise<ConversationUsage> {
+  return apiGet<ConversationUsage>(`${API_BASE_URL}/conversations/${id}/usage`)
 }

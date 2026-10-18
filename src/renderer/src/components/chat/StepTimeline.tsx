@@ -85,15 +85,18 @@ export function buildRunSteps(messages: Message[]): TimelineStepData[] {
       steps.push({ kind: 'thinking', content: m.reasoning })
     }
 
+    // 一条 assistant 消息代表**一次下游响应**，模型总是「先叙述、再发起工具调用」，
+    // 所以正文必须排在本条消息的工具卡之前。若放到工具之后，带工具调用的那一轮
+    // 的叙述会被压到工具卡下面 —— 实时流里位置是对的，一落库回放就错位。
+    if (m.content && m.content.trim()) {
+      steps.push({ kind: 'text', content: m.content })
+    }
+
     if (m.toolCalls) {
       for (const call of parseToolCalls(m.toolCalls)) {
         const result = call.id ? resultsByCallId.get(call.id) : undefined
         steps.push(buildToolStep(call, result))
       }
-    }
-
-    if (m.content && m.content.trim()) {
-      steps.push({ kind: 'text', content: m.content })
     }
   }
 

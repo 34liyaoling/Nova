@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
-import { AlertTriangle, Check, ChevronRight, Copy, Cpu, Forward, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, Undo2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, Copy, Cpu, Sparkles, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
-import { Collapse, showToast } from '@/components/ui'
+import { Collapse, showToast, Tooltip } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message } from '@shared/types'
 import { useChatStore } from '@/stores/chatStore'
@@ -18,6 +18,13 @@ export interface MessageBubbleProps {
   /** 所属会话：用户消息悬浮操作条据此取检查点、发起回退。 */
   conversationId?: number
 }
+
+/** token 数按人类习惯缩写：1234 → 1.2k，123456 → 123k。 */
+const formatTokens = (n: number): string =>
+  n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n)
+
+/** 金额（元）：小额保留 4 位小数，避免 ¥0.00 看不出差别。 */
+const formatCost = (n: number): string => `¥${n.toFixed(4)}`
 
 const formatTime = (iso: string): string => {
   try {
@@ -270,7 +277,14 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   // 折叠后时间线只渲染正文，但序号必须保留全量序号 —— 否则右栏会检视到另一步。
   const visible = useMemo(() => {
     const pairs = steps.map((step, index) => ({ step, index }))
-    return collapsed ? pairs.filter((p) => p.step.kind === 'text') : pairs
+    if (!collapsed) return pairs
+    // 折叠态只留**最后一轮**正文（真正的「最终回答」）。此前这里保留全部 text 步骤：
+    // 那时后端把整轮正文合并进最后一条消息，折叠看起来「刚好」只剩一段；正文改为按轮
+    // 落库后若不收口，折叠态会把每轮的叙述也摊开，等于没折叠。
+    for (let i = pairs.length - 1; i >= 0; i--) {
+      if (pairs[i].step.kind === 'text') return [pairs[i]]
+    }
+    return []
   }, [steps, collapsed])
 
   // 本轮耗时：按该轮最后一条 assistant 消息 id 回查本地记录
@@ -296,21 +310,50 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
     return parts.join(' · ')
   }, [processSteps])
 
-  // ── 回答末尾操作条（复制 / 重新生成 / 转发 / 赞 / 踩 / 消耗）───────────
-  // 评价挂在「最后一条有正文的助手消息」上：一回合可能分多段正文，但用户评的是
-  // 这段回答整体，落在收尾那条最好定位，也方便后端按 message_id 去重。
-  const feedbackMessageId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]
-      if (m.role === 'assistant' && m.content?.trim()) return m.id
+  // ── 任务计费：把本回合所有消息上的用量合计起来 ──────────────────────
+  // 后端把一次回合（多轮工具调用）的全部调用回填到该回合最后一条 assistant 上；
+  // 这里按「本 run 的消息 id」取并求和，兼容一条回答跨多条消息的情形。
+  const usageByMessage = useConversationStore((s) => s.usageByMessage)
+  const runUsage = useMemo(() => {
+    let cost = 0
+    let priced = true
+    let unpricedCalls = 0
+    let promptTokens = 0
+    let cacheHitTokens = 0
+    let completionTokens = 0
+    let calls = 0
+    let model: string | null = null
+    let found = false
+    for (const m of messages) {
+      const u = usageByMessage[m.id]
+      if (!u) continue
+      found = true
+      cost += u.cost ?? 0
+      if (!u.priced) priced = false
+      unpricedCalls += u.unpricedCalls
+      promptTokens += u.promptTokens
+      cacheHitTokens += u.cacheHitTokens
+      completionTokens += u.completionTokens
+      calls += u.calls
+      model = u.model ?? model
     }
-    return null
-  }, [messages])
+    return found
+      ? { cost, priced, unpricedCalls, promptTokens, cacheHitTokens, completionTokens, calls, model }
+      : null
+  }, [messages, usageByMessage])
 
-  const rating = useConversationStore((s) =>
-    feedbackMessageId === null ? undefined : s.feedbacks[feedbackMessageId]
-  )
-  const setFeedback = useConversationStore((s) => s.setFeedback)
+  // 悬停明细：金额口径一眼可核对（输入含缓存命中、输出、调用次数、模型）
+  const usageDetail = runUsage
+    ? [
+        runUsage.priced ? null : `${runUsage.unpricedCalls} 次调用未定价`,
+        `输入 ${formatTokens(runUsage.promptTokens)}（缓存命中 ${formatTokens(runUsage.cacheHitTokens)}）`,
+        `输出 ${formatTokens(runUsage.completionTokens)}`,
+        `${runUsage.calls} 次调用`,
+        runUsage.model
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : ''
 
   const answerText = useMemo(
     () =>
@@ -329,17 +372,6 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
       window.setTimeout(() => setAnswerCopied(false), 1500)
     } catch {
       showToast('error', '复制失败，请手动选择文本')
-    }
-  }
-
-  const toggleFeedback = async (next: 'up' | 'down') => {
-    if (!conversationId || feedbackMessageId === null) return
-    // 再点同一个 = 取消评价
-    const target = rating === next ? null : next
-    try {
-      await setFeedback(conversationId, feedbackMessageId, target)
-    } catch {
-      showToast('error', '反馈提交失败，请重试')
     }
   }
 
@@ -434,45 +466,22 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
           <RunAction label="复制回答" onClick={() => void copyAnswer()}>
             {answerCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </RunAction>
-          {/* 重新生成与转发是回答级能力，本期只放图标占位，不触发任何请求 */}
-          <RunAction
-            label="重新生成"
-            onClick={() => showToast('info', '重新生成功能即将上线，当前为占位入口')}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </RunAction>
-          <RunAction
-            label="转发"
-            onClick={() => showToast('info', '转发功能即将上线，当前为占位入口')}
-          >
-            <Forward className="h-3.5 w-3.5" />
-          </RunAction>
-          <RunAction
-            label="赞"
-            active={rating === 'up'}
-            disabled={feedbackMessageId === null}
-            onClick={() => void toggleFeedback('up')}
-          >
-            <ThumbsUp className="h-3.5 w-3.5" />
-          </RunAction>
-          <RunAction
-            label="踩"
-            active={rating === 'down'}
-            disabled={feedbackMessageId === null}
-            onClick={() => void toggleFeedback('down')}
-          >
-            <ThumbsDown className="h-3.5 w-3.5" />
-          </RunAction>
-          <span className="mx-1 h-3 w-px bg-border" />
-          {/* 消耗先占位：计费口径（额度/积分）未定，这里不编造数字 */}
-          <span
-            className="flex items-center gap-1 text-xs text-muted-foreground"
-            title="计费标准制定中，暂不展示数值"
-          >
-            消耗
-            <Sparkles className="h-3 w-3" />
-            —
-          </span>
+          {/* 任务计费：本回合全部模型调用的合计金额（含缓存命中与加价）。
+              未定价的调用不计金额、显示「未定价」，绝不拿半截数字冒充完整费用。 */}
+          {runUsage ? (
+            <>
+              <span className="mx-1 h-3 w-px bg-border" />
+              <Tooltip content={usageDetail} position="top">
+                <span className="flex cursor-default items-center gap-1 text-xs text-muted-foreground">
+                  <Sparkles className="h-3 w-3" />
+                  消耗
+                  <span className="font-mono">
+                    {runUsage.priced ? formatCost(runUsage.cost) : '未定价'}
+                  </span>
+                </span>
+              </Tooltip>
+            </>
+          ) : null}
           <span className="ml-auto text-xs text-muted-foreground/70">由 AI 生成</span>
         </div>
       )}

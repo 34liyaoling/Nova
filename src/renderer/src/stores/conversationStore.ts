@@ -9,6 +9,7 @@ import {
   undoRollback as apiUndoRollback,
   getFeedbacks as apiGetFeedbacks,
   submitFeedback as apiSubmitFeedback,
+  getConversationUsage as apiGetConversationUsage,
 } from '@/services/conversation'
 import type {
   Conversation,
@@ -21,6 +22,7 @@ import type {
   FeedbackRating,
   Message,
   FileChangeSummary,
+  MessageUsage,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
 import { saveRunDuration } from '@/utils/runDuration'
@@ -108,6 +110,11 @@ export interface ConversationState {
     rating: FeedbackRating | null
   ) => Promise<void>
 
+  // ── 任务计费（会话用量） ────────────────────────────────────────────
+  /** 该会话按消息聚合的用量与金额，键为消息 id（挂在该回合最后一条 assistant 上）。 */
+  usageByMessage: Record<number, MessageUsage>
+  loadUsage: (conversationId: number) => Promise<void>
+
   // ── Refresh messages after streaming completes ───────────────────────
   refreshCurrentMessages: () => Promise<void>
 
@@ -186,6 +193,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   isLoadingCheckpoints: false,
   checkpointsError: null,
   feedbacks: {},
+  usageByMessage: {},
   fileChanges: null,
 
   reset: () => {
@@ -306,6 +314,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       checkpointsError: null,
       // 评价按消息 id 索引，换会话必须先清空，否则会串到别的会话的同 id 消息上
       feedbacks: {},
+      // 用量同理：按消息 id 索引，换会话必须清空
+      usageByMessage: {},
       lastDetailId: id,
     })
     try {
@@ -322,6 +332,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话隔离）
         fileChanges: null,
       })
+      // 任务计费随会话异步补齐：失败静默，不影响对话主流程。
+      void get().loadUsage(id)
       // 恢复该会话的工作目录：历史会话在 DB 里记着它当时选定的 project_path。
       // 有真实目录就同步给 workspaceStore 与主进程沙箱根（重进会话仍能读写原目录）；
       // 为空、或是自动分配的会话目录（<userData>/work-mode-projects/<id>）则清空全局根，
@@ -532,6 +544,21 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     }
   },
 
+  loadUsage: async (conversationId) => {
+    const gen = selectGeneration
+    try {
+      const usage = await apiGetConversationUsage(conversationId)
+      if (gen !== selectGeneration) return
+      const map: Record<number, MessageUsage> = {}
+      for (const item of usage.items) map[item.messageId] = item
+      set({ usageByMessage: map })
+    } catch {
+      // 计费是增强信息：拉取失败不设错误态，回答末尾不显示金额即可。
+      if (gen !== selectGeneration) return
+      set({ usageByMessage: {} })
+    }
+  },
+
   setFeedback: async (conversationId, messageId, rating) => {
     const previous = get().feedbacks
     const optimistic = { ...previous }
@@ -737,6 +764,8 @@ if (typeof window !== 'undefined') {
       void store.loadCheckpoints(conversationId)
       // 任务结束：拉取该会话的文件变更（用于渲染「n 个文件已更改」汇总卡）
       void store.loadFileChanges(conversationId)
+      // 任务结束：刷新用量，回答末尾的费用要等落库回填 message_id 后才查得到
+      void store.loadUsage(conversationId)
     } else {
       // 后台会话结束：列表里的标题 / 排序可能已变，刷新列表即可。
       void store.loadConversations()

@@ -103,6 +103,42 @@ export interface MessageFeedback {
   rating: FeedbackRating
 }
 
+// ==================== 任务计费（会话用量） ====================
+
+/**
+ * 一个任务的用量合计。后端把一次回合（用户发一条 → 多轮工具调用 → 最终回答）的全部模型调用
+ * 回填到该回合最后一条 assistant 消息上，所以这里按 messageId 索引。
+ * cost 单位元；priced=false 表示该任务里有未定价的调用，此时 cost 只含已定价部分，前端应显示「未定价」。
+ */
+export interface MessageUsage {
+  messageId: number
+  cost: number
+  priced: boolean
+  promptTokens: number
+  cacheHitTokens: number
+  cacheMissTokens: number
+  completionTokens: number
+  calls: number
+  unpricedCalls: number
+  model: string | null
+}
+
+/** 会话级用量：items 按消息、total 为全会话合计。 */
+export interface ConversationUsageTotal {
+  cost: number
+  promptTokens: number
+  cacheHitTokens: number
+  cacheMissTokens: number
+  completionTokens: number
+  calls: number
+  unpricedCalls: number
+}
+
+export interface ConversationUsage {
+  items: MessageUsage[]
+  total: ConversationUsageTotal
+}
+
 export interface ConversationDetail {
   id: number
   userId: number
