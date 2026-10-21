@@ -6,7 +6,8 @@ import {
   ipcMain,
   nativeTheme,
   protocol,
-  net
+  net,
+  session
 } from 'electron'
 import { appendFile } from 'fs/promises'
 import { join, normalize, relative, isAbsolute } from 'path'
@@ -26,6 +27,7 @@ import { registerTokenStoreHandlers } from './tokenStore'
 import { registerWebLoginHandlers } from './webLogin'
 import { registerCheckoutHandlers } from './checkout'
 import { registerUpdaterHandlers } from './ipc/updaterHandlers'
+import { applyPermissionPolicy, originOf } from './permissionPolicy'
 import { initUpdater } from './updater'
 
 // 注册 nova:// 自定义协议（必须在 app ready 之前调用）：
@@ -214,6 +216,21 @@ let pendingCloseLivenessOff: (() => void) | null = null
 /** 已走完确认流程、允许真正关闭（防止 close 事件里递归触发确认）。 */
 let quitting = false
 
+/**
+ * 渲染层自身的来源：dev 为 dev server 来源，打包后为 `nova://renderer`。
+ *
+ * <p>不要用 `new URL(url).origin` —— 自定义协议的 origin 恒为字符串 "null"，
+ * 与 'nova://renderer' 永不相等。统一走 `originOf()`（protocol//host）。
+ */
+function rendererOrigin(): string {
+  const dev = process.env['ELECTRON_RENDERER_URL']
+  if (dev) {
+    const origin = originOf(dev)
+    if (origin) return origin
+  }
+  return 'nova://renderer'
+}
+
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
     width: 1280,
@@ -360,22 +377,11 @@ function createWindow(): void {
   // location.href 赋值等页内导航不经过它。主窗口一旦被整体导航到外部站点，
   // 外部页面同样持有 preload 桥（文件工具/命令/token），因此只允许留在应用
   // 自身来源内：dev 下放行 dev server 同源，生产下放行 nova://renderer。
-  const allowedNavigationOrigin = process.env['ELECTRON_RENDERER_URL']
-    ? (() => {
-        try {
-          return new URL(process.env['ELECTRON_RENDERER_URL'] as string).origin
-        } catch {
-          return ''
-        }
-      })()
-    : 'nova://renderer'
+  const allowedNavigationOrigin = rendererOrigin()
   mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
-    let navigationOrigin = ''
-    try {
-      navigationOrigin = new URL(navigationUrl).origin
-    } catch {
-      navigationOrigin = ''
-    }
+    // 用 originOf 而不是 URL.origin：后者对 nova:// 这类协议恒为 "null"，
+    // 会把同源导航也判成外源（白名单形同“拦下一切”）。
+    const navigationOrigin = originOf(navigationUrl)
     if (navigationOrigin && navigationOrigin === allowedNavigationOrigin) return
     event.preventDefault()
     crashLog(`[will-navigate-blocked] ${navigationUrl}`)
@@ -589,6 +595,10 @@ app.whenReady().then(async () => {
 
   // 不挂应用菜单栏；编辑类快捷键（复制/粘贴/全选）仍由 Chromium 内建处理。
   Menu.setApplicationMenu(null)
+
+  // 权限默认拒绝（只白名单剪贴板写入）。挂在 defaultSession 上，主窗口与收银台一并覆盖。
+  // 必须在任何窗口创建之前安装，否则首个页面加载期间的权限请求会按「全放行」处理。
+  applyPermissionPolicy(session.defaultSession, rendererOrigin())
 
   createWindow()
 

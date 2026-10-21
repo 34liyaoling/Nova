@@ -3,6 +3,7 @@ import { FileWarning } from 'lucide-react'
 import { Modal, Button, Badge, showToast } from '@/components/ui'
 import { useConversationStore } from '@/stores/conversationStore'
 import { cn } from '@/utils/cn'
+import { fileTurnIdsForRollback } from '@/utils/rollback'
 import type { RollbackTarget } from '@/utils/rollback'
 import type { RollbackScope, TurnFileSummary, TurnFileSummaryItem } from '@shared/types'
 
@@ -36,12 +37,13 @@ export function RollbackConfirmDialog({
   onDone
 }: RollbackConfirmDialogProps) {
   const rollback = useConversationStore((s) => s.rollback)
+  const checkpoints = useConversationStore((s) => s.checkpoints)
 
   const [scope, setScope] = useState<RollbackScope>('conversation')
   const [busy, setBusy] = useState(false)
   const [fileSummary, setFileSummary] = useState<TurnFileSummary | null>(null)
   const [conflict, setConflict] = useState<{
-    messageId: number
+    turnIds: number[]
     conflicts: Array<{ path: string; reason: string }>
   } | null>(null)
 
@@ -72,32 +74,82 @@ export function RollbackConfirmDialog({
     }
   }, [target])
 
+  /**
+   * 逐轮还原文件（turnIds 已按「新 → 旧」排好，最后一个是回退目标轮本人）。
+   *
+   * <p>单轮的还原是「有冲突就整批不执行」语义，所以这里把各轮冲突聚合起来，
+   * 交给用户一次决定覆盖还是跳过 —— 不能一边回退了对话、一边只还原了一半文件还不说。</p>
+   */
+  const restoreTurns = useCallback(
+    async (turnIds: number[], force: boolean) => {
+      const empty = {
+        available: false,
+        restored: 0,
+        removed: 0,
+        skipped: 0,
+        missing: 0,
+        conflicts: [] as Array<{ path: string; reason: string }>
+      }
+      if (!target || !window.nova?.isElectron) return empty
+      let available = false
+      let restored = 0
+      let removed = 0
+      let skipped = 0
+      /** 没有任何快照的轮次（旧会话 / 超过 50 轮 / 30 天保留期），静默吞掉会让人以为全还原了。 */
+      let missing = 0
+      const conflicts: Array<{ path: string; reason: string }> = []
+      for (const messageId of turnIds) {
+        const r = await window.nova.fileTurns.restore(
+          target.conversationId,
+          messageId,
+          'back',
+          force
+        )
+        if (!r.available) missing += 1
+        available = available || r.available
+        restored += r.restored
+        removed += r.removed
+        skipped += r.skipped
+        conflicts.push(...r.conflicts)
+      }
+      return { available, restored, removed, skipped, missing, conflicts }
+    },
+    [target]
+  )
+
   const handleConfirm = useCallback(async () => {
     if (!target) return
     setBusy(true)
-    const { conversationId, checkpointId, messageId, ordinal } = target
+    const { conversationId, checkpointId, ordinal } = target
     try {
       const res = await rollback(conversationId, checkpointId, scope)
 
       let fileNote = ''
-      if (res.fileRestoreRequired && messageId !== null && window.nova?.isElectron) {
-        const restored = await window.nova.fileTurns.restore(
-          conversationId,
-          messageId,
-          'back',
-          false
-        )
-        if (!restored.available) {
-          fileNote = '；该轮没有文件快照，文件未还原'
-        } else if (restored.conflicts.length > 0) {
+      if (res.fileRestoreRequired && window.nova?.isElectron) {
+        // git 快照一次 checkout 就覆盖「目标轮及其之后全部轮次」；逐文件清单才需要逐轮反序。
+        const gitMode = fileSummary?.source === 'git' && target.messageId !== null
+        const turnIds =
+          gitMode && target.messageId !== null
+            ? [target.messageId]
+            : fileTurnIdsForRollback(checkpoints, checkpointId)
+        const outcome = await restoreTurns(turnIds, false)
+        if (!outcome.available) {
+          fileNote =
+            turnIds.length === 0
+              ? '；该轮没有文件快照，文件未还原'
+              : '；相关轮次均无文件快照，文件未还原'
+        } else if (outcome.conflicts.length > 0) {
           // 对话已经回退了，文件留待用户决定：不能假装成功
-          setConflict({ messageId, conflicts: restored.conflicts })
+          setConflict({ turnIds, conflicts: outcome.conflicts })
           setBusy(false)
           return
         } else {
-          fileNote = `；还原 ${restored.restored} 个文件`
-          if (restored.removed > 0) fileNote += `、删除 ${restored.removed} 个新建文件`
-          if (restored.skipped > 0) fileNote += `、跳过 ${restored.skipped} 个`
+          fileNote = `；还原 ${outcome.restored} 个文件`
+          if (outcome.removed > 0) fileNote += `、删除 ${outcome.removed} 个新建文件`
+          if (outcome.skipped > 0) fileNote += `、跳过 ${outcome.skipped} 个`
+          if (outcome.missing > 0) {
+            fileNote += `；另有 ${outcome.missing} 轮无快照未还原（旧会话或超过保留期）`
+          }
         }
       }
 
@@ -114,20 +166,15 @@ export function RollbackConfirmDialog({
     } finally {
       setBusy(false)
     }
-  }, [target, scope, rollback, onClose, onDone])
+  }, [target, scope, rollback, checkpoints, restoreTurns, onClose, onDone])
 
   const resolveConflicts = useCallback(
     async (force: boolean) => {
-      if (!conflict || !target) return
+      if (!conflict) return
       setBusy(true)
       try {
         if (force) {
-          const res = await window.nova.fileTurns.restore(
-            target.conversationId,
-            conflict.messageId,
-            'back',
-            true
-          )
+          const res = await restoreTurns(conflict.turnIds, true)
           showToast('success', `已强制还原 ${res.restored} 个文件，跳过 ${res.skipped} 个`)
         } else {
           showToast('success', '已跳过冲突文件，对话回退已完成')
@@ -141,7 +188,7 @@ export function RollbackConfirmDialog({
         setBusy(false)
       }
     },
-    [conflict, target, onClose, onDone]
+    [conflict, restoreTurns, onClose, onDone]
   )
 
   const filesAvailable = (fileSummary?.items.length ?? 0) > 0
@@ -187,6 +234,11 @@ export function RollbackConfirmDialog({
               {fileSummary.items.length > 6 && (
                 <p className="mt-1 text-xs text-muted-foreground">
                   另有 {fileSummary.items.length - 6} 个文件…
+                </p>
+              )}
+              {(target?.restCount ?? 0) > 0 && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  之后 {target?.restCount} 轮改动过的文件也会按轮次一并还原
                 </p>
               )}
             </div>

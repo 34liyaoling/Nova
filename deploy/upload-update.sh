@@ -27,14 +27,15 @@ EXE=$(ls "$RELEASE"/Nova-*-setup.exe 2>/dev/null | head -1 || true)
 [ -n "$EXE" ] || { echo "[x] 未找到 Nova-*-setup.exe"; exit 1; }
 EXE_NAME=$(basename "$EXE")
 
-# 签名四件套检查（Ed25519 清单签名，公钥内置客户端）
-for f in latest.yml.sig policy.json.sig; do
+# 签名检查（Ed25519，公钥内置客户端）：清单 + 安装包本身都要签。
+# 安装包签名客户端会强制校验，缺了等于新版本对所有用户不可装。
+for f in latest.yml.sig policy.json.sig "$EXE_NAME.sig"; do
   [ -f "$RELEASE/$f" ] || { echo "[x] 缺少 $f —— 先 node scripts/sign-update.mjs release"; exit 1; }
 done
 [ -f "$RELEASE/policy.json" ] || { echo "[x] 缺少 policy.json —— 从 deploy/policy.json 复制并按本次发布修改"; exit 1; }
 
-echo "[1/3] 上传安装包与 blockmap（此时对用户无感知，latest.yml 未动）"
-scp "$EXE" "$EXE.blockmap" "$HOST:$REMOTE_DIR/"
+echo "[1/3] 上传安装包、签名与 blockmap（此时对用户无感知，latest.yml 未动）"
+scp "$EXE" "$EXE.sig" "$EXE.blockmap" "$HOST:$REMOTE_DIR/"
 
 echo "[2/3] 上传策略与签名"
 scp "$RELEASE/policy.json" "$RELEASE/policy.json.sig" "$HOST:$REMOTE_DIR/"

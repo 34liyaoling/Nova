@@ -139,6 +139,12 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
 
   const handleUndo = useCallback(
     async (discardAfter: boolean) => {
+      // 撤销会移动 HEAD 并恢复/软删消息：正在生成的回合收尾时会撞上新 HEAD，
+      // 那一轮回答将无法落库。与回退入口同一口径，先让用户停止任务。
+      if (isStreaming) {
+        showToast('error', '请先停止当前任务，再撤销回退')
+        return
+      }
       if (!latest) return
       setUndoing(true)
       try {
@@ -183,7 +189,7 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
         setUndoing(false)
       }
     },
-    [latest, conversationId, undoRollback, onOpenChange]
+    [latest, conversationId, undoRollback, onOpenChange, isStreaming]
   )
 
   return (

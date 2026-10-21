@@ -1,8 +1,8 @@
 import { app, BrowserWindow, net } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { statfs as statfsCb } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { verify, createPublicKey, type KeyObject } from 'node:crypto'
 import {
   parseUpdatePolicy,
@@ -12,6 +12,7 @@ import {
 } from '../shared/update'
 import { UPDATE_CHANNELS } from './ipc/updaterHandlers'
 import { UPDATE_POLICY_PUBLIC_KEY } from './updatePolicyPublicKey'
+import { verifyArtifactSignature, type ArtifactVerifyResult } from './updateArtifactSignature'
 
 // ---------------------------------------------------------------------------
 // 自动更新主进程模块（设计：UPDATE_SYSTEM_DESIGN_20261013.md §4）
@@ -84,6 +85,13 @@ let status: UpdateStatus = { phase: 'idle' }
 let policy: UpdatePolicy | null = null
 /** 当前 available/downloaded 的版本是否强制（minVersion 判定结果）。 */
 let mandatory = false
+/**
+ * 下载到的安装包是否已通过签名校验。
+ *
+ * <p>拿到 false 时绝不允许安装 —— 这是「更新源被换包」的唯一拦口。检查通过前
+ * `autoInstallOnAppQuit` 也保持关闭，避免用户直接关窗就把未校验的包装上。</p>
+ */
+let artifactVerified = false
 let checkTimer: ReturnType<typeof setTimeout> | null = null
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let retryCount = 0
@@ -341,6 +349,9 @@ function handleUpdateAvailable(version: string, notes?: string): void {
 let lastUpdateInfo: { files?: Array<{ size?: number }>; version: string } | null = null
 
 async function startDownload(): Promise<void> {
+  // 新一轮下载：校验状态先归零，校验通过前退出应用也不许自动装
+  artifactVerified = false
+  autoUpdater.autoInstallOnAppQuit = false
   broadcast({ phase: 'downloading', percent: 0, transferred: 0, total: 0 })
   try {
     const size = lastUpdateInfo?.files?.[0]?.size
@@ -365,6 +376,95 @@ async function startDownload(): Promise<void> {
   }
 }
 
+/** artifact 签名获取超时：一次小文件 HTTP，给足余量但不得拖住收尾流程。 */
+const ARTIFACT_SIG_TIMEOUT_MS = 8_000
+
+/** `update-downloaded` 事件里我们用到的字段（不依赖 electron-updater 的类型导出）。 */
+type DownloadedInfo = {
+  version: string
+  downloadedFile: string
+  fileName?: string
+}
+
+async function fetchSignature(url: string): Promise<string | null> {
+  try {
+    const r = await net.fetch(url, {
+      signal: AbortSignal.timeout(ARTIFACT_SIG_TIMEOUT_MS),
+      headers: { 'Cache-Control': 'no-cache' }
+    })
+    if (!r.ok) return null
+    const text = (await r.text()).trim()
+    return text || null
+  } catch (e: unknown) {
+    console.warn('[updater] 获取安装包签名失败:', url, e)
+    return null
+  }
+}
+
+/**
+ * 校验下载到的安装包是否由发布私钥签过。
+ *
+ * <p>为什么校验字节而不是清单：electron-updater 的 sha512 来自 `latest.yml`，而清单与安装包
+ * 同源同批上传 —— 能换包的人也能换哈希。签名必须覆盖安装包本身（见 updateArtifactSignature.ts）。</p>
+ *
+ * <p>签名文件与安装包同名同目录（`<name>.exe.sig`）。本地缓存文件名可能被 electron-updater
+ * 规整过，因此按「事件 fileName → 本地 basename」依次试，任一命中即可。</p>
+ */
+async function verifyDownloadedArtifact(info: DownloadedInfo): Promise<ArtifactVerifyResult> {
+  if (!UPDATE_POLICY_PUBLIC_KEY) {
+    console.warn('[updater] 未配置签名公钥，跳过安装包校验（仅限一期联调）')
+    return { ok: true }
+  }
+  if (!info.downloadedFile || !existsSync(info.downloadedFile)) {
+    return { ok: false, reason: '安装包文件不存在' }
+  }
+  const baseUrl = resolveUpdateBaseUrl()
+  if (!baseUrl) return { ok: false, reason: '未找到更新源地址' }
+
+  const candidates = [info.fileName, basename(info.downloadedFile)].filter(
+    (n): n is string => !!n
+  )
+  // 去重（事件名与本地名常常相同），并保持「先事件名、再本地名」的尝试顺序
+  const names = Array.from(new Set(candidates))
+  for (const name of names) {
+    const sig = await fetchSignature(`${baseUrl}${encodeURIComponent(name)}.sig`)
+    if (!sig) continue
+    // 拿到签名就立即判：不匹配是告警，不该再拿另一个文件名去「碰运气」
+    return verifyArtifactSignature(info.downloadedFile, sig, UPDATE_POLICY_PUBLIC_KEY)
+  }
+  return { ok: false, reason: '未找到安装包签名文件' }
+}
+
+/**
+ * 下载完成后的收尾：验签通过才进入 downloaded 态。
+ *
+ * <p>失败时除了报错，还必须做两件事：关掉 `autoInstallOnAppQuit`、删掉已下载的文件。
+ * 否则「用户直接关窗」就会把未校验的包装上，等于校验白做。</p>
+ */
+async function handleDownloaded(info: DownloadedInfo): Promise<void> {
+  const result = await verifyDownloadedArtifact(info)
+  if (!result.ok) {
+    artifactVerified = false
+    autoUpdater.autoInstallOnAppQuit = false
+    try {
+      unlinkSync(info.downloadedFile)
+    } catch {
+      // 删不掉也无所谓：状态机不会放行安装
+    }
+    console.error('[updater] 安装包校验失败，已丢弃:', result.reason, info.downloadedFile)
+    broadcast({
+      phase: 'error',
+      message: `更新包完整性校验失败（${result.reason}），已丢弃。请到官网手动下载最新版本。`,
+      retriable: false
+    })
+    return
+  }
+  artifactVerified = true
+  autoUpdater.autoInstallOnAppQuit = true
+  console.info('[updater] 安装包签名校验通过:', info.version)
+  broadcast({ phase: 'downloaded', version: info.version, mandatory })
+}
+
 /**
  * 初始化自动更新。必须在 app ready + createWindow() 之后调用（§4.4）。
  * 未打包环境默认 no-op；NOVA_DEV_UPDATE=1 时以 forceDevUpdateConfig 联调。
@@ -383,7 +483,9 @@ export function initUpdater(): void {
 
   autoUpdater.allowDowngrade = false
   autoUpdater.autoDownload = false
-  autoUpdater.autoInstallOnAppQuit = true // 下载完成即使用户不点安装，退出时也会装
+  // 默认不自动装：只有签名校验通过的包才把这项打开（见 handleDownloaded）。
+  // 否则「用户不点安装、直接关窗」会绕过校验把未验证的包装上。
+  autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.logger = console
 
   autoUpdater.on('checking-for-update', () => {
@@ -425,14 +527,11 @@ export function initUpdater(): void {
   })
 
   autoUpdater.on('update-downloaded', (info) => {
-    broadcast({
-      phase: 'downloaded',
-      version: info.version,
-      mandatory
-    })
+    // 下载完成 ≠ 可安装：先验安装包签名，通过后才进入 downloaded 态。
+    void handleDownloaded(info as DownloadedInfo)
     // 可选更新：下载完成后仅提示，安装动作由用户触发（IPC install）；
     // 强制更新：渲染层遮罩自动触发 install → quitAndInstall(true, true)。
-    // autoInstallOnAppQuit 兜底：无论哪种，退出应用时都会装上。
+    // autoInstallOnAppQuit 在校验通过后打开，作为「用户一直不点安装」的兜底。
   })
 
   autoUpdater.on('error', (e) => {
@@ -469,6 +568,17 @@ export function manualDownload(): void {
 export function installNow(): void {
   // 仅 downloaded 态有效；quitAndInstall(true, true)：静默安装 + 装完自启
   if (status.phase === 'downloaded') {
+    // 双保险：正常路径下 downloaded 只在验签通过后才出现，这里再挡一次，
+    // 防止将来有人直接改状态却没走 handleDownloaded。
+    if (!artifactVerified) {
+      console.error('[updater] 拒绝安装：安装包未通过签名校验')
+      broadcast({
+        phase: 'error',
+        message: '更新包未通过完整性校验，已阻止安装。请到官网手动下载。',
+        retriable: false
+      })
+      return
+    }
     setImmediate(() => autoUpdater.quitAndInstall(true, true))
   }
 }

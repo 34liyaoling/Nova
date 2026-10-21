@@ -493,6 +493,39 @@ function notifyMessageComplete(conversationId: number): void {
   )
 }
 
+// ── Git 轮次快照的接线（仅主进程实现，渲染层只负责「什么时候提交」）──────
+//
+// 一次回合结束 = 一个工作区快照点。这里记住该轮的用户消息 id 与工作目录，
+// 在 done / error 时让主进程提交；失败不影响对话，回退会回落到逐文件清单。
+const turnUserMessageIds = new Map<number, number>()
+const runProjectPaths = new Map<number, string | undefined>()
+/**
+ * 上一轮尚未落地的快照提交。
+ *
+ * <p>提交是收尾时「发了就不管」的异步操作。若用户在它完成前就发下一条消息，下一轮的
+ * 基线提交会与它同时抢同一棵树：用户在这几百毫秒里手改的文件会被卷进上一轮的 post，
+ * 回退上一轮时反被删掉。发新一轮前 await 一下，把顺序固定住。</p>
+ */
+const pendingGitCommits = new Map<number, Promise<unknown>>()
+
+function commitGitTurn(conversationId: number): void {
+  const messageId = turnUserMessageIds.get(conversationId)
+  const root = runProjectPaths.get(conversationId)
+  // 用掉即清：一个轮次只提交一次。留着的话，下一次「在 started 之前就失败」的回合会拿
+  // 这个旧 id 再提交一遍，把上一轮的 preSha 改写成当前树 —— 回退点被静默抹平（no-op）。
+  turnUserMessageIds.delete(conversationId)
+  if (!messageId || !root || !window.nova?.isElectron) return
+  const pending = window.nova.fileTurns
+    .commitTurn(conversationId, messageId, root)
+    .catch(() => undefined)
+  pendingGitCommits.set(conversationId, pending)
+  void pending.finally(() => {
+    if (pendingGitCommits.get(conversationId) === pending) {
+      pendingGitCommits.delete(conversationId)
+    }
+  })
+}
+
 /**
  * 首条消息前创建会话 —— 「只有用户第一次发送消息才创建会话」由 store 统一保证。
  *
@@ -590,6 +623,7 @@ function createStreamCallbacks(
       // 失败不阻塞对话（快照只是回退增强，不影响生成）。
       const messageId = event.userMessageId
       if (typeof messageId !== 'number' || !window.nova?.isElectron) return
+      turnUserMessageIds.set(conversationId, messageId)
       void window.nova.fileTurns.begin(conversationId, messageId).catch(() => undefined)
     },
 
@@ -952,6 +986,8 @@ function createStreamCallbacks(
         runStartedAt: null,
         pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
       }))
+      // 本轮写入都已落盘：提交工作区快照（切走会话也要提交，文件已经改了）
+      commitGitTurn(conversationId)
       if (live()) notifyMessageComplete(conversationId)
     },
 
@@ -959,6 +995,8 @@ function createStreamCallbacks(
       patch((run) => ({ ...errorRunPatch(run), error: message, errorStatus: status ?? null }))
       // 出错前已产出的半成品由后端落库为 interrupted，这里拉取回来作为普通消息保留，
       // 否则用户点「继续」触发 sendMessage 重置流式状态后，原内容会从界面上消失。
+      // 出错前也可能已经写过文件，同样留快照
+      commitGitTurn(conversationId)
       if (live()) notifyMessageComplete(conversationId)
     },
   }
@@ -1083,6 +1121,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const effectiveProjectPath =
       (await useWorkspaceStore.getState().ensureSessionWorkspace(id, options?.projectPath)) ??
       options?.projectPath ?? undefined
+    // 本轮结束时要按这个根提交 git 快照（主进程无法从 SSE 里得知工作目录）
+    runProjectPaths.set(id, effectiveProjectPath)
+    // 新一轮开始：上一轮的 messageId 立刻作废。若本轮在 started 事件之前就失败（后端 5xx、
+    // 登录过期、网络断），onError 仍会走到 commitGitTurn —— 那时必须没有可用的 id，否则会
+    // 拿上一轮的 messageId 提交，把上一轮的回退点改写成当前树。
+    turnUserMessageIds.delete(id)
+    // 上一轮的快照提交若还没落地，先等它 —— 否则本轮基线会与它抢同一棵树，
+    // 这期间的手改文件会被记到上一轮头上。
+    const pendingCommit = pendingGitCommits.get(id)
+    if (pendingCommit) await pendingCommit.catch(() => undefined)
+    // 首轮基线（幂等）：已有基线时只是一次状态读；没有时才真提交，
+    // 目的是让第 1 轮也能整树回退，而不是落到只认内置工具的清单。
+    if (effectiveProjectPath && window.nova?.isElectron) {
+      await window.nova.fileTurns.ensureBaseline(id, effectiveProjectPath).catch(() => undefined)
+    }
 
     // 0c. 新一轮开始：清空主进程文件变更追踪与渲染层卡片状态。
     //     追踪表只增不清会把上一轮文件累积进本轮卡片，且旧 oldContent 会让 diff 失真；
@@ -1375,6 +1428,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       run.abortController?.abort()
     }
     ++runsEpoch
+    // 账号切换后这些按会话的记录不再有任何意义（另一个账号的会话 id 可能复用）
+    turnUserMessageIds.clear()
+    runProjectPaths.clear()
+    pendingGitCommits.clear()
     set({ runs: {} })
   },
 

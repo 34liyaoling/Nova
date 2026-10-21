@@ -66,3 +66,26 @@ export function findRollbackTargetByMessage(
   const index = turns.findIndex((c) => c.messageId === messageId)
   return index < 0 ? null : buildRollbackTarget(conversationId, turns, index)
 }
+
+/**
+ * 回退时文件还原的轮次顺序：目标轮及其之后的每一轮，按「新 → 旧」排列。
+ *
+ * <p>回退到第 N 轮之前，磁盘也要回到那一刻 —— 只还原第 N 轮自己的快照不够：
+ * N+1、N+2 轮可能改过别的文件，那些文件必须从最新一轮开始逐轮退回各自起点
+ * （与撤销回退里「被丢弃轮次反序还原」同一口径）。</p>
+ *
+ * <p>没有 messageId 的轮次无法定位快照，直接跳过（老会话/无检查点）。</p>
+ */
+export function fileTurnIdsForRollback(
+  checkpoints: Checkpoint[],
+  checkpointId: number
+): number[] {
+  const turns = rollbackTurns(checkpoints)
+  const index = turns.findIndex((c) => c.id === checkpointId)
+  if (index < 0) return []
+  return turns
+    .slice(index)
+    .map((c) => c.messageId)
+    .filter((id): id is number => id !== null)
+    .reverse()
+}

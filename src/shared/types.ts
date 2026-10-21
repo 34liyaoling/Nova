@@ -501,6 +501,12 @@ export interface TurnFileSummaryItem {
  */
 export interface TurnFileSummary {
   available: boolean
+  /**
+   * 数据来源：
+   * - git = 整工作区影子快照（覆盖 shell / MCP / 编辑器改动，二进制安全）
+   * - manifest = 旧版逐文件清单（只覆盖内置文件工具）
+   */
+  source?: 'git' | 'manifest'
   items: TurnFileSummaryItem[]
 }
 

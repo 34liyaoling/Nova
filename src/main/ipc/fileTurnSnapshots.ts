@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
+import { GitSnapshotStore } from '../git/gitSnapshotStore'
 
 /**
  * 按「轮」归档的文件快照（只在用户本机）。
@@ -45,6 +46,8 @@ const MAX_TURN_BYTES = 64 * 1024 * 1024
 /** 保留轮数 / 天数。 */
 const MAX_TURNS = 50
 const MAX_AGE_DAYS = 30
+/** 还原前备份的保留份数（每会话）：备份是兜底，不是归档，留着最近几份即可。 */
+const MAX_BACKUPS = 10
 
 export interface TurnFileEntry {
   /** 绝对路径（本机；不上传）。 */
@@ -86,12 +89,18 @@ export interface TurnFileSummaryItem {
  */
 export interface TurnFileSummary {
   available: boolean
+  /** git=整工作区影子快照；manifest=旧版逐文件清单（只覆盖内置文件工具）。 */
+  source?: 'git' | 'manifest'
   items: TurnFileSummaryItem[]
 }
 
 export interface TurnRestoreResult {
   ok: boolean
-  /** 该轮是否存在快照；false 表示老会话或无文件改动。 */
+  /**
+   * 该轮是否存在快照。
+   * <p>false = 老会话 / 已过保留期（无清单可读）；true + 全部计数为 0 = 有快照但这轮没改文件。
+   * 两者不能混为一谈，否则「没改文件」会被误报成「快照缺失」。</p>
+   */
   available: boolean
   restored: number
   removed: number
@@ -105,6 +114,75 @@ const currentTurn = new Map<number, number>()
 const manifestCache = new Map<string, TurnManifest>()
 /** 每轮已写字节数，用于单轮上限。 */
 const turnBytes = new Map<string, number>()
+
+// ── Git 影子快照（整工作区）─────────────────────────────────────────────
+//
+// 逐文件清单只认内置文件工具；影子仓库用 `add -A` 收录整棵工作区（尊重 .gitignore），
+// 二进制按字节存。两者并存：有 git 记录走 git，没有则回落到逐文件清单。
+
+/** 开发期默认开启；打包版等真机验证后再打开（环境变量可强制开启）。 */
+const GIT_SNAPSHOTS_ENABLED = !app.isPackaged || process.env.NOVA_GIT_SNAPSHOTS === '1'
+
+interface GitTurnRecord {
+  root: string
+  /** 本轮开始前的树（= 上一轮的 postSha）；null = 首轮，没有基线。 */
+  preSha: string | null
+  postSha: string
+  at: string
+}
+
+interface GitConversationState {
+  version: 1
+  /** 每个项目根最近一次提交：下一轮的 preSha 就从这里取。 */
+  lastPost: Record<string, string>
+  turns: Record<string, GitTurnRecord>
+  /** 最近一次「回退」发生前的工作区，供撤销回退正向还原。 */
+  undoAnchor: { root: string; sha: string; at: string } | null
+}
+
+const gitStateCache = new Map<number, GitConversationState>()
+let gitStore: GitSnapshotStore | null = null
+
+function getGitStore(): GitSnapshotStore {
+  if (!gitStore) gitStore = new GitSnapshotStore(join(app.getPath('userData'), 'git-snapshots'))
+  return gitStore
+}
+
+function gitStatePath(conversationId: number): string {
+  return join(app.getPath('userData'), 'git-snapshots', 'conversations', `${conversationId}.json`)
+}
+
+function loadGitState(conversationId: number): GitConversationState {
+  const cached = gitStateCache.get(conversationId)
+  if (cached) return cached
+  const empty: GitConversationState = { version: 1, lastPost: {}, turns: {}, undoAnchor: null }
+  try {
+    const file = gitStatePath(conversationId)
+    if (!existsSync(file)) return empty
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as GitConversationState
+    if (parsed.version !== 1) return empty
+    parsed.lastPost ??= {}
+    parsed.turns ??= {}
+    parsed.undoAnchor ??= null
+    gitStateCache.set(conversationId, parsed)
+    return parsed
+  } catch {
+    return empty
+  }
+}
+
+function saveGitState(conversationId: number, state: GitConversationState): void {
+  try {
+    const file = gitStatePath(conversationId)
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.tmp-${process.pid}`
+    writeFileSync(tmp, JSON.stringify(state), 'utf-8')
+    renameSync(tmp, file)
+    gitStateCache.set(conversationId, state)
+  } catch (e) {
+    console.warn('[snapshot] 保存 git 快照状态失败:', e)
+  }
+}
 
 // ── 路径与小工具 ─────────────────────────────────────────────────────────
 
@@ -260,12 +338,22 @@ export function recordTurnSnapshot(
         console.warn('[snapshot] 文件过大，只记元数据:', safePath)
       }
     } else {
-      // 后续写入：更新「最终状态」，回退目标（before）保持不变
-      if (afterText !== null && afterSize <= MAX_SNAPSHOT_BYTES && !existing.contentSkipped) {
-        const hash = sha256(afterText)
-        writeBlob(hash, afterText)
-        existing.afterHash = hash
-        existing.afterSize = afterSize
+      // 后续写入：更新「最终状态」，回退目标（before）保持不变。
+      // 字节预算按实际写入的内容块累计 —— 同一文件反复写同样占盘，不能只算首版。
+      if (afterText !== null && !existing.contentSkipped) {
+        if (afterSize > MAX_SNAPSHOT_BYTES || used + afterSize > MAX_TURN_BYTES) {
+          // 超限：不再保存这一版内容。before 内容仍在，回退（back）可用；
+          // 正向还原会因缺 afterHash 而跳过 —— 可解释的降级，不静默写坏。
+          existing.afterHash = null
+          console.warn('[snapshot] 单轮快照超限，跳过该文件后续版本:', safePath)
+        } else {
+          const hash = sha256(afterText)
+          writeBlob(hash, afterText)
+          existing.afterHash = hash
+          existing.afterSize = afterSize
+          manifest.bytes = used + afterSize
+          turnBytes.set(key, manifest.bytes)
+        }
       }
       existing.afterExists = existsAfter
       if (!existsAfter) existing.afterHash = null
@@ -313,14 +401,21 @@ export function restoreTurn(
   force: boolean
 ): TurnRestoreResult {
   const manifest = loadManifest(conversationId, messageId)
-  if (!manifest || manifest.entries.length === 0) {
+  if (!manifest) {
     return { ok: true, available: false, restored: 0, removed: 0, skipped: 0, conflicts: [] }
+  }
+  if (manifest.entries.length === 0) {
+    // 有清单但这轮没动文件：可用，只是没什么可还原（不能算「无快照」）
+    return { ok: true, available: true, restored: 0, removed: 0, skipped: 0, conflicts: [] }
   }
 
   const conflicts: Array<{ path: string; reason: string }> = []
+  /** 冲突/无内容文件：force=false 时逐个跳过，其余文件照常还原。 */
+  const blocked = new Set<string>()
   for (const entry of manifest.entries) {
     if (entry.contentSkipped) {
       conflicts.push({ path: entry.path, reason: '文件超过快照上限，未保存内容' })
+      blocked.add(entry.path)
       continue
     }
     const actual = readCurrent(entry.path)
@@ -331,12 +426,13 @@ export function restoreTurn(
     const matchesAfter = actual.exists === entry.afterExists && actual.hash === entry.afterHash
     if (!matchesBefore && !matchesAfter) {
       conflicts.push({ path: entry.path, reason: '文件在该轮之后被修改过' })
+      blocked.add(entry.path)
     }
   }
 
-  if (conflicts.length > 0 && !force) {
-    return { ok: false, available: true, restored: 0, removed: 0, skipped: 0, conflicts }
-  }
+  // 冲突只跳过「这一个文件」，不整轮放弃：调用方文案是「跳过这些文件」，
+  // 一个冲突连带拖住同轮其它文件，会让多轮回退越退越少、且与提示不符。
+  // force=true 时全部覆盖。
 
   const backupDir = join(snapshotRoot(conversationId), '_backup', `${messageId}-${Date.now()}`)
   let restored = 0
@@ -344,7 +440,7 @@ export function restoreTurn(
   let skipped = 0
 
   for (const entry of manifest.entries) {
-    if (entry.contentSkipped) {
+    if (entry.contentSkipped || (!force && blocked.has(entry.path))) {
       skipped += 1
       continue
     }
@@ -392,7 +488,8 @@ export function restoreTurn(
     `[snapshot] restore conversation=${conversationId} turn=${messageId} dir=${direction} ` +
       `restored=${restored} removed=${removed} skipped=${skipped} conflicts=${conflicts.length}`
   )
-  return { ok: true, available: true, restored, removed, skipped, conflicts }
+  // ok=false 表示「有文件没还原」，调用方据此弹确认；force 覆盖后视为完成
+  return { ok: conflicts.length === 0 || force, available: true, restored, removed, skipped, conflicts }
 }
 
 function readCurrent(path: string): { exists: boolean; hash: string | null } {
@@ -407,6 +504,202 @@ function readCurrent(path: string): { exists: boolean; hash: string | null } {
   } catch {
     return { exists: false, hash: null }
   }
+}
+
+// ── Git 快照：提交 / 预览 / 还原 ─────────────────────────────────────────
+
+/**
+ * gc 触发点：回合提交成功后异步跑一次（节流在 store 内部，按仓库 7 天一次，落盘记忆）。
+ *
+ * <p>早前把节流状态放进程内存，等于每次启动都要 gc 一遍 —— 大仓库会拖慢启动后的第一轮。</p>
+ */
+function maybeGc(root: string): void {
+  try {
+    void getGitStore()
+      .maybeGc(root)
+      .catch(() => undefined)
+  } catch {
+    // gc 失败不影响主流程
+  }
+}
+
+/**
+ * 回合前基线：发送前把「当前工作区」提交为 pre 树。
+ *
+ * <p>为什么不是只在第一轮做：回合之间用户可能在编辑器里改文件、新建文件。这些改动
+ * 若不算进 pre 树，就会被卷进本轮的 post 提交，回退本轮时被一并删掉 —— 属于静默数据丢失。
+ * 所以每轮发送前都检查一次：有变化就提交成 pre-turn（含未跟踪文件），没变化直接复用 lastPost。</p>
+ *
+ * <p>在 SSE 请求发出前 await，agent 尚未开始写文件，不存在竞态。空项目也会留空提交。</p>
+ */
+export async function ensureBaseline(
+  conversationId: number,
+  root: string
+): Promise<{ ok: boolean; sha?: string }> {
+  if (!GIT_SNAPSHOTS_ENABLED || !root) return { ok: false }
+  try {
+    const store = getGitStore()
+    if (!(await store.available())) return { ok: false }
+    // 统一成绝对路径再做键：`D:/x` 与 `D:\x` 指向同一个影子仓库，
+    // 键不归一就会出现「同一项目两份基线、pre 取不到」的怪状。
+    const rootKey = resolve(root)
+    const state = loadGitState(conversationId)
+    const hasBaseline = Boolean(state.lastPost[rootKey])
+    if (hasBaseline && !(await store.hasChanges(rootKey))) {
+      return { ok: true, sha: state.lastPost[rootKey] }
+    }
+    const result = await store.commit(rootKey, hasBaseline ? 'nova pre-turn' : 'nova baseline', {
+      allowEmpty: true
+    })
+    if (!result.sha) return { ok: false }
+    state.lastPost[rootKey] = result.sha
+    saveGitState(conversationId, state)
+    return { ok: true, sha: result.sha }
+  } catch (e) {
+    console.warn('[snapshot] git 基线提交失败，回退将使用逐文件清单:', e)
+    return { ok: false }
+  }
+}
+
+/** 回合结束：把整棵工作区提交成快照。失败只降级，不影响对话。 */
+export async function commitTurn(
+  conversationId: number,
+  messageId: number,
+  root: string
+): Promise<{ ok: boolean; sha?: string }> {
+  if (!GIT_SNAPSHOTS_ENABLED || !root) return { ok: false }
+  try {
+    const store = getGitStore()
+    if (!(await store.available())) return { ok: false }
+    // 与 ensureBaseline 用同一个归一化键，否则 pre 取不到（见那里的说明）
+    const rootKey = resolve(root)
+    const state = loadGitState(conversationId)
+    const key = String(messageId)
+    const existing = state.turns[key]
+    const preSha = state.lastPost[rootKey] ?? null
+    const result = await store.commit(rootKey, `nova turn ${messageId}`)
+    if (!result.sha) return { ok: false }
+
+    // 重复提交同一轮（收尾钩子被触发两次、或调用方传了过期的 messageId）：
+    // 工作区自上次提交后又回到同一棵树时，直接返回，不覆盖已有记录的时间戳与 preSha。
+    if (existing && !result.changed && existing.postSha === result.sha) {
+      return { ok: true, sha: result.sha }
+    }
+
+    state.lastPost[rootKey] = result.sha
+    state.turns[key] = {
+      root: rootKey,
+      // 一轮的「之前」一旦确定就不可改写（首轮就是确定的 null，也不能被后来补上）。
+      // 用 existing ? ... : ... 而不是 `??`：null 在这里是有意义的取值，不是「未设置」。
+      preSha: existing ? existing.preSha : preSha,
+      postSha: result.sha,
+      at: new Date().toISOString()
+    }
+    saveGitState(conversationId, state)
+    maybeGc(rootKey)
+    return { ok: true, sha: result.sha }
+  } catch (e) {
+    console.warn('[snapshot] git 快照提交失败，回退将使用逐文件清单:', e)
+    return { ok: false }
+  }
+}
+
+/** 本轮 pre → post 的文件变化；没有记录或没有基线（首轮）时返回 null（回落清单）。 */
+async function gitSummary(
+  conversationId: number,
+  messageId: number
+): Promise<TurnFileSummaryItem[] | null> {
+  if (!GIT_SNAPSHOTS_ENABLED) return null
+  const record = loadGitState(conversationId).turns[String(messageId)]
+  if (!record || !record.preSha) return null
+  const store = getGitStore()
+  if (!(await store.available())) return null
+  const changes = await store.diffFiles(record.root, record.preSha, record.postSha)
+  return changes.map((c) => ({
+    path: relativeOrAbsolute(record.root, join(record.root, c.path)),
+    root: record.root,
+    kind: c.kind,
+    available: true
+  }))
+}
+
+/** 预览（IPC 用）：优先 git，其次逐文件清单。 */
+export async function summarizeTurnAsync(
+  conversationId: number,
+  messageId: number
+): Promise<TurnFileSummary> {
+  const items = await gitSummary(conversationId, messageId)
+  if (items) return { available: true, source: 'git', items }
+  return { ...summarizeTurn(conversationId, messageId), source: 'manifest' }
+}
+
+function describeGitConflict(path: string, status: string): { path: string; reason: string } {
+  return {
+    path,
+    reason: status.startsWith('D') ? '文件在该轮之后被删除' : '文件在该轮之后被修改过'
+  }
+}
+
+/**
+ * 还原（IPC 用）：有 git 记录走整树还原，否则回落逐文件清单。
+ *
+ * <p>git 路径下一次 checkout 就覆盖「目标轮及之后全部轮次」的改动 ——
+ * 不再需要逐轮反序累加，也没有「一冲突拖累整轮」的问题。</p>
+ */
+export async function restoreTurnAsync(
+  conversationId: number,
+  messageId: number,
+  direction: 'back' | 'forward',
+  force: boolean
+): Promise<TurnRestoreResult> {
+  if (GIT_SNAPSHOTS_ENABLED) {
+    const state = loadGitState(conversationId)
+    const record = state.turns[String(messageId)]
+    if (record) {
+      const store = getGitStore()
+      if (await store.available()) {
+        if (direction === 'back' && record.preSha) {
+          // 撤销回退要回到「回退发生前」的工作区：先记下当前 HEAD，再整树回退
+          const head = await store.head(record.root)
+          const res = await store.restore(record.root, record.preSha, force)
+          if (res.ok) {
+            // 回退后工作区停在 preSha：下一轮的基线必须跟着改，否则会拿旧时间线做 diff
+            state.lastPost[record.root] = record.preSha
+            if (head) {
+              state.undoAnchor = { root: record.root, sha: head, at: new Date().toISOString() }
+            }
+            saveGitState(conversationId, state)
+          }
+          return {
+            ok: res.ok,
+            available: res.available,
+            restored: res.restored,
+            removed: res.removed,
+            skipped: 0,
+            conflicts: res.conflicts.map((c) => describeGitConflict(c.path, c.status))
+          }
+        }
+        if (direction === 'forward' && state.undoAnchor) {
+          const anchor = state.undoAnchor
+          const res = await store.restore(anchor.root, anchor.sha, force)
+          if (res.ok) {
+            state.lastPost[anchor.root] = anchor.sha
+            state.undoAnchor = null
+            saveGitState(conversationId, state)
+          }
+          return {
+            ok: res.ok,
+            available: res.available,
+            restored: res.restored,
+            removed: res.removed,
+            skipped: 0,
+            conflicts: res.conflicts.map((c) => describeGitConflict(c.path, c.status))
+          }
+        }
+      }
+    }
+  }
+  return restoreTurn(conversationId, messageId, direction, force)
 }
 
 // ── 保留策略 ────────────────────────────────────────────────────────────
@@ -438,6 +731,7 @@ export function sweepOldTurns(conversationId: number): void {
     }
   })
   purgeOrphanBlobs()
+  pruneBackups(conversationId)
 }
 
 /** 删除没有任何清单引用的内容块（简单引用扫描；失败仅告警）。 */
@@ -473,6 +767,29 @@ function purgeOrphanBlobs(): void {
   }
 }
 
+/**
+ * 还原前备份（`_backup/<messageId>-<ts>/`）的保留策略：每会话最多 10 份、30 天。
+ *
+ * <p>每次还原都会把当前文件复制一份进来，反复回退 / 撤销会无限增长；
+ * 备份只是「万一还原错了」的兜底，保留最近几份就够。</p>
+ */
+function pruneBackups(conversationId: number): void {
+  const dir = join(snapshotRoot(conversationId), '_backup')
+  if (!existsSync(dir)) return
+  try {
+    const cutoff = Date.now() - MAX_AGE_DAYS * 24 * 60 * 60 * 1000
+    readdirSync(dir)
+      .map((name) => ({ full: join(dir, name), mtime: statSync(join(dir, name)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)
+      .forEach((entry, index) => {
+        if (index < MAX_BACKUPS && entry.mtime >= cutoff) return
+        rmSync(entry.full, { recursive: true, force: true })
+      })
+  } catch (e) {
+    console.warn('[snapshot] 清理旧备份失败:', e)
+  }
+}
+
 /** 删除某会话的全部本机快照（会话被删除时调用，避免磁盘残留）。 */
 export function dropConversationSnapshots(conversationId: number): void {
   try {
@@ -496,6 +813,11 @@ export function dropConversationSnapshots(conversationId: number): void {
  * 不经过网络、也不写入后端。</p>
  */
 export function registerFileTurnSnapshotHandlers(): void {
+  // 启动时清理孤儿影子仓库（来源项目已不存在且超过宽限期），不阻塞窗口
+  void getGitStore()
+    .sweepRepos()
+    .catch(() => undefined)
+
   ipcMain.handle('file-turns:begin', (_event, conversationId: unknown, messageId: unknown) => {
     if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
       return { ok: false }
@@ -504,33 +826,65 @@ export function registerFileTurnSnapshotHandlers(): void {
     return { ok: true }
   })
 
-  ipcMain.handle('file-turns:summary', (_event, conversationId: unknown, messageId: unknown) => {
-    if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
-      return { available: false, items: [] }
+  ipcMain.handle(
+    'file-turns:baseline',
+    async (_event, conversationId: unknown, root: unknown) => {
+      if (typeof conversationId !== 'number' || typeof root !== 'string') return { ok: false }
+      return ensureBaseline(conversationId, root)
     }
-    return summarizeTurn(conversationId, messageId)
-  })
+  )
+
+  ipcMain.handle(
+    'file-turns:summary',
+    async (_event, conversationId: unknown, messageId: unknown) => {
+      if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
+        return { available: false, source: 'manifest' as const, items: [] }
+      }
+      return summarizeTurnAsync(conversationId, messageId)
+    }
+  )
+
+  ipcMain.handle(
+    'file-turns:commit',
+    async (_event, conversationId: unknown, messageId: unknown, root: unknown) => {
+      if (
+        typeof conversationId !== 'number' ||
+        typeof messageId !== 'number' ||
+        typeof root !== 'string'
+      ) {
+        return { ok: false }
+      }
+      return commitTurn(conversationId, messageId, root)
+    }
+  )
 
   ipcMain.handle('file-turns:drop', (_event, conversationId: unknown) => {
     if (typeof conversationId !== 'number') return { ok: false }
     dropConversationSnapshots(conversationId)
+    // 该会话的 git 映射一并清掉；影子仓库本体按项目复用，不在这里删
+    try {
+      rmSync(gitStatePath(conversationId), { force: true })
+      gitStateCache.delete(conversationId)
+    } catch (e) {
+      console.warn('[snapshot] 清理会话 git 快照状态失败:', e)
+    }
     return { ok: true }
   })
 
   ipcMain.handle(
     'file-turns:restore',
-    (
+    async (
       _event,
       conversationId: unknown,
       messageId: unknown,
       direction: unknown,
       force: unknown
-    ): TurnRestoreResult => {
+    ) => {
       if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
         return { ok: false, available: false, restored: 0, removed: 0, skipped: 0, conflicts: [] }
       }
       const dir = direction === 'forward' ? 'forward' : 'back'
-      return restoreTurn(conversationId, messageId, dir, force === true)
+      return restoreTurnAsync(conversationId, messageId, dir, force === true)
     }
   )
 }

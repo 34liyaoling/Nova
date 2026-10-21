@@ -18,6 +18,8 @@ test('turn snapshots restore files back and forward, and detect conflicts', () =
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-snap-'))
   const snap = load('src/main/ipc/fileTurnSnapshots.ts', {
     electron: { app: { getPath: () => tmp }, ipcMain: { handle: () => {} } },
+    // 本用例只验证逐文件清单路径：git 影子仓库用空壳占位（接线由 git-snapshot-wiring 覆盖）
+    '../git/gitSnapshotStore': { GitSnapshotStore: class {} },
     'node:crypto': require('node:crypto'),
     'node:fs': require('node:fs'),
     'node:path': require('node:path'),
@@ -71,14 +73,17 @@ test('turn snapshots restore files back and forward, and detect conflicts', () =
   assert.equal(fs.readFileSync(b, 'utf-8'), 'hello')
   assert.equal(fs.existsSync(c), false)
 
-  // 冲突：回退后手动改 a，再回退应拒绝
+  // 冲突：回退后手动改 a；同时把「回合内新建」的 b 放回去（b 可安全还原）。
+  // 一个冲突文件只能跳过它自己，不能拖住同轮其它文件 —— 否则「跳过这些文件」名不副实。
   snap.restoreTurn(cid, mid, 'back', false)
   fs.writeFileSync(a, 'manual-edit', 'utf-8')
+  fs.writeFileSync(b, 'hello', 'utf-8')
   const conflicted = snap.restoreTurn(cid, mid, 'back', false)
   assert.equal(conflicted.ok, false, '文件被外部改过应判冲突')
   assert.equal(conflicted.conflicts.length, 1)
   assert.match(conflicted.conflicts[0].path, /a\.txt$/)
-  assert.equal(fs.readFileSync(a, 'utf-8'), 'manual-edit', '未确认前不得覆盖')
+  assert.equal(fs.readFileSync(a, 'utf-8'), 'manual-edit', '冲突文件未确认前不得覆盖')
+  assert.equal(fs.existsSync(b), false, '无冲突文件仍应还原：跳过只针对冲突项')
 
   const forced = snap.restoreTurn(cid, mid, 'back', true)
   assert.equal(forced.ok, true)

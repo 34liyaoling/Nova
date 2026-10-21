@@ -168,9 +168,28 @@ const nova = {
     /** 回合开始：之后的内置文件工具写入都归到该轮。 */
     begin: (conversationId: number, messageId: number): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('file-turns:begin', conversationId, messageId),
+    /**
+     * 发送前建立首轮基线（幂等）：让第 1 轮也有「本轮之前」的整树快照。
+     * 已有基线时只读一次状态，不重复提交。
+     */
+    ensureBaseline: (
+      conversationId: number,
+      root: string
+    ): Promise<{ ok: boolean; sha?: string }> =>
+      ipcRenderer.invoke('file-turns:baseline', conversationId, root),
     /** 该轮动过的文件（用于回退前预览）。 */
     summary: (conversationId: number, messageId: number): Promise<TurnFileSummary> =>
       ipcRenderer.invoke('file-turns:summary', conversationId, messageId),
+    /**
+     * 回合结束：把整个工作区提交为本轮快照（仅本机影子仓库，不碰用户 .git）。
+     * 失败不阻塞对话，回退会回落到逐文件清单。
+     */
+    commitTurn: (
+      conversationId: number,
+      messageId: number,
+      root: string
+    ): Promise<{ ok: boolean; sha?: string }> =>
+      ipcRenderer.invoke('file-turns:commit', conversationId, messageId, root),
     /** 还原：back=回到该轮之前；forward=撤销回退时回到该轮结束后。 */
     restore: (
       conversationId: number,

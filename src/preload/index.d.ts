@@ -96,7 +96,18 @@ interface NovaAPI {
   /** 按轮的文件快照（只在本机，不上传）。 */
   fileTurns: {
     begin(conversationId: number, messageId: number): Promise<{ ok: boolean }>
+    /** 发送前建立首轮基线（幂等）。 */
+    ensureBaseline(
+      conversationId: number,
+      root: string
+    ): Promise<{ ok: boolean; sha?: string }>
     summary(conversationId: number, messageId: number): Promise<TurnFileSummary>
+    /** 回合结束：把整个工作区提交为本轮快照（仅本机影子仓库）。 */
+    commitTurn(
+      conversationId: number,
+      messageId: number,
+      root: string
+    ): Promise<{ ok: boolean; sha?: string }>
     restore(
       conversationId: number,
       messageId: number,

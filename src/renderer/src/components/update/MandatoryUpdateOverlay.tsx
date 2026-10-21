@@ -37,12 +37,18 @@ export function MandatoryUpdateOverlay(): JSX.Element | null {
   // 后续 downloading/error 相位也要保持遮罩 —— 在 available 时锁定标志。
   const [mandatoryLocked, setMandatoryLocked] = useState(false)
   const [countdown, setCountdown] = useState<number | null>(null)
+  /**
+   * 不可重试的失败（例如安装包签名校验不通过）必须允许用户退出遮罩。
+   * 强制的目的是「逼用户升级」，不是「把用户关在一个装不上的版本里」：
+   * 更新包被丢弃后重试也装不上，继续遮罩只会让应用彻底不可用。
+   */
+  const [bypass, setBypass] = useState(false)
 
   useEffect(() => {
     if (status.phase === 'available') setMandatoryLocked(status.mandatory)
   }, [status])
 
-  const active = mandatoryLocked && ACTIVATED_PHASES.has(status.phase)
+  const active = mandatoryLocked && !bypass && ACTIVATED_PHASES.has(status.phase)
 
   // downloaded → 倒计时自动安装；期间可点「立即安装」提前
   useEffect(() => {
@@ -139,9 +145,16 @@ export function MandatoryUpdateOverlay(): JSX.Element | null {
         )}
 
         {status.phase === 'error' && (
-          <p className="text-[13px] text-red-600 dark:text-red-400">
-            下载出错：{status.message}（将自动重试）
-          </p>
+          <div className="space-y-3">
+            <p className="text-[13px] text-red-600 dark:text-red-400">
+              {status.retriable ? `下载出错：${status.message}（将自动重试）` : `更新无法继续：${status.message}`}
+            </p>
+            {!status.retriable && (
+              <Button size="sm" onClick={() => setBypass(true)}>
+                继续使用当前版本
+              </Button>
+            )}
+          </div>
         )}
       </div>
     </div>
