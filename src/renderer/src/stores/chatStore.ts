@@ -279,6 +279,14 @@ export interface SendMessageResult {
    * 按钮）呈现，再弹一条同文案 toast 就是重复打扰。
    */
   errorStatus: number | null
+  /**
+   * 空态首条消息「彻底没发出去」时，store 已把界面退回空态（见 sendMessage 第 5 步）。
+   *
+   * 调用方据此换一种草稿交接方式：退回空态意味着发送时那个输入框实例已经不在画面里，
+   * 草稿只能写进 store 交给空态输入框的新实例，写本地 state 会随旧实例一起消失。
+   * 同时它也是「对话页里那张 402 错误卡片已经没地方渲染了」的信号 —— 必须显式提示。
+   */
+  rolledBackToEmpty: boolean
 }
 
 /**
@@ -550,6 +558,31 @@ async function createConversationForFirstMessage(
 
 // 工具入参解析与结果负载构造已随「统一工具执行入口」收敛到 services/tools.ts
 // （parseToolArguments / buildToolResultData / executeAndSubmitTool）。
+
+/**
+ * 空态首条消息「彻底没发出去」时，把界面从会话页退回空态。
+ *
+ * <p>为什么需要：空态发送为了让乐观气泡与流式渲染有落点，会先建会话并切到会话页
+ * （createConversationForFirstMessage 里的 selectConversation）。但失败且零产出时
+ * （余额不足 / 上游不可用 / 建会话后准备工作失败），会话页里只剩一条发不出去的用户
+ * 消息加一张错误卡片 —— 用户被丢进一个空壳会话，还以为消息发出去了。语义上「没发出去」
+ * 就该等于「什么都没发生」：留在空态首页、草稿回到输入框。</p>
+ *
+ * <p>会话本身不删：后端那条空会话会被下一次「发送首条消息」复用；而删除是不可逆操作
+ * （万一用户消息已落库，删会话会连带丢掉）。</p>
+ *
+ * <p>三步都是幂等的，结算路径与异常路径都可能调用到。</p>
+ */
+function rollbackEmptyFirstMessage(conversationId: number, userMessageId: number): void {
+  const conversationStore = useConversationStore.getState()
+  // 撤掉乐观气泡（它只存在于渲染层，后端那份有没有都不影响：界面已不回这条会话）
+  conversationStore.removeLocalMessage(userMessageId)
+  // 回到空态：作废在途的详情/刷新响应，currentConversation 置空
+  conversationStore.startNewConversation()
+  // 会话页已不可见，清掉这一轮的 error 运行态 —— 否则用户以后从侧栏点开这条空会话，
+  // 还会看到一张属于「上一次失败」的错误卡片。
+  useChatStore.getState().resetRun(conversationId)
+}
 
 // ──────────────────────────────────────────────────────────────────────────
 // Reusable SSE callback factory
@@ -1056,6 +1089,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // sendMessage
   // ──────────────────────────────────────────────────────────────────────
   sendMessage: async (conversationId, content, options) => {
+    // 是否是「空态首条」：这条消息若失败，会话是本次调用现场建出来的，界面被切到
+    // 会话页这件事本身就得撤销（见第 5 步的 rolledBackToEmpty）。
+    const isFirstMessage = conversationId <= 0
     // 重入闸（同步执行，先于任何 await）：
     //  - 已有会话：该会话 run 仍在流式（含等待授权/工具/取消中），或上一次 send
     //    尚未结算，直接拒绝，避免覆盖 abortController/steps；
@@ -1070,6 +1106,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           error: '上一条消息还在处理中，请稍候',
           errorStatus: null,
           produced: false,
+          rolledBackToEmpty: false,
         }
       }
     } else if (firstMessageInFlight) {
@@ -1080,6 +1117,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         error: '上一条消息还在处理中，请稍候',
         errorStatus: null,
         produced: false,
+        rolledBackToEmpty: false,
       }
     }
     firstMessageInFlight = true
@@ -1152,6 +1190,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         error: '会话已结束',
         errorStatus: null,
         produced: false,
+        rolledBackToEmpty: false,
       }
     }
 
@@ -1248,15 +1287,49 @@ export const useChatStore = create<ChatState>((set, get) => ({
       //    注意要读最新运行态：onDone / onError / 内部 catch 都可能在这里之前改过。
       const finalRun = get().runs[id] ?? EMPTY_RUN
       const ok = finalRun.status !== 'error'
+      // 有产出即认为消息已在服务端落地（哪怕最后断了），草稿不该回填。
+      const produced = finalRun.steps.length > 0
+      // 6. 空态首条「彻底没发出去」→ 把界面退回空态。
+      //
+      //    背景：空态发送时为了承载乐观气泡与流式渲染，会先建会话并切到会话页。但只要
+      //    这一发失败且零产出（余额不足 402 / 上游不可用 / 网关不可达），会话页里就只剩
+      //    一条「发不出去的用户消息 + 一张错误卡片」—— 用户被丢进一个空壳会话，还以为
+      //    消息发出去了。正确的语义是：没发出去 = 什么都没发生，留在空态首页，草稿回到
+      //    输入框（失败原子回滚，与乐观更新的标准做法一致）。
+      //
+      //    会话本身不删：后端已建的那条空会话会被后续「发送首条消息」复用
+      //    （findEmptyByUserIdOrderByCreateTimeAsc），删它反而是不可逆的破坏性操作
+      //    （消息可能已经落库，删会话会连带丢掉）。
+      const rolledBackToEmpty = isFirstMessage && !ok && !produced
+      if (rolledBackToEmpty) rollbackEmptyFirstMessage(id, userMessageId)
       return {
         conversationId: id,
         userMessageId,
         ok,
         error: ok ? null : finalRun.error,
         errorStatus: ok ? null : finalRun.errorStatus,
-        // 有产出即认为消息已在服务端落地（哪怕最后断了），草稿不该回填。
-        produced: finalRun.steps.length > 0,
+        produced,
+        rolledBackToEmpty,
       }
+    } catch (error) {
+      // 建会话成功、但「流开始前」的准备工作失败（工作目录解析 / 清文件变更 / 基线快照）：
+      // 空态首条同样要把界面退回空态 —— 否则用户停在一条空会话上，会以为消息发出去了。
+      //
+      // 这里返回失败结果而不是继续抛出：抛出会走到调用方的 catch，那条路径默认「输入框
+      // 实例还活着」，会把草稿回填到一个马上就要被卸载的实例上，草稿随之消失。
+      if (isFirstMessage && id > 0) {
+        rollbackEmptyFirstMessage(id, 0)
+        return {
+          conversationId: id,
+          userMessageId: 0,
+          ok: false,
+          error: error instanceof Error ? error.message : '发送失败',
+          errorStatus: null,
+          produced: false,
+          rolledBackToEmpty: true,
+        }
+      }
+      throw error
     } finally {
       // 无论建会话失败、流成功还是中断，都释放重入闸
       firstMessageInFlight = false

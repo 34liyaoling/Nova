@@ -360,16 +360,37 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       const result = await sendMessage(conversationId, finalContent, options)
 
       if (!result.ok && !result.produced) {
-        // 消息基本没到服务端（连不上 / 鉴权失败 / 建连即报错）：原文回填等重发，
-        // 同时撤掉那条乐观气泡 —— 它并不对应任何已落库的消息。
-        failDraftToInput(draft)
-        // 图片也要还回来（failDraftToInput 已把 images 写入 store 草稿，
-        // 这里再补一份到当前实例的本地 state，跨实例替换时另由草稿接力）
-        setImages(draft.images)
+        // 消息基本没到服务端（连不上 / 鉴权失败 / 建连即报错 / 余额不足）。
+        //
+        // 空态首条这种情况 store 已经把界面退回空态了 —— 发送时这个输入框实例（空态
+        // 那个，conversationId=0）早就在「切到会话页」那一刻被卸载，往它的本地 state
+        // 回填等于扔掉草稿。所以只写 store，由空态输入框的新实例在挂载/订阅时取走。
+        if (result.rolledBackToEmpty) {
+          keepComposerDraft({
+            conversationId: 0,
+            text: draft.text,
+            attachments: draft.attachments,
+            images: draft.images,
+            at: Date.now(),
+          })
+        } else {
+          failDraftToInput(draft)
+          // 图片也要还回来（failDraftToInput 已把 images 写入 store 草稿，
+          // 这里再补一份到当前实例的本地 state，跨实例替换时另由草稿接力）
+          setImages(draft.images)
+        }
+        // 撤掉那条乐观气泡 —— 它并不对应「用户看得见的」已落库消息。
         removeLocalMessage(result.userMessageId)
-        // 402（余额不足）在对话里有专属错误卡片，文案与「去充值」按钮都在上面，
-        // 再弹一条同样文案的 toast 只是重复打扰 —— 这类交给那张卡片说就够了。
-        if (result.errorStatus !== 402) {
+        if (result.errorStatus === 402) {
+          // 402（余额不足）平时由对话页里的专属错误卡片说（含「去充值」按钮），再弹
+          // 一条同文案 toast 只是重复打扰。唯独退回空态时那张卡片没有任何地方渲染了，
+          // 必须显式提示，并把钱包面板直接唤起来 —— 否则用户只看到「没发出去」，
+          // 不知道是余额问题。
+          if (result.rolledBackToEmpty) {
+            showToast('error', '余额不足，充值后可直接重发；内容已保留在输入框')
+            window.dispatchEvent(new CustomEvent('billing:open-wallet'))
+          }
+        } else {
           showToast(
             'error',
             `${result.error ?? '发送失败'}；内容已保留在输入框，可直接重发`
