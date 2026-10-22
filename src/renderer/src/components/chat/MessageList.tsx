@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type FC,
   useCallback,
   useEffect,
@@ -36,13 +37,17 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const streamingSteps = run.steps
   const streamingStatus = run.status
 
-  // 文件变更汇总（第 3 步）：任务结束后由 store 拉取，渲染在消息流末尾。
-  // 点卡片不在这里弹浮层，而是把右侧展示栏切到变更 diff 视图（Trae / WorkBuddy 式）。
+  // 文件变更汇总：
+  //  - fileChanges      = 当前轮（末尾兜底卡 + 右栏 diff 默认数据）
+  //  - fileChangesByTurn = 全部轮次（把卡片挂到「产生这些改动的那轮消息」下面）
+  // 点卡片不弹浮层，而是把右侧展示栏切到该轮的 diff 视图（Trae / WorkBuddy 式）。
   const fileChanges = useConversationStore((s) => s.fileChanges)
+  const fileChangesByTurn = useConversationStore((s) => s.fileChangesByTurn)
   const openDiff = useChatStore((s) => s.openDiff)
   // 右栏是否正显示本次变更 —— 用于把汇总卡标成「已展开」。
   const previewOpen = useChatStore((s) => s.previewOpen)
   const previewView = useChatStore((s) => s.previewView)
+  const diffSummary = useChatStore((s) => s.diffSummary)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -116,7 +121,8 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // 否则定格气泡会凭空消失），所以「文件变更卡是否该出现」不能用 !showStreaming
   // （它在定格态恒为 true，卡片将永远不显示），而要看推进位 isStreaming：
   // 推进中（含等待授权）隐藏，一到终态立即显示。
-  const showFileChangeCard = !isStreaming && fileChanges != null && fileChanges.totalFiles > 0
+  const showFileChangeCard =
+    !isStreaming && fileChanges != null && fileChanges.totalFiles > 0
 
   const displayItems = useMemo(() => {
     if (!liveTurnActive) return items
@@ -128,6 +134,33 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     }
     return lastUserIdx >= 0 ? items.slice(0, lastUserIdx + 1) : []
   }, [items, liveTurnActive])
+
+  /**
+   * 给每个列表项标上「第几轮」：第 N 个用户消息及其后的 run 属于第 N 轮。
+   *
+   * 主进程的追踪轮号与之一一对应（每次发消息前递增），据此就能把每轮的变更卡片
+   * 挂到那轮消息下面，而不是永远只在列表末尾放一张。
+   */
+  const itemsWithTurn = useMemo(() => {
+    let turn = 0
+    return displayItems.map((item) => {
+      if (item.kind === 'user') turn += 1
+      return { item, turn }
+    })
+  }, [displayItems])
+
+  /** 列表最后一轮的轮号（用于判断末尾兜底卡是否还有必要）。 */
+  const lastTurnNo =
+    itemsWithTurn.length > 0 ? itemsWithTurn[itemsWithTurn.length - 1].turn : 0
+
+  /**
+   * 末尾兜底卡：任务刚结束、按轮数据还没回来时，先用当前轮汇总补一张，
+   * 免得卡片在这段刷新窗口里空一下；按轮数据到位后自动让位。
+   */
+  const tailFallback =
+    showFileChangeCard && lastTurnNo > 0 && fileChangesByTurn[lastTurnNo] == null
+      ? fileChanges
+      : null
 
   // 切换会话只清「视图态」（右栏选中项 + 滚动标志）：运行态已按会话隔离，
   // 不能再像以前那样 resetStreaming —— 那会把后台仍在跑的那一轮整个清掉。
@@ -349,23 +382,39 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4"
           style={{ maxWidth: 'var(--nova-content-max, 48rem)' }}
         >
-          {displayItems.map((item) =>
-            item.kind === 'user' ? (
-              <MessageBubble
-                key={item.message.id}
-                message={item.message}
-                conversationId={conversationId}
-                highlighted={highlightUser?.id === item.message.id}
-              />
-            ) : (
-              <AgentRunBubble
-                key={`run-${item.runKey}`}
-                runKey={item.runKey}
-                messages={item.messages}
-                conversationId={conversationId}
-              />
+          {itemsWithTurn.map(({ item, turn }) => {
+            if (item.kind === 'user') {
+              return (
+                <MessageBubble
+                  key={item.message.id}
+                  message={item.message}
+                  conversationId={conversationId}
+                  highlighted={highlightUser?.id === item.message.id}
+                />
+              )
+            }
+            // 该轮的文件变更卡：紧跟在这轮最后一个 run 气泡下方。
+            // 主进程按轮追踪，turn 与「第 N 个用户消息」一一对应。
+            const turnSummary = fileChangesByTurn[turn]
+            return (
+              <Fragment key={`run-${item.runKey}`}>
+                <AgentRunBubble
+                  runKey={item.runKey}
+                  messages={item.messages}
+                  conversationId={conversationId}
+                />
+                {turnSummary && turnSummary.totalFiles > 0 ? (
+                  <FileChangeCard
+                    summary={turnSummary}
+                    onOpen={() => openDiff(turnSummary)}
+                    active={
+                      previewOpen && previewView === 'diff' && diffSummary === turnSummary
+                    }
+                  />
+                ) : null}
+              </Fragment>
             )
-          )}
+          })}
 
           {/* Virtual streaming message at the bottom */}
           {showStreaming ? (
@@ -375,14 +424,13 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           {/* 工具授权卡片：内联在对话流末尾（Trae 式），仅在等待授权时出现 */}
           <ApprovalCard conversationId={conversationId} />
 
-          {/* 任务结束的文件变更汇总卡（紧跟定格气泡下方，点击在右侧栏展开 diff）。
-              门控用 !isStreaming 而非 !showStreaming：终态定格在 done/cancelled/error
-              时 showStreaming 恒真，用它卡片永远不会出现。 */}
-          {showFileChangeCard ? (
+          {/* 末尾兜底卡：只在「当前轮按轮数据还没到」时出现（见 tailFallback 注释）。
+              常规情况下每轮的卡片已经挂在上面对应消息下方，这里不会重复渲染。 */}
+          {tailFallback ? (
             <FileChangeCard
-              summary={fileChanges}
-              onOpen={openDiff}
-              active={previewOpen && previewView === 'diff'}
+              summary={tailFallback}
+              onOpen={() => openDiff(tailFallback)}
+              active={previewOpen && previewView === 'diff' && diffSummary === tailFallback}
             />
           ) : null}
         </div>

@@ -90,7 +90,11 @@ interface NovaAPI {
     projectPath?: string | null
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
-  /** 新一轮任务发起前清空该会话累计的文件变更，使汇总卡只统计本轮。 */
+  /** 按轮返回全部变更汇总（卡片按消息渲染时使用）。 */
+  getFileChangesByTurn(
+    conversationId: number
+  ): Promise<Array<{ turn: number; summary: FileChangeSummary }>>
+  /** 开始新一轮的变更追踪（发消息前调用）：只递增轮号，历史轮保留。 */
   resetFileChanges(conversationId: number): Promise<{ ok: boolean }>
 
   /** 按轮的文件快照（只在本机，不上传）。 */

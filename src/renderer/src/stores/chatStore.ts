@@ -21,6 +21,7 @@ import type {
   ImagePayload,
   ImageAttachment,
   AttachmentFile,
+  FileChangeSummary,
 } from '@shared/types'
 
 export type StreamingStatus =
@@ -427,10 +428,16 @@ export interface ChatState {
 
   /**
    * 打开右栏的文件变更 diff 视图（「n 个文件已更改」卡片点击）。
-   * 顺带展开右栏 —— 点了卡片右侧却没反应是最坏的一种反馈。diff 内容本身不在
-   * 这里：它属于会话数据，由 conversationStore.fileChanges 提供。
+   * 顺带展开右栏 —— 点了卡片右侧却没反应是最坏的一种反馈。
+   *
+   * `summary` 指定要展示哪一轮的变更：每轮消息下方都有自己的卡片，
+   * 点历史轮次的卡片必须展示**那一轮**的文件，不能一律回落到当前轮。
+   * 不传则用 conversationStore.fileChanges（当前轮），保持原有调用方式不变。
    */
-  openDiff: () => void
+  openDiff: (summary?: FileChangeSummary) => void
+
+  /** 右栏 diff 当前指定的轮次变更；null = 跟随 conversationStore.fileChanges（当前轮）。 */
+  diffSummary: FileChangeSummary | null
 
   /**
    * 退出文件变更 diff 视图，回到步骤检视器/产物汇总（diff 标题栏返回按钮）。
@@ -1058,6 +1065,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   inspectedStep: null,
   previewOpen: true,
   previewView: 'inspector',
+  // 右栏 diff 指定展示的轮次变更；null = 跟随当前轮的 fileChanges
+  diffSummary: null,
   previewWidth: readStoredPreviewWidth(),
   previewResizing: false,
   stepFocus: null,
@@ -1530,8 +1539,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
             previewView: 'inspector',
             previewOpen: false,
             stepFocus: null,
+            // diff 指定的轮次属于上一个会话，一并归位，否则切过去仍指向旧数据
+            diffSummary: null,
           }
-        : { inspectedStep: null, stepFocus: null }
+        : { inspectedStep: null, stepFocus: null, diffSummary: null }
     ),
 
   // ──────────────────────────────────────────────────────────────────────
@@ -1576,7 +1587,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // openDiff —— 右栏文件变更 diff 视图（收起只折叠面板，视图态保留，
   // 再展开仍是同一份文件变更；切会话时由 clearInspectedStep 归位）
   // ──────────────────────────────────────────────────────────────────────
-  openDiff: () => set({ previewView: 'diff', previewOpen: true }),
+  openDiff: (summary) =>
+    set({ previewView: 'diff', previewOpen: true, diffSummary: summary ?? null }),
 
   // closeDiff —— 只切视图态：inspectedStep / previewOpen 保持不变，
   // 实现「从产物汇总或某一步检视器进 diff，返回时各归其位」。

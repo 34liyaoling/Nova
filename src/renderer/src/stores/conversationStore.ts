@@ -57,7 +57,13 @@ export interface ConversationState {
   checkpointsError: string | null
 
   // ── File change tracking（第 3 步） ─────────────────────────────────
+  /** 当前轮的变更汇总：任务结束的末尾卡片与右栏 diff 使用。 */
   fileChanges: FileChangeSummary | null
+  /**
+   * 按轮的变更汇总（turn → summary）。渲染层据此把每轮的卡片挂到对应消息下面。
+   * turn 由主进程在每次发消息前递增，与「第 N 个用户消息」一一对应。
+   */
+  fileChangesByTurn: Record<number, FileChangeSummary>
 
   // ── Actions ──────────────────────────────────────────────────────────
   loadConversations: () => Promise<void>
@@ -72,6 +78,8 @@ export interface ConversationState {
 
   // ── File change actions ──────────────────────────────────────────────
   loadFileChanges: (conversationId: number) => Promise<void>
+  /** 拉取该会话全部轮次的变更汇总（按消息渲染卡片用）。 */
+  loadFileChangesByTurn: (conversationId: number) => Promise<void>
   /** 新一轮任务发起前清空文件变更：同时清主进程追踪与本 store，防止卡片/右栏残留上一轮。 */
   clearFileChanges: (conversationId: number) => Promise<void>
 
@@ -195,6 +203,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   feedbacks: {},
   usageByMessage: {},
   fileChanges: null,
+  fileChangesByTurn: {},
 
   reset: () => {
     // 作废所有在途的会话详情/分页/刷新响应
@@ -217,6 +226,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       checkpointsError: null,
       feedbacks: {},
       fileChanges: null,
+      fileChangesByTurn: {},
     })
   },
 
@@ -329,8 +339,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         isLoadingDetail: false,
         detailError: null,
         hasOlder: detail.hasOlder,
-        // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话隔离）
+        // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话 + 轮次隔离）
         fileChanges: null,
+        fileChangesByTurn: {},
       })
       // 任务计费随会话异步补齐：失败静默，不影响对话主流程。
       void get().loadUsage(id)
@@ -351,8 +362,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       if (gen !== selectGeneration) return
       // 若该会话有后台跑完、尚未落存储的耗时，这里拿到落库消息后补写。
       void persistRunDuration(id, detail.messages)
-      // 顺带拉取该会话已有的文件变更（如有）
+      // 顺带拉取该会话已有的文件变更：当前轮（末尾卡片/右栏）+ 全部轮次（按消息挂卡）
       void get().loadFileChanges(id)
+      void get().loadFileChangesByTurn(id)
     } catch (err) {
       // 新选择已接管：loading 由新流程负责，旧失败不得改动任何状态。
       if (gen !== selectGeneration) return
@@ -488,9 +500,31 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   // ──────────────────────────────────────────────────────────────────────
+  // loadFileChangesByTurn
+  // 拉取该会话全部轮次的变更汇总，供「每条有修改的消息后面都有卡片」渲染。
+  // 与 loadFileChanges 的区别：那个只取当前轮（末尾卡片 + 右栏 diff 用），
+  // 这个取历史全部轮次（按消息挂载用）。
+  // ──────────────────────────────────────────────────────────────────────
+  loadFileChangesByTurn: async (conversationId) => {
+    if (!window.nova?.isElectron) return
+    try {
+      const turns = await window.nova.getFileChangesByTurn(conversationId)
+      // 同 loadFileChanges：迟到响应不得写到别的会话上
+      if (get().currentConversation?.id !== conversationId) return
+      const map: Record<number, FileChangeSummary> = {}
+      for (const item of turns) map[item.turn] = item.summary
+      set({ fileChangesByTurn: map })
+    } catch {
+      // 追踪不可用时静默
+    }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
   // clearFileChanges
-  // 新一轮任务（发送 / 回溯续写）发起前调用：主进程追踪表只增不清会跨轮累积，
-  // 旧的 oldContent 还会让 ±行数与 diff 失真；store 不清则卡片与右栏残留上一轮。
+  // 新一轮任务（发送 / 回溯续写）发起前调用：让主进程开始新一轮追踪，
+  // 并把「当前轮」视图清空，避免末尾卡片与右栏残留上一轮。
+  // 注意：**不清 fileChangesByTurn** —— 历史轮的卡片必须留着，
+  // 否则「每条消息后面都有明细」永远做不到（旧实现连磁盘一起删，才导致历史卡片消失）。
   // ──────────────────────────────────────────────────────────────────────
   clearFileChanges: async (conversationId) => {
     set({ fileChanges: null })
@@ -762,8 +796,9 @@ if (typeof window !== 'undefined') {
         void persistRunDuration(conversationId, messages)
       })
       void store.loadCheckpoints(conversationId)
-      // 任务结束：拉取该会话的文件变更（用于渲染「n 个文件已更改」汇总卡）
+      // 任务结束：拉取该会话的文件变更（末尾汇总卡 + 按轮挂到对应消息的明细卡）
       void store.loadFileChanges(conversationId)
+      void store.loadFileChangesByTurn(conversationId)
       // 任务结束：刷新用量，回答末尾的费用要等落库回填 message_id 后才查得到
       void store.loadUsage(conversationId)
     } else {

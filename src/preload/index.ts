@@ -156,7 +156,13 @@ const nova = {
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
 
-  /** 新一轮任务发起前清空该会话累计的文件变更，使汇总卡只统计本轮。 */
+  /** 按轮返回全部变更汇总，渲染层据此把每轮卡片挂到对应消息下面。 */
+  getFileChangesByTurn: (
+    conversationId: number
+  ): Promise<Array<{ turn: number; summary: FileChangeSummary }>> =>
+    ipcRenderer.invoke('tracking:get-file-changes-by-turn', conversationId),
+
+  /** 开始新一轮的变更追踪（发消息前调用）：只递增轮号，历史轮保留。 */
   resetFileChanges: (conversationId: number): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('tracking:reset-file-changes', conversationId),
 

@@ -371,7 +371,13 @@ function StepIcon({ view }: { view: InspectedStepData }) {
 
 export const PreviewPane: FC = () => {
   const currentConversation = useConversationStore((s) => s.currentConversation)
-  const fileChanges = useConversationStore((s) => s.fileChanges)
+  const currentFileChanges = useConversationStore((s) => s.fileChanges)
+  /**
+   * 右栏展示哪一轮的变更：点了历史轮次的卡片就用那一轮的 summary，
+   * 否则回落到当前轮（任务刚结束、从产物汇总进来的默认视图）。
+   */
+  const pickedDiffSummary = useChatStore((s) => s.diffSummary)
+  const fileChanges = pickedDiffSummary ?? currentFileChanges
   const inspectedStep = useChatStore((s) => s.inspectedStep)
   const inspectStep = useChatStore((s) => s.inspectStep)
   const previewOpen = useChatStore((s) => s.previewOpen)
