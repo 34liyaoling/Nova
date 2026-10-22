@@ -278,8 +278,19 @@ function MainApp(): JSX.Element {
 
 export default function App(): JSX.Element {
   return (
-    <AuthGate>
-      <MainApp />
-    </AuthGate>
+    <>
+      <AuthGate>
+        <MainApp />
+      </AuthGate>
+      {/* dev 标识：dev 版与安装版可同时运行（dev 用独立 userData，见主进程注释），
+          界面长得一样，靠这枚角标区分。pointer-events-none 保证不挡任何点击，
+          select-none 避免拖选时被选中；只在 dev 构建里出现，打包产物不含此行。
+          放顶部居中：底部左侧是侧栏用户菜单、右下角是内容区，都不适合常驻。 */}
+      {import.meta.env.DEV && (
+        <div className="pointer-events-none fixed left-1/2 top-1 z-[300] -translate-x-1/2 select-none rounded-md bg-amber-500 px-2 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-lg">
+          DEV
+        </div>
+      )}
+    </>
   )
 }

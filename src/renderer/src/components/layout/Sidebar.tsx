@@ -7,6 +7,7 @@ import { Avatar, Dropdown, showToast, SectionLabel, type DropdownItem } from '@/
 import { IconModeCode, IconWallet } from '@/components/icons/NovaIcons'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 import { WalletDialog } from '@/components/billing/WalletDialog'
+import { UpdateNotification } from '@/components/update/UpdateNotification'
 import { ConversationList } from './ConversationList'
 import { DEFAULTS } from '@/utils/constants'
 import { cn } from '@/utils/cn'
@@ -236,6 +237,9 @@ export function Sidebar() {
         {/* ── Footer: user menu ─────────────────────────────────────────── */}
         {/* 不画上边界横线：用户菜单本体（头像 + 用户名 + 悬停底色）已足以与上方列表区分。 */}
         <div className="px-2 py-2.5">
+          {/* 更新提示条：紧贴用户菜单上方。无可用更新时组件自身返回 null，不占位。 */}
+          <UpdateNotification />
+
           <Dropdown
             align="left"
             side="top"
