@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.2",
+  "latestVersion": "1.0.3",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.2",
-    "title": "1.0.2 版本发布",
-    "body": "新增自动更新能力；本次为最后一次需要手动升级的版本。",
-    "url": "https://www.thenova.fun/release-notes/1.0.2"
+    "id": "rel-1.0.3",
+    "title": "1.0.3 版本发布",
+    "body": "修复：服务不可用或余额不足时不再跳入空对话；修复 MCP 检索工具的工作目录越界问题。",
+    "url": "https://www.thenova.fun/release-notes/1.0.3"
   }
 }

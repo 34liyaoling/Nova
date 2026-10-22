@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# ⚠️ 已降级为手工兜底：日常发版请用 `node scripts/release.mjs`（见 docs/RELEASE_CHECKLIST.md）。
+#    本脚本只做上传，不构建、不生成清单、不签名，且不再上传官网需要的 latest.json ——
+#    误用它会出现「更新源有新版、官网还显示旧版」的不一致。
+#
 # Nova 更新发布上传脚本（设计 §5.1 渐进放量）—— 在 Nova 目录、打包完成后运行。
 #
 # 用法：

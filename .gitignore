@@ -6,6 +6,8 @@ dist/
 out/
 release/
 release2/
+# 打 1.0.3 时 release2 被运行中的客户端锁住，临时改用独立输出目录
+release3/
 
 # Logs
 *.log
