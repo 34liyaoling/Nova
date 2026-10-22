@@ -471,7 +471,15 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
           {runUsage ? (
             <>
               <span className="mx-1 h-3 w-px bg-border" />
-              <Tooltip content={usageDetail} position="top">
+              {/* 用量明细较长，且锚点（消耗金额）在操作条靠左位置：
+                  居中对齐会让气泡向左溢出窗口、开头被裁。改为左对齐锚点向右展开，
+                  并限制最大宽度 + 允许换行，小窗口下也能完整读到。 */}
+              <Tooltip
+                content={usageDetail}
+                position="top"
+                align="start"
+                className="w-max max-w-[min(560px,calc(100vw-18rem))] whitespace-normal"
+              >
                 <span className="flex cursor-default items-center gap-1 text-xs text-muted-foreground">
                   <Sparkles className="h-3 w-3" />
                   消耗
