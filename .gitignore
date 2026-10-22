@@ -36,6 +36,10 @@ test_llm/
 # 本地交接文档
 handoff-reasoning-toolcalls-persistence.md
 
+# 宣传片素材与策划资产（视频/图片体积大，不随仓库上传）
+# 5bad62f 已从仓库移除过一批，历史版本仍可从 git 历史恢复
+docs/promo/
+
 # 密码重置/校验临时脚本（含哈希，不随仓库上传）
 _pwd_check.js
 _reset_pwd.sql
