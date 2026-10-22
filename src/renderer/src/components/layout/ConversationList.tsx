@@ -18,6 +18,19 @@ function shortLabel(key: string): string {
 }
 
 /**
+ * 分组键规范化：Windows 下同一个目录可能以 `C:\a\b`、`C:/a/b`、`C:\a\b\` 三种写法出现
+ * （界面选目录、接口写入、历史数据各写一种）。不统一就会把同一个目录拆成两个分组。
+ */
+function projectKey(p: string): string {
+  if (p === GLOBAL_KEY) return GLOBAL_KEY
+  return p
+    .replace(/\\/g, '/') // 反斜杠 → 正斜杠
+    .replace(/\/{2,}/g, '/') // 连续斜杠压成一个（历史数据里有 C://a//b 这种）
+    .replace(/\/+$/, '') // 去尾斜杠
+    .toLowerCase() // Windows 路径不区分大小写
+}
+
+/**
  * 侧栏会话列表：按项目目录分组展示（Trae 式）。
  * 每个目录是一个可折叠分组，默认全部展开；当前项目目录高亮并置顶。
  */
@@ -63,29 +76,37 @@ export function ConversationList() {
     removeTimers.current.add(timer)
   }
 
-  // 按 projectPath 分组；当前目录即使没有会话也显示为一个空分组。
+  // 按 projectPath 分组（键做规范化，避免同一目录的两种写法裂成两组）；
+  // 当前目录即使没有会话也显示为一个空分组。
   const groups = useMemo(() => {
     const map = new Map<string, Array<(typeof conversations)[number]>>()
+    // 记录每个分组第一次出现的原始路径，用于 hover 提示（不能拿规范化后的键当展示名）
+    const rawLabel = new Map<string, string>()
     for (const c of conversations) {
-      const key = c.projectPath ?? GLOBAL_KEY
-      if (!map.has(key)) map.set(key, [])
+      const key = c.projectPath ? projectKey(c.projectPath) : GLOBAL_KEY
+      if (!map.has(key)) {
+        map.set(key, [])
+        if (c.projectPath) rawLabel.set(key, c.projectPath)
+      }
       map.get(key)!.push(c)
     }
+    const curKey = currentProjectPath ? projectKey(currentProjectPath) : null
     // 当前打开但尚无会话的目录也占用一个分组，避免切换到新目录时列表空白。
-    if (currentProjectPath && !map.has(currentProjectPath)) {
-      map.set(currentProjectPath, [])
+    if (curKey && !map.has(curKey)) {
+      map.set(curKey, [])
+      if (currentProjectPath) rawLabel.set(curKey, currentProjectPath)
     }
     const keyRank = (k: string) => (k === GLOBAL_KEY ? '\uffff' : k)
     const keys = Array.from(map.keys()).sort((a, b) => {
-      if (a === currentProjectPath) return -1
-      if (b === currentProjectPath) return 1
+      if (a === curKey) return -1
+      if (b === curKey) return 1
       return keyRank(a) < keyRank(b) ? -1 : keyRank(a) > keyRank(b) ? 1 : 0
     })
     return keys.map((key) => ({
       key,
-      label: shortLabel(key),
-      fullLabel: key === GLOBAL_KEY ? '未分组' : key,
-      isCurrent: key !== GLOBAL_KEY && key === currentProjectPath,
+      label: shortLabel(rawLabel.get(key) ?? key),
+      fullLabel: key === GLOBAL_KEY ? '未分组' : rawLabel.get(key) ?? key,
+      isCurrent: key !== GLOBAL_KEY && key === curKey,
       items: map.get(key)!,
     }))
   }, [conversations, currentProjectPath])
