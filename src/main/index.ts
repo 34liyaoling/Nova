@@ -59,6 +59,18 @@ process.on('unhandledRejection', (reason) => {
   crashLog(`[unhandledRejection] ${String(reason)}`)
 })
 
+// ── 开发态使用独立 userData（必须早于单实例锁与任何 getPath('userData')）────
+// 安装版与 dev 版的 userData 都落在 %APPDATA%\nova（由 package.json 的 name 决定），
+// 于是两者共用同一把单实例锁：先开 dev 版，再去点桌面快捷方式，安装版
+// requestSingleInstanceLock() 返回 false 直接 app.quit()，用户看到的是「点了没反应」。
+// 改用独立目录后两者可同时运行，顺带把登录态/token/缓存隔离（dev 的脏数据不会写进
+// 正式版），GPU 缓存目录也不再互相争抢（曾报「另一个程序正在使用此文件」）。
+// 判据只用 ELECTRON_RENDERER_URL：Electron 44 下 app.isPackaged 在未打包运行时也返回
+// true，不能作为 dev 判据（见项目记忆 2026-10-09 的 Failed to fetch 事故）。
+if (process.env['ELECTRON_RENDERER_URL']) {
+  app.setPath('userData', join(app.getPath('appData'), 'nova-dev'))
+}
+
 // 单实例锁：避免同一 exe 打开多个实例
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
@@ -180,6 +192,14 @@ function applyTitleBarOverlay(win: BrowserWindow): void {
  */
 const DEV_ICON = join(app.getAppPath(), 'build', 'icon.png')
 
+/**
+ * dev 版窗口标题。与安装版同开时，任务栏与 Alt+Tab 靠它区分两个窗口。
+ * 只在 dev 分支使用（判据同 DEV_ICON：`ELECTRON_RENDERER_URL` 是否存在）。
+ * 渲染层右下角还有一枚 DEV 角标（见 App.tsx），两者互为补充：
+ * 标题栏是 hidden 的，界面上看不到这段文字。
+ */
+const DEV_WINDOW_TITLE = 'Nova [DEV] - AI 桌面助手'
+
 /** 关窗确认的超时上限：渲染层无响应时放行关闭，绝不卡死用户。 */
 const QUIT_CONFIRM_TIMEOUT_MS = 5000
 
@@ -290,6 +310,19 @@ function createWindow(): void {
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
   })
+
+  // ── dev 版窗口标题带 [DEV]（与安装版同开时必须能区分）───────────────────
+  // titleBarStyle 是 hidden，界面里看不到标题文字，但**任务栏悬停与 Alt+Tab 读的是它**，
+  // 这是不占用界面空间就能分清两个窗口的最省事办法。
+  // 注意渲染页的 <title> 加载后会覆盖窗口标题，所以必须拦 page-title-updated 再自己设，
+  // 只在创建时传 title 是会被冲掉的。
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    mainWindow.on('page-title-updated', (event) => {
+      event.preventDefault()
+      mainWindow.setTitle(DEV_WINDOW_TITLE)
+    })
+    mainWindow.setTitle(DEV_WINDOW_TITLE)
+  }
 
   // 关窗确认（取消链路的一环）：有任务在跑时先问过用户再关。
   //
