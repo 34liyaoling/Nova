@@ -1871,7 +1871,7 @@ export async function resolveProjectRootForConversation(
  * 「被检查的路径」与「实际使用的路径」必须是同一个值。</p>
  */
 export type ReadPathAuthorization =
-  | { ok: true; resolvedPath: string }
+  | { ok: true; resolvedPath: string; root: string }
   | { ok: false; error: string }
 
 /**
@@ -1893,7 +1893,9 @@ export async function authorizeReadPathForConversation(
   const absPath = resolveInProject(root, target)
   const res = await checkPathInScope(root, absPath, 'read')
   if (res.error === null || sandboxPolicy.permission === 'full') {
-    return { ok: true, resolvedPath: res.safePath }
+    // 一并带出本次用的会话根：MCP 只读直出工具要把同一份根通过 Roots 协议推给
+    // server（否则 server 侧按它自己的根判定，会拒绝我们已放行的路径）。
+    return { ok: true, resolvedPath: res.safePath, root }
   }
   return { ok: false, error: res.error }
 }

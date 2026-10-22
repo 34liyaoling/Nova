@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
+import { basename } from 'path'
+import { pathToFileURL } from 'url'
 
 /** tools/list 返回的工具描述（最小集）。 */
 export interface McpToolDef {
@@ -35,9 +37,12 @@ function quoteForShell(arg: string): string {
 /**
  * 单个 MCP server 的 stdio 客户端：JSON-RPC 2.0 over 子进程 stdin/stdout。
  *
- * 只实现我们需要的三条：`initialize` / `tools/list` / `tools/call`。
- * server→client 的请求（如 sampling/roots）不实现，按通知忽略——MCP 允许客户端
- * 只声明自己支持的能力（initialize 里 capabilities 传空）。
+ * 主动请求只实现我们需要的三条：`initialize` / `tools/list` / `tools/call`。
+ * server→client 的请求实现一条 `roots/list`（MCP Roots 协议）—— 它是「server 侧
+ * 目录白名单」的唯一更新通道：像 code-tools-mcp 这类会自己校验路径的 server，
+ * 启动后把根固定死，只能靠这条协议改（见 McpManager.currentRoots 的说明）。
+ * 其余 server→client 请求（sampling / elicitation）我们没声明能力，按规范回
+ * Method not found。
  */
 export class McpClient {
   private child: ChildProcessWithoutNullStreams | null = null
@@ -48,6 +53,8 @@ export class McpClient {
    * 取消链路据此按会话批量取消（cancelByConversation）。
    */
   private readonly inflightByConv = new Map<number, Set<number>>()
+  /** syncRoots 的等待方：server 回问 roots/list 并应答后唤醒（含超时兜底）。 */
+  private readonly rootsWaiters: Array<() => void> = []
   private buffer = ''
   private ready = false
   private closed = false
@@ -65,7 +72,12 @@ export class McpClient {
      * 子进程起始目录。由上层传入沙箱基目录，使 server 内部按相对路径解析时
      * 也落在沙箱内，而不是从 Electron 进程 cwd 出发。
      */
-    private readonly cwd?: string
+    private readonly cwd?: string,
+    /**
+     * 可读根目录提供者（MCP Roots 协议）。server 问 roots/list 时调用，
+     * 返回本次允许它访问的绝对路径列表。
+     */
+    private readonly rootsProvider?: () => string[]
   ) {}
 
   get isReady(): boolean {
@@ -95,7 +107,10 @@ export class McpClient {
       'initialize',
       {
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
+        // 声明 roots 能力：server 初始化后会主动问一次 roots/list，并在收到
+        // notifications/roots/list_changed 后重新拉取。不声明的话，server 只能拿它
+        // 启动时的 cwd 当唯一可读根 —— 用户在会话里换过的项目目录一律被判越界。
+        capabilities: { roots: { listChanged: true } },
         clientInfo: { name: 'nova', version: '1.0.1' }
       },
       INIT_TIMEOUT_MS
@@ -158,10 +173,46 @@ export class McpClient {
     return cancelled
   }
 
+  /**
+   * 告诉 server「可读根集合变了」，并等它完成重新拉取（MCP Roots 协议）。
+   *
+   * 协议路径：客户端发 `notifications/roots/list_changed` → server 回问 `roots/list`
+   * → 我们在 handleServerRequest 里应答 → server 应用新根。所以等待点是「收到并应答
+   * 那次 roots/list」。
+   *
+   * 不支持 roots 的 server 会忽略这条通知，因此必须有超时兜底：宁可多等一小会，
+   * 也不能因为一个不响应的 server 把检索卡死。
+   */
+  async syncRoots(timeoutMs = 500): Promise<void> {
+    if (!this.child || !this.ready) return
+    const done = new Promise<void>((resolve) => {
+      let waiter: () => void = () => {}
+      const timer = setTimeout(() => {
+        const i = this.rootsWaiters.indexOf(waiter)
+        if (i >= 0) this.rootsWaiters.splice(i, 1)
+        resolve()
+      }, timeoutMs)
+      waiter = (): void => {
+        clearTimeout(timer)
+        resolve()
+      }
+      this.rootsWaiters.push(waiter)
+    })
+    this.notify('notifications/roots/list_changed', {})
+    await done
+  }
+
+  /** 唤醒全部 syncRoots 等待方（已应答 / 连接关闭 / 进程退出）。 */
+  private flushRootsWaiters(): void {
+    const waiters = this.rootsWaiters.splice(0)
+    for (const w of waiters) w()
+  }
+
   /** 关闭子进程并让所有在途请求失败。 */
   stop(): void {
     this.closed = true
     this.ready = false
+    this.flushRootsWaiters()
     for (const p of Array.from(this.pending.values())) {
       clearTimeout(p.timer)
       p.reject(new Error('MCP 连接已关闭'))
@@ -242,6 +293,20 @@ export class McpClient {
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
   }
 
+  /** 回应一条 server→client 请求。 */
+  private respond(id: number | string, result: unknown): void {
+    if (!this.child) return
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`)
+  }
+
+  /** 以错误收尾一条 server→client 请求（按 JSON-RPC 规范回，不能沉默）。 */
+  private respondError(id: number | string, code: number, message: string): void {
+    if (!this.child) return
+    this.child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`
+    )
+  }
+
   /** stdout 是「一行一个 JSON」：按换行切分，余量留在 buffer。 */
   private onData(chunk: string): void {
     this.buffer += chunk
@@ -254,12 +319,25 @@ export class McpClient {
   }
 
   private handleLine(line: string): void {
-    let msg: { id?: number; result?: unknown; error?: { message?: string } }
+    let msg: {
+      id?: number | string
+      method?: string
+      result?: unknown
+      error?: { message?: string }
+    }
     try {
       msg = JSON.parse(line)
     } catch {
       return // 非 JSON 行（server 误写 stdout 的日志）忽略
     }
+
+    // server → client 请求（同时带 method 与 id）。旧实现直接把它当通知丢掉，
+    // 结果 server 的 listRoots() 永远等不到应答（挂到它自己的超时）—— 根同步因此失效。
+    if (typeof msg.method === 'string' && msg.id !== undefined && msg.id !== null) {
+      this.handleServerRequest(msg.id, msg.method)
+      return
+    }
+
     if (typeof msg.id !== 'number') return
     const p = this.pending.get(msg.id)
     if (!p) return
@@ -269,8 +347,27 @@ export class McpClient {
     else p.resolve(msg.result)
   }
 
+  /** server→client 请求分发：只实现 roots/list，其余按规范回 Method not found。 */
+  private handleServerRequest(id: number | string, method: string): void {
+    if (method === 'roots/list') {
+      this.respond(id, { roots: this.currentRoots() })
+      // 应答发出后 server 还要走一拍才会应用新根（applyMcpRoots → setWorkspaceRoots）。
+      // 让等待方晚一拍再放行，避免紧接着发出的 tools/call 抢在应用之前到达。
+      setTimeout(() => this.flushRootsWaiters(), 20)
+      return
+    }
+    this.respondError(id, -32601, `Unsupported method: ${method}`)
+  }
+
+  /** 当前可读根，转成协议要求的 file:// URI 形式。 */
+  private currentRoots(): Array<{ uri: string; name: string }> {
+    const paths = this.rootsProvider?.() ?? []
+    return paths.map((p) => ({ uri: pathToFileURL(p).href, name: basename(p) || p }))
+  }
+
   private onExit(code: number | null): void {
     this.ready = false
+    this.flushRootsWaiters()
     for (const p of Array.from(this.pending.values())) {
       clearTimeout(p.timer)
       p.reject(new Error(`MCP 子进程退出（code=${code}）`))

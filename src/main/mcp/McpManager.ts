@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { homedir } from 'os'
 import { McpClient, type McpToolDef } from './McpClient'
 import {
@@ -81,10 +81,9 @@ function defaultConfig(): McpConfig {
           'read_many_files'
         ],
         // 直出：这 3 个是我们**缺失**的能力，且都带 dir_path（可施加根约束），原生暴露让模型一眼可见。
-        // TODO(未闭合) 若要启用 read_many_files，需实现 MCP Roots 协议：
-        //   ① 客户端 initialize 时声明 roots 能力；② 响应 server→client 的 roots/list 请求
-        //   （当前 handleLine 直接忽略 server 请求）；③ 根变化时发 notifications/roots/list_changed；
-        //   ④ 处理"多会话不同项目"的根歧义（server 是全局单进程，只能有一个活动根）。
+        // 注：`read_many_files` 的 schema 只有 include/exclude、**没有**路径类参数，无法施加
+        // 沙箱根约束（会落回 server 自己的默认根）→ 仍不直出也不放行。
+        // server 侧的目录白名单已由 MCP Roots 协议接管（见 currentRoots / ensureRoots）。
         readOnlyTools: ['search_file_content', 'ripgrep', 'glob']
       }
     }
@@ -93,12 +92,14 @@ function defaultConfig(): McpConfig {
 
 // =========================================================================
 // TODO(未闭合项，按"待需要时立项"处理，勿遗忘)
-//   1. MCP Roots 协议：见上方 readOnlyTools 注释——这是"无法约束的工具"的根治方案。
-//   2. git MCP server：官方 server 用 `--repository` 在**启动时**绑根，与我们"会话→工作目录"
+//   1. git MCP server：官方 server 用 `--repository` 在**启动时**绑根，与我们"会话→工作目录"
 //      的动态模型冲突，需先设计根绑定（按根重启 / 每调用传路路径）。
-//   3. Node DEP0190：`shell:true` 下参数为拼接而非转义；当前已自行加引号且参数来自本地配置，
+//   2. Node DEP0190：`shell:true` 下参数为拼接而非转义；当前已自行加引号且参数来自本地配置，
 //      更稳的长期方案是用 `process.execPath + ELECTRON_RUN_AS_NODE=1` 直接跑包（无 shell、无 PATH 依赖）。
-//   4. windows 与 codesearch 目前各有一套边界；根治是抽"统一裁决层"（已单独评估，见会话结论）。
+//   3. windows 与 codesearch 目前各有一套边界；根治是抽"统一裁决层"（已单独评估，见会话结论）。
+//
+// 已闭合：MCP Roots 协议（见 McpClient 的 roots/list 应答 + 本文件的 knownRoots）——
+//   server 侧白名单不再固定在启动时那份根上，多会话多项目也能各自检索。
 // =========================================================================
 
 /**
@@ -129,6 +130,11 @@ export class McpManager {
   >()
   /** 调用的时间戳（滚动窗口限流）。 */
   private readonly callTimes: number[] = []
+  /**
+   * 已推给 server 的会话根：规范化键 → 原始绝对路径。MCP Roots 协议只在根**变化**
+   * 时才需要一次往返，这里就是那份「server 已经知道的根」清单。
+   */
+  private readonly knownRoots = new Map<string, string>()
   private status: McpStatusInfo['status'] = 'stopped'
 
   /** 配置文件路径：<userData>/mcp.json。 */
@@ -187,6 +193,8 @@ export class McpManager {
     this.route.clear()
     this.catalog.clear()
     this.serverConfig.clear()
+    // 新建的子进程不知道任何会话根：清单清零，等首次调用时按需重推（见 ensureRoots）。
+    this.knownRoots.clear()
     const allTools: McpToolInfo[] = []
 
     for (const [serverName, cfg] of Object.entries(config.servers)) {
@@ -198,7 +206,9 @@ export class McpManager {
         serverName,
         this.needsShell(resolved, cfg.shell),
         // 子进程起始目录固定为沙箱基目录：相对路径不再落到 Electron 进程 cwd。
-        sandboxBaseDir()
+        sandboxBaseDir(),
+        // MCP Roots 协议：server 问「允许读哪些目录」时按当前会话根回答。
+        () => this.currentRoots()
       )
       try {
         await client.start()
@@ -333,6 +343,44 @@ export class McpManager {
     return this.dispatchCall(r.server, toolName, callArgs, conversationId)
   }
 
+  /**
+   * 交给 MCP server 的可读根集合（MCP Roots 协议）。
+   *
+   * 为什么必须有它：code-tools-mcp 这类 server 在**自己进程内**也维护一套目录白名单，
+   * 且只在下次 roots/list 时更新。旧实现只在我们这边用会话根校验参数，server 侧却
+   * 仍拿着启动时那份根 —— 用户在会话里选 `D:\xxx` 之后，检索一律返回
+   * `Path is outside workspace roots: D:\xxx`（我们放行、它拒绝）。
+   *
+   * 集合口径 = 启动时的沙箱基目录 + 本次运行中用过的全部会话根。多根是协议允许的
+   * （server 按集合判定），这样多会话 / 多项目并行时不必来回切换根。
+   */
+  private currentRoots(): string[] {
+    const roots = Array.from(this.knownRoots.values())
+    const base = sandboxBaseDir()
+    if (base && !this.knownRoots.has(rootKey(base))) roots.push(base)
+    return roots
+  }
+
+  /**
+   * 确保 server 知道某个会话根，不知道就推一次并等它应用。
+   *
+   * 只在「新根」时付一次往返（≤500ms，且仅当该 server 不理会通知时才会等到超时）；
+   * 同一会话的后续调用是纯内存判断，零开销。
+   *
+   * @param force 无视「已推过」的判断，强制再推一次（用于 server 侧仍报越界后的重试）
+   */
+  private async ensureRoots(root: string, force = false): Promise<void> {
+    const key = rootKey(root)
+    if (!force && this.knownRoots.has(key)) return
+    this.knownRoots.set(key, root)
+    try {
+      await Promise.all(Array.from(this.clients.values()).map((c) => c.syncRoots()))
+    } catch (e) {
+      // 同步失败不影响本次调用：下面还有「越界错误 → 再同步 + 重试一次」兜底。
+      console.warn('[mcp] 根同步失败（将按需重试）:', e instanceof Error ? e.message : e)
+    }
+  }
+
   /** describe：返回该 server 的能力清单（或单个子工具详情）。 */
   private buildDescribe(server: string, toolName?: string): string {
     const defs = this.catalog.get(server) ?? []
@@ -400,9 +448,12 @@ export class McpManager {
     const invalidPathKey = declaredPathKeys.find((k) => args[k] != null && typeof args[k] !== 'string')
     if (invalidPathKey) return { success: false, error: `参数 ${invalidPathKey} 必须为路径字符串` }
     const presentPathKeys = declaredPathKeys.filter((k) => typeof args[k] === 'string' && (args[k] as string).trim() !== '')
+    // 本次调用实际使用的会话根：用于把根推给 server（MCP Roots 协议）。
+    let effectiveRoot: string | null = null
     for (const k of presentPathKeys) {
       const auth = await authorizeReadPathForConversation(conversationId, args[k] as string)
       if (!auth.ok) return { success: false, error: `路径超出可用范围：${auth.error}` }
+      effectiveRoot = auth.root
       effectiveArgs[k] = auth.resolvedPath
     }
     // 未给路径但工具声明了某个"路径类"参数：默认注入项目根，避免落到 Electron 的进程 cwd。
@@ -413,7 +464,8 @@ export class McpManager {
     }
     if (presentPathKeys.length === 0 && injectKey) {
       try {
-        effectiveArgs[injectKey] = await resolveProjectRootForConversation(conversationId)
+        effectiveRoot = await resolveProjectRootForConversation(conversationId)
+        effectiveArgs[injectKey] = effectiveRoot
       } catch (e) {
         // 取根失败**不能**放任转发：此时没有可施加的沙箱根，server 会按它自己的
         // cwd 解析路径，等于在沙箱外检索。与下方"无路径类参数"分支同一口径：fail-closed。
@@ -429,7 +481,19 @@ export class McpManager {
     const invalid = validateArgs(def.inputSchema, effectiveArgs)
     if (invalid) return { success: false, error: `参数校验失败：${invalid}` }
 
-    return this.invoke(server, toolName, effectiveArgs, cfg, conversationId)
+    // 转发前把本次的会话根推给 server（MCP Roots 协议）：它只认这条通道，
+    // 否则会拿启动时那份根把我们已放行的路径判成越界。
+    if (effectiveRoot) await this.ensureRoots(effectiveRoot)
+
+    const result = await this.invoke(server, toolName, effectiveArgs, cfg, conversationId)
+    if (!result.success && /outside workspace roots/i.test(result.error ?? '')) {
+      // server 侧还没跟上（通知与应用之间的竞态，或它启动时锁了更早的根）：
+      // 强制再同步一次并重试一次。只读工具，重试安全。
+      console.warn(`[mcp:${server}] ${toolName} 命中 server 侧根限制，重新同步根后重试一次`)
+      if (effectiveRoot) await this.ensureRoots(effectiveRoot, true)
+      return this.invoke(server, toolName, effectiveArgs, cfg, conversationId)
+    }
+    return result
   }
 
   /** call 元工具：确定性校验（存在性 → 策略 → 限流 → 参数 schema）后转发。 */
@@ -528,6 +592,8 @@ export class McpManager {
     this.catalog.clear()
     this.serverConfig.clear()
     this.route.clear()
+    // 子进程走了，根也随之失效：下次 start 起来的新 server 需要重新推一遍。
+    this.knownRoots.clear()
     this.tools = []
     this.status = 'stopped'
   }
@@ -537,6 +603,12 @@ export class McpManager {
 function pathArgKeyOf(schema: Record<string, unknown> | undefined): string | undefined {
   const props = (schema?.properties ?? {}) as Record<string, unknown>
   return PATH_ARG_KEYS.find((k) => k in props)
+}
+
+/** 根路径的规范化键：Windows 大小写不敏感，必须归一后再判重（`D:\Ts` 与 `d:\ts` 同根）。 */
+function rootKey(p: string): string {
+  const abs = resolve(p)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
 }
 
 /** 名单匹配：精确命中，或命中"以 * 结尾"的前缀通配。 */
