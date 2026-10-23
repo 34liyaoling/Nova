@@ -220,18 +220,26 @@ interface ScopeCheck {
   kind: OpKind
   /** 越界被拒时的错误文案（缺省用 checkPathInScope 的 error）。 */
   denyMessage?: string
-  /**
-   * 扫描层已判定「落点静态不可知」（shell 变量展开）。置真时 {@link authorize}
-   * **跳过路径解析**、直接按违规处理 —— 结论以扫描层为准，执行层不得拿原始值
-   * 重判：重判会把 `%USERPROFILE%\x` 经 resolve(root,…) 解析成根内的**字面文件名**，
-   * 于是越界被洗成范围内而放行。
-   */
-  unresolvable?: boolean
+/**
+ * 扫描层判定「落点静态不可知」（shell 变量展开、内联脚本里的路径）。
+ *
+ * 置真时 {@link authorize} **跳过路径解析**（重判会把 `%USERPROFILE%\x` 经
+ * resolve(root,…) 解析成根内的**字面文件名**，把越界洗成范围内），
+ * 但**不直接拒绝** —— 交给用户确认一次。
+ *
+ * 「我推不出来」不等于「我确定它违规」。此前把两者混为一谈，正是
+ * `foreach($f in …)`、`$c=Get-Content …` 这类正常命令被硬拒的根源。
+ */
+  uncertain?: boolean
 }
 
-/** 无法静态确定的检点的默认拒绝文案（specific 文案由调用方经 denyMessage 给出）。 */
-const UNRESOLVABLE_TARGET_ERROR =
-  '命令包含无法静态确定的目标（shell 变量展开），无法证明其落在沙箱内'
+/**
+ * 「静态不可确定」检点的内部标记。
+ *
+ * 不再作为错误文案抛给用户：这类目标现在走「确认一次」的流程（见 confirmUncertain），
+ * 而不是直接拒绝。保留一个稳定的字符串只是为了让 violations 收集逻辑能识别它。
+ */
+const UNCERTAIN_TARGET_ERROR = 'UNCERTAIN_TARGET'
 
 /**
  * 用户手选的项目根（选择文件夹 / set-project 设置）。为空时按会话分配默认目录。
@@ -251,15 +259,23 @@ const sessionRoots = new Map<number, string>()
 const sandboxPolicy = {
   permission: 'standard' as SandboxPermission,
   escapeGrantedRoots: new Set<string>(),
+  /**
+   * 本会话已确认过的「静态不确定目标」（精确到 token 字符串）。
+   * 只记具体目标、不记整个 root：这类命令只是「推不出来」，不是「确知越界」，
+   * 权限不该被放大成整棵树。
+   */
+  confirmedUncertain: new Set<string>(),
   /** 切档位：变了才复位授权（同档位重发不清，避免误清热重载时的授权）。 */
   setPermission(level: SandboxPermission): void {
     if (level === this.permission) return
     this.permission = level
     this.escapeGrantedRoots.clear()
+    this.confirmedUncertain.clear()
   },
   /** 工作目录变更后重新起算授权。 */
   resetGrant(): void {
     this.escapeGrantedRoots.clear()
+    this.confirmedUncertain.clear()
   }
 }
 
@@ -835,10 +851,10 @@ async function authorize(
   const results = await Promise.all(
     checks.map((c) =>
       // 扫描层已定结论的检点不再进入路径解析：解析会把「静态不可知」洗成
-      // 「范围内字面文件名」，等于用重判覆盖扫描结论（见 ScopeCheck.unresolvable）。
-      c.unresolvable
+      // 「范围内字面文件名」，等于用重判覆盖扫描结论（见 ScopeCheck.uncertain）。
+      c.uncertain
         ? Promise.resolve<ScopeResult>({
-            error: c.denyMessage ?? UNRESOLVABLE_TARGET_ERROR,
+            error: UNCERTAIN_TARGET_ERROR,
             safePath: c.target
           })
         : checkPathInScope(root, c.target, c.kind)
@@ -850,24 +866,77 @@ async function authorize(
 
   if (violations.length === 0) return results.map((r) => r.safePath)
 
-  // readonly 走到这里必然是「越界读」；standard 则是任意越界。
-  if (perm === 'readonly' || perm === 'standard') {
-    const v = violations[0]
-    throw new Error(v.check.denyMessage ?? v.res.error ?? '文件超出沙箱范围')
+  // 两类违规必须分开处理：
+  //  - hard：确定在根外（绝对路径、上跳、盘符穿越）—— 维持原有策略，越过权限就拒；
+  //  - soft：静态推不出来（变量展开、内联脚本）—— 确认一次即可，不再硬拒。
+  const hard = violations.filter((v) => !v.check.uncertain)
+  const soft = violations.filter((v) => v.check.uncertain)
+
+  if (hard.length > 0) {
+    // readonly 走到这里必然是「越界读」；standard 则是任意越界。
+    if (perm === 'readonly' || perm === 'standard') {
+      const v = hard[0]
+      throw new Error(v.check.denyMessage ?? v.res.error ?? '文件超出沙箱范围')
+    }
+    // full：越界需显式授权；本会话已授权则直接放行。
+    if (!sandboxPolicy.escapeGrantedRoots.has(normalizeForCompare(root))) {
+      const confirmed = await confirmEscape(
+        window,
+        hard.map((v) => ({ kind: v.check.kind, target: v.check.target }))
+      )
+      if (!confirmed) {
+        throw new Error('用户取消了越界操作：' + hard[0].check.target)
+      }
+      sandboxPolicy.escapeGrantedRoots.add(normalizeForCompare(root))
+    }
   }
 
-  // full：越界需显式授权；本会话已授权则直接放行。
-  if (!sandboxPolicy.escapeGrantedRoots.has(normalizeForCompare(root))) {
-    const confirmed = await confirmEscape(
-      window,
-      violations.map((v) => ({ kind: v.check.kind, target: v.check.target }))
-    )
-    if (!confirmed) {
-      throw new Error('用户取消了越界操作：' + violations[0].check.target)
+  if (soft.length > 0) {
+    // 同一目标在本会话确认过就不再问：一条长命令里常有多个变量，逐条弹窗没法用。
+    const pending = soft.filter((v) => !sandboxPolicy.confirmedUncertain.has(v.check.target))
+    if (pending.length > 0) {
+      const ok = await confirmUncertain(
+        window,
+        pending.map((v) => v.check.target)
+      )
+      if (!ok) {
+        throw new Error('用户取消了无法静态校验的命令：' + pending[0].check.target)
+      }
+      for (const v of pending) sandboxPolicy.confirmedUncertain.add(v.check.target)
     }
-    sandboxPolicy.escapeGrantedRoots.add(normalizeForCompare(root))
   }
+
   return results.map((r) => r.safePath)
+}
+
+/**
+ * 确认「静态无法校验的命令」。
+ *
+ * 与 confirmEscape 的区别：那个是「确知越界，问你要不要越」，这个是「工具看不懂，
+ * 请你判断」。所以文案要说清风险，默认按钮选「取消」。
+ */
+async function confirmUncertain(
+  window: BrowserWindow | null,
+  targets: string[]
+): Promise<boolean> {
+  const detail = targets.map((t) => `无法校验的目标：${t}`).join('\n')
+  const win = window ?? BrowserWindow.getFocusedWindow()
+  const opts: Electron.MessageBoxOptions = {
+    type: 'question',
+    title: '无法静态校验的命令',
+    message: '这条命令含有变量展开或内联脚本，工具无法确认它只访问工作目录内的文件',
+    detail:
+      `${detail}\n\n` +
+      '允许后会照常执行；如果上面出现你不认识的路径，请选择取消。\n' +
+      '本会话内同一目标不再重复询问。',
+    buttons: ['允许执行', '取消'],
+    defaultId: 1,
+    cancelId: 1
+  }
+  const result = win
+    ? await dialog.showMessageBox(win, opts)
+    : await dialog.showMessageBox(opts)
+  return result.response === 0
 }
 
 /**
@@ -912,7 +981,39 @@ async function confirmEscape(
  */
 interface ScanFinding {
   target: string
-  reason: 'out-of-scope' | 'dynamic'
+  /**
+   * out-of-scope   = 确定落在根外（硬性违规，按档位处理）；
+   * dynamic        = 含 shell 展开，落点推不出来（走确认）；
+   * uncertain-script = 内联脚本里的绝对路径，可能是真实访问也可能是字符串字面量（走确认）。
+   */
+  reason: 'out-of-scope' | 'dynamic' | 'uncertain-script'
+}
+
+/**
+ * 从一段脚本里提取**绝对路径字面量**（盘符路径与 UNC）。
+ *
+ * 为什么只取绝对路径：它们在 Windows 上不存在「相对谁」的歧义，判定准确；
+ * 相对路径碎片（`findstr` 的 `video/x-msvideo`、python 代码里的 `a/b.py`）
+ * 正是此前误伤的主要来源，一律不取。
+ *
+ * 存在的意义：分词后「含引号的整段脚本」会被 isPathShaped 整体跳过（避免误伤），
+ * 于是 `open('C:/Users/x/…/id_rsa')` 这类真实越界会漏掉，这里把它补回来。
+ */
+function extractAbsolutePaths(text: string): string[] {
+  const out = new Set<string>()
+  const patterns = [
+    // 盘符路径：C:\a\b、C:/a/b；遇到空白/引号/括号等终止
+    /[A-Za-z]:[\\/][^\s'"()<>|,;]*/g,
+    // UNC：\\server\share
+    /\\\\[^\s'"()<>|,;]+/g
+  ]
+  for (const re of patterns) {
+    let m: RegExpExecArray | null
+    while ((m = re.exec(text)) !== null) {
+      if (m[0].length >= 3) out.add(m[0])
+    }
+  }
+  return Array.from(out)
 }
 
 /**
@@ -991,6 +1092,20 @@ async function findEscapingCommandPaths(
   const out: ScanFinding[] = []
   const tokens = tokenizeCommand(command)
   for (const rawToken of tokens) {
+    // 引号内的整段脚本：额外扫一遍其中的**绝对路径字面量**。
+    // 触发条件是「含代码/引号特征」——这类 token 会被下面的逐片判定整体跳过
+    // （isPathShaped 的排除规则），于是 open('C:/Users/…/id_rsa') 这类真实越界会漏掉。
+    // 不含这些特征的 token 交给逐片判定即可，避免同一路径被重复上报。
+    if (/[\s'"(),;=`]/.test(rawToken)) {
+      for (const abs of extractAbsolutePaths(rawToken)) {
+        const absNorm = normalizeForCompare(abs)
+        const relAbs = relative(rootNorm, absNorm)
+        const inside =
+          relAbs === '' ||
+          (!relAbs.startsWith(`..${sep}`) && relAbs !== '..' && !isAbsolute(relAbs))
+        if (!inside) out.push({ target: abs, reason: 'uncertain-script' })
+      }
+    }
     // 引号内的整段脚本会以「一个含空格的 token」出现，必须再按空白切一次，
     // 才能检出藏在脚本里的越界目标（`powershell -Command "Get-Content $env:USERPROFILE\.ssh\config"`）。
     // 会不会把代码切碎后误判？由 isPathShaped 的排除规则兜住：含括号/引号/逗号的
@@ -1773,18 +1888,19 @@ async function handleRunCommand(
       const findings = await findEscapingCommandPaths(command, cwdCheck.safePath, root)
       for (const f of findings) {
         checks.push(
-          f.reason === 'dynamic'
+          f.reason === 'out-of-scope'
             ? {
                 target: f.target,
                 kind: 'command',
-                // 落点静态不可知：不交给 authorize 重解析，直接把扫描结论带成违规。
-                unresolvable: true,
-                denyMessage: `${UNRESOLVABLE_TARGET_ERROR}：${f.target}`
+                denyMessage: `命令被拒绝：包含沙箱范围外的路径 ${f.target}`
               }
             : {
+                // 静态推不出来（shell 变量展开 / 内联脚本里的绝对路径）：
+                // 不重解析（重解析会把越界洗成「根内字面文件名」），
+                // 但也不再硬拒 —— 交给 authorize 弹一次确认，由用户判断。
                 target: f.target,
                 kind: 'command',
-                denyMessage: `命令被拒绝：包含沙箱范围外的路径 ${f.target}`
+                uncertain: true
               }
         )
       }
