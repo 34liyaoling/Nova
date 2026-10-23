@@ -1,8 +1,9 @@
 import { useState, type ComponentType, type ReactElement } from 'react'
-import { RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { Modal } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ModelSettingsPanel } from './ModelSettingsPanel'
+import { SandboxSettingsPanel } from './SandboxSettingsPanel'
 import { SkillSettingsPanel } from './SkillSettingsPanel'
 import { UpdateSettingsPanel } from '@/components/update/UpdateSettingsPanel'
 
@@ -26,6 +27,12 @@ const SECTIONS: SettingsSection[] = [
     label: '技能',
     icon: Sparkles,
     render: () => <SkillSettingsPanel />
+  },
+  {
+    id: 'sandbox',
+    label: '权限与确认',
+    icon: ShieldCheck,
+    render: () => <SandboxSettingsPanel />
   },
   {
     id: 'update',

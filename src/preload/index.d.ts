@@ -85,6 +85,16 @@ interface NovaAPI {
   ): Promise<{ ok: boolean; permission: 'readonly' | 'standard' | 'full' }>
   /** 查询主进程当前沙箱档位（权威值，启动对齐用）。 */
   getSandboxPermission(): Promise<{ permission: 'readonly' | 'standard' | 'full' }>
+  /** 读取沙箱设置（确认框等待时长等）。 */
+  getSandboxSettings(): Promise<{
+    confirmTimeoutSec: number
+    minConfirmTimeoutSec: number
+    maxConfirmTimeoutSec: number
+  }>
+  /** 更新沙箱设置（主进程 clamp 后落盘，返回生效值）。 */
+  setSandboxSettings(patch: {
+    confirmTimeoutSec?: number
+  }): Promise<{ confirmTimeoutSec: number }>
   setSessionWorkspace(
     conversationId: number,
     projectPath?: string | null

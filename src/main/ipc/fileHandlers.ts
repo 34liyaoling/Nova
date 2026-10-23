@@ -40,7 +40,22 @@ const MIN_COMMAND_TIMEOUT_MS = 1_000
 const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000
 
 /** Maximum output buffer size for shell commands (10 MB). */
-const MAX_COMMAND_BUFFER = 10 * 1024 * 1024
+/**
+ * exec 的 stdio 缓冲硬上限。超过它 Node 会杀掉子进程并抛
+ * ERR_CHILD_PROCESS_STDIO_MAXBUFFER —— 这是最后一道防线，不是目标值。
+ *
+ * 从 10MB 降到 4MB：10MB 的 Buffer 还要经历「解码成 JS 字符串 → JSON 序列化 →
+ * IPC 结构化克隆 → 渲染层解析」，峰值能到几百 MB，正是「输出一长就把进程卡崩」的来源。
+ */
+const MAX_COMMAND_BUFFER = 4 * 1024 * 1024
+
+/**
+ * 交付给上层的**单路**输出字符上限（stdout / stderr 各算各的）。
+ *
+ * 超过就截断：保留头 + 尾（错误信息通常压在尾部），中间标注省略了多少字符。
+ * 这样模型能看到「原始 N 字符、这里只给了 M」并据此调整命令，比拿到空串或整段崩掉有用得多。
+ */
+const MAX_OUTPUT_CHARS = 256 * 1024
 
 /** 单会话改动追踪的文件条数上限，超出丢弃最早记录。 */
 const MAX_FILES_PER_CONVERSATION = 200
@@ -187,6 +202,10 @@ export const IPC_CHANNELS = {
   SET_PERMISSION: 'sandbox:set-permission',
   /** 查询主进程当前沙箱档位（权威值，启动对齐用）。 */
   GET_PERMISSION: 'sandbox:get-permission',
+  /** 读取沙箱设置（确认框等待时长等）。 */
+  GET_SANDBOX_SETTINGS: 'sandbox:get-settings',
+  /** 更新沙箱设置并落盘。 */
+  SET_SANDBOX_SETTINGS: 'sandbox:set-settings',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
   GET_FILE_CHANGES: 'tracking:get-file-changes',
   /** 按轮返回全部变更汇总（渲染层据此把卡片挂到对应消息下面）。 */
@@ -204,10 +223,10 @@ export const IPC_CHANNELS = {
 /**
  * Permission levels for the AI sandbox.
  * - readonly:  only read files inside the project root; writes / commands blocked
- * - standard:  read/write inside the project root; commands restricted to root
- * - full:      may escape the project root; the first escaping op in a session
- *              shows an explicit confirmation, and once approved that grant is
- *              remembered for the rest of the session (re-armed on level change)
+ * - standard:  read/write inside the project root; escaping ops ask for confirmation
+ *              once per session (remembered after approval)
+ * - full:      same escape handling as standard; the difference is intent — the user
+ *              explicitly opted into "full access", and dialogs say so
  */
 export type SandboxPermission = 'readonly' | 'standard' | 'full'
 
@@ -286,6 +305,56 @@ const sandboxPolicy = {
     this.escapeGrantedRoots.clear()
     this.confirmedUncertain.clear()
     this.deniedUncertain.clear()
+  }
+}
+
+/**
+ * 沙箱可配置项（`<userData>/sandbox-settings.json`）。
+ *
+ * 目前只有一项：越界/不确定确认框的等待时长。用户明确要求可调 ——
+ * 120 秒对「看到就点」的人太长，对「在开会」的人又太短，只能让用户自己定。
+ */
+interface SandboxSettings {
+  /** 确认框等待秒数，clamp 到 [MIN, MAX]。 */
+  confirmTimeoutSec: number
+}
+
+const DEFAULT_CONFIRM_TIMEOUT_SEC = 120
+const MIN_CONFIRM_TIMEOUT_SEC = 10
+const MAX_CONFIRM_TIMEOUT_SEC = 600
+
+let sandboxSettings: SandboxSettings = {
+  confirmTimeoutSec: DEFAULT_CONFIRM_TIMEOUT_SEC
+}
+
+function sandboxSettingsPath(): string {
+  return join(app.getPath('userData'), 'sandbox-settings.json')
+}
+
+/** 非法值一律回落默认，避免配置写坏后确认框瞬间超时、命令条条失败。 */
+function clampConfirmTimeout(sec: unknown): number {
+  if (typeof sec !== 'number' || !Number.isFinite(sec)) return DEFAULT_CONFIRM_TIMEOUT_SEC
+  return Math.min(MAX_CONFIRM_TIMEOUT_SEC, Math.max(MIN_CONFIRM_TIMEOUT_SEC, Math.round(sec)))
+}
+
+function loadSandboxSettings(): void {
+  try {
+    if (!existsSync(sandboxSettingsPath())) return
+    const parsed = JSON.parse(readFileSync(sandboxSettingsPath(), 'utf-8')) as {
+      confirmTimeoutSec?: unknown
+    }
+    sandboxSettings = { confirmTimeoutSec: clampConfirmTimeout(parsed?.confirmTimeoutSec) }
+  } catch (e) {
+    console.warn('[sandbox] 设置读取失败，沿用默认值:', e)
+  }
+}
+
+function persistSandboxSettings(): void {
+  try {
+    mkdirSync(dirname(sandboxSettingsPath()), { recursive: true })
+    writeFileSync(sandboxSettingsPath(), JSON.stringify(sandboxSettings), 'utf-8')
+  } catch (e) {
+    console.warn('[sandbox] 设置落盘失败（不影响本次运行）:', e)
   }
 }
 
@@ -840,9 +909,10 @@ async function validateUserRoot(
  * 返回与输入同序、已完成符号链接解析的安全路径，调用方以它为准做实际读写。
  * 越界时按档位处理：
  *  - readonly：范围内读放行；读之外的任何操作、或越界读，一律抛错。
- *  - standard：任何越界一律抛错（范围内读写/命令照常）。
- *  - full：范围内静默放行；越界时本会话已授权则静默放行，否则弹一次确认，
- *          同意后记住（会话级），拒绝则抛错。
+ *  - standard：范围内读写/命令照常；越界（含命令串里的越界路径）**弹一次确认**，
+ *              同意后本会话记住该根，拒绝则抛错。
+ *  - full：越界处理与 standard 相同；区别只在文案——这是用户主动选的「完全访问」，
+ *          对话框会明确说明。保留两档是为了让用户清楚自己处在哪种状态。
  */
 async function authorize(
   root: string,
@@ -883,19 +953,27 @@ async function authorize(
   const soft = violations.filter((v) => v.check.uncertain)
 
   if (hard.length > 0) {
-    // readonly 走到这里必然是「越界读」；standard 则是任意越界。
-    if (perm === 'readonly' || perm === 'standard') {
+    // readonly：越界一律拒。只读档没有「可授权的空间」，问了也没意义。
+    if (perm === 'readonly') {
       const v = hard[0]
       throw new Error(v.check.denyMessage ?? v.res.error ?? '文件超出沙箱范围')
     }
-    // full：越界需显式授权；本会话已授权则直接放行。
+    // standard / full：越界改为「问一次」而不是直接拒。
+    // 实际工作中访问工作目录外是常态（看日志、读全局配置、跨项目引用），
+    // 一律硬拒会把用户卡死；改为把目标和风险摆出来，由用户决定。
+    // 同意后本会话记住这个根，避免连续操作被反复打断。
     if (!sandboxPolicy.escapeGrantedRoots.has(normalizeForCompare(root))) {
       const confirmed = await confirmEscape(
         window,
-        hard.map((v) => ({ kind: v.check.kind, target: v.check.target }))
+        hard.map((v) => ({ kind: v.check.kind, target: v.check.target })),
+        perm
       )
       if (!confirmed) {
-        throw new Error('用户取消了越界操作：' + hard[0].check.target)
+        throw new Error(
+          `用户拒绝了越界操作：${hard[0].check.target}。\n` +
+            `如需访问工作目录外的内容，请先向用户说明用途，` +
+            `或请用户把工作目录切换到该路径后重试。`
+        )
       }
       sandboxPolicy.escapeGrantedRoots.add(normalizeForCompare(root))
     }
@@ -925,13 +1003,10 @@ async function authorize(
   return results.map((r) => r.safePath)
 }
 
-/**
- * 确认框最长等待时长。
- *
- * 没有超时的话，窗口在后台、或用户没注意时，这条命令会永远挂着 ——
- * 用户看到的现象是「AI 卡住不动」，比直接失败更难排查。
- */
-const UNCERTAIN_CONFIRM_TIMEOUT_MS = 120_000
+/** 确认框的等待时长（毫秒），取用户配置（默认 120 秒，设置页可改）。 */
+function confirmTimeoutMs(): number {
+  return sandboxSettings.confirmTimeoutSec * 1000
+}
 
 /**
  * 「静态不确定的命令」被拒时回给模型的话术。
@@ -975,7 +1050,7 @@ async function confirmUncertain(
     detail:
       `${detail}\n\n` +
       '允许后会照常执行；如果上面出现你不认识的路径，请选择取消。\n' +
-      '本会话内同一目标不再重复询问；取消后同一目标本次会话不再询问。',
+      `本会话内同一目标不再重复询问；${sandboxSettings.confirmTimeoutSec} 秒内未操作将自动取消（设置 → 权限与确认 可改）。`,
     buttons: ['允许执行', '取消'],
     defaultId: 1,
     cancelId: 1
@@ -988,7 +1063,7 @@ async function confirmUncertain(
     new Promise<Electron.MessageBoxReturnValue>((resolve) => {
       setTimeout(
         () => resolve({ response: 1, checkboxChecked: false }),
-        UNCERTAIN_CONFIRM_TIMEOUT_MS
+        confirmTimeoutMs()
       )
     })
   ])
@@ -996,12 +1071,16 @@ async function confirmUncertain(
 }
 
 /**
- * Show a confirmation dialog when a "full" permission op escapes the root.
+ * 越界操作的确认对话框。
  * 一次可列出多条越界目标；同意后由调用方记住授权（本会话不再询问）。
+ *
+ * `perm` 只影响文案：standard 下用户并没有主动选择「完全访问」，
+ * 不能拿 full 的说法去吓人，否则每次都得先解释一遍档位。
  */
 async function confirmEscape(
   window: BrowserWindow | null,
-  violations: { kind: OpKind; target: string }[]
+  violations: { kind: OpKind; target: string }[],
+  perm: SandboxPermission = 'full'
 ): Promise<boolean> {
   const detail = violations
     .map((v) => {
@@ -1014,8 +1093,11 @@ async function confirmEscape(
   const opts: Electron.MessageBoxOptions = {
     type: 'warning',
     title: '越界操作确认',
-    message: '「完全访问」模式下 AI 请求访问工作目录之外',
-    detail,
+    message:
+      perm === 'full'
+        ? '「完全访问」模式下 AI 请求访问工作目录之外'
+        : 'AI 请求访问工作目录之外的路径',
+    detail: `${detail}\n\n允许后本会话不再询问；拒绝则这次操作不会执行。`,
     buttons: ['允许（本会话不再询问）', '拒绝'],
     defaultId: 1,
     cancelId: 1
@@ -1815,6 +1897,24 @@ export function killAllRunningCommands(): number {
  *   会先尝试去掉尾部 1~3 字节再判定：能严格解码则说明只是多字节字符被切半（仍是 UTF-8），
  *   用非严格解码收尾；否则才按 GBK 处理，避免把被截断的 UTF-8 文件误判成 GBK 而整篇乱码。
  */
+/**
+ * 把过长的输出截断成「头 + 省略标注 + 尾」。
+ *
+ * 不做这一步的话，几 MB 的文本会原样穿过 IPC 进入渲染层，工具卡片要渲染几十万个
+ * DOM 字符，整窗卡死（用户反馈的「输出很长会卡崩」正是这条路）。
+ */
+function clampOutput(text: string): string {
+  if (text.length <= MAX_OUTPUT_CHARS) return text
+  const half = Math.floor(MAX_OUTPUT_CHARS / 2)
+  const head = text.slice(0, half)
+  const tail = text.slice(-half)
+  const omitted = text.length - head.length - tail.length
+  return (
+    `${head}\n\n…[输出过长已截断：原始 ${text.length} 字符，省略中间 ${omitted} 字符]…\n\n` +
+    `${tail}`
+  )
+}
+
 function decodeOutput(buf: Buffer | undefined, truncated = false): string {
   if (!buf || buf.length === 0) return ''
   try {
@@ -1880,8 +1980,8 @@ function execWithTimeout(
         settled = true
         if (timer) clearTimeout(timer)
         unregisterRunningCommand(conversationId, entry)
-        const out = decodeOutput(stdout)
-        let err = decodeOutput(stderr)
+        const out = clampOutput(decodeOutput(stdout))
+        let err = clampOutput(decodeOutput(stderr))
         if (error) {
           // error.code can be a number (exit code) or a string (signal name)
           const exitCode = typeof error.code === 'number' ? error.code : null
@@ -1889,7 +1989,15 @@ function execWithTimeout(
           // 用户取消（killRunningCommandsForConversation 置位）与普通信号区分开：
           // 卡片要把「用户主动中断」和异常死亡显示成不同语义。
           else if (entry.cancelled.value) err += '\n[Process terminated: user cancelled]'
-          else if (error.killed) err += '\n[Process terminated: signal]'
+          // 输出撞上 stdio 上限被杀：给模型一句能照做的话，否则它只会看到 "signal"
+          // 然后原样重试同一条命令。
+          else if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            const mb = Math.round(MAX_COMMAND_BUFFER / 1024 / 1024)
+            err +=
+              `\n[输出超过 ${mb}MB 上限，进程已被终止]` +
+              `\n请把命令改成只取需要的部分：限制行数（head/tail、Select-Object -First）、` +
+              `限定文件或目录范围，或用管道过滤关键字。`
+          } else if (error.killed) err += '\n[Process terminated: signal]'
           resolve({ stdout: out, stderr: err, exitCode })
         } else {
           resolve({ stdout: out, stderr: err, exitCode: 0 })
@@ -2403,8 +2511,30 @@ export function registerFileHandlers(): void {
     permission: sandboxPolicy.permission
   }))
 
-  // 启动自恢复上次档位（在窗口创建前，渲染层首次查询即得权威值）。
+  // 沙箱设置：确认框等待时长（设置 → 权限与确认 读写）。
+  // 一并返回上下限，省得渲染层再硬编码一份范围。
+  ipcMain.handle(IPC_CHANNELS.GET_SANDBOX_SETTINGS, () => ({
+    confirmTimeoutSec: sandboxSettings.confirmTimeoutSec,
+    minConfirmTimeoutSec: MIN_CONFIRM_TIMEOUT_SEC,
+    maxConfirmTimeoutSec: MAX_CONFIRM_TIMEOUT_SEC
+  }))
+  ipcMain.handle(
+    IPC_CHANNELS.SET_SANDBOX_SETTINGS,
+    (_event, patch: unknown): { confirmTimeoutSec: number } => {
+      if (typeof patch === 'object' && patch !== null) {
+        const p = patch as { confirmTimeoutSec?: unknown }
+        if (p.confirmTimeoutSec !== undefined) {
+          sandboxSettings.confirmTimeoutSec = clampConfirmTimeout(p.confirmTimeoutSec)
+          persistSandboxSettings()
+        }
+      }
+      return { confirmTimeoutSec: sandboxSettings.confirmTimeoutSec }
+    }
+  )
+
+  // 启动自恢复上次档位与设置（在窗口创建前，渲染层首次查询即得权威值）。
   restorePermission()
+  loadSandboxSettings()
   // 按轮的文件快照 IPC（只在本机读写，不上传）
   registerFileTurnSnapshotHandlers()
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)

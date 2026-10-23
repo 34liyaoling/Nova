@@ -147,6 +147,18 @@ const nova = {
   getSandboxPermission: (): Promise<{ permission: 'readonly' | 'standard' | 'full' }> =>
     ipcRenderer.invoke('sandbox:get-permission'),
 
+  /** 读取沙箱设置（确认框等待时长等）；顺带返回允许的范围，省得渲染层再抄一份。 */
+  getSandboxSettings: (): Promise<{
+    confirmTimeoutSec: number
+    minConfirmTimeoutSec: number
+    maxConfirmTimeoutSec: number
+  }> => ipcRenderer.invoke('sandbox:get-settings'),
+
+  /** 更新沙箱设置：主进程会 clamp 到允许范围并落盘，返回生效值。 */
+  setSandboxSettings: (patch: {
+    confirmTimeoutSec?: number
+  }): Promise<{ confirmTimeoutSec: number }> => ipcRenderer.invoke('sandbox:set-settings', patch),
+
   setSessionWorkspace: (
     conversationId: number,
     projectPath?: string | null
