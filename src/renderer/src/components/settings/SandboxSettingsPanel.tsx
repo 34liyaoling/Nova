@@ -144,8 +144,7 @@ export function SandboxSettingsPanel(): JSX.Element {
     }
   }
 
-  const saveTimeout = async (): Promise<void> => {
-    const n = Number(timeoutDraft)
+  const persistTimeout = async (n: number): Promise<void> => {
     if (!Number.isFinite(n) || n <= 0) {
       showToast('error', '请输入有效的秒数')
       return
@@ -162,6 +161,11 @@ export function SandboxSettingsPanel(): JSX.Element {
       setSavingTimeout(false)
     }
   }
+
+  const saveTimeout = (): Promise<void> => persistTimeout(Number(timeoutDraft))
+
+  /** 恢复默认要**立即落盘**：只把输入框改成 120 而不保存，用户会以为已经生效。 */
+  const restoreDefaultTimeout = (): Promise<void> => persistTimeout(120)
 
   const addRule = async (tool: string, action: 'allow' | 'deny'): Promise<void> => {
     const name = tool.trim()
@@ -527,8 +531,8 @@ export function SandboxSettingsPanel(): JSX.Element {
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={savingTimeout}
-                  onClick={() => setTimeoutDraft('120')}
+                  disabled={savingTimeout || status.confirmTimeoutSec === 120}
+                  onClick={() => void restoreDefaultTimeout()}
                 >
                   <RotateCcw className="mr-1 h-3 w-3" />
                   恢复默认
