@@ -30,6 +30,46 @@ test('background conversation tools must retain their own selected project', asy
     './fileTurnSnapshots': {
       recordTurnSnapshot: () => {},
       registerFileTurnSnapshotHandlers: () => {}
+    },
+    // 沙箱策略与确认框已从 fileHandlers 抽成独立模块（权限状态是跨 IPC 面的横切
+    // 关注点，继续内联会让工具实现与授权状态互相缠绕）。本用例只验证「会话绑定
+    // 自己的项目根」，所以策略一律给"可写 + 标准审批"，确认框一律判拒 ——
+    // 被测路径都在根内，不会走到确认分支。
+    '../sandbox/policy': {
+      getFileAccess: () => 'write',
+      getApprovalPolicy: () => 'danger-only',
+      getLegacyPermission: () => 'standard',
+      setLegacyPermission: () => {},
+      setMode: () => ({}),
+      getConfirmTimeoutSec: () => 120,
+      setConfirmTimeoutSec: () => 120,
+      getStatus: () => ({
+        fileAccess: 'write',
+        approvalPolicy: 'danger-only',
+        permission: 'standard',
+        confirmTimeoutSec: 120,
+        minConfirmTimeoutSec: 10,
+        maxConfirmTimeoutSec: 600,
+        grants: [],
+        rules: []
+      }),
+      loadSandboxPolicy: () => {},
+      addGrant: () => [],
+      hasGrant: () => false,
+      listGrants: () => [],
+      revokeGrant: () => [],
+      revokeAllGrants: () => [],
+      upsertRule: () => [],
+      removeRule: () => [],
+      clearRules: () => [],
+      listRules: () => [],
+      splitLegacyPermission: () => ({ fileAccess: 'write', approvalPolicy: 'danger-only' })
+    },
+    '../sandbox/confirm': {
+      askConfirm: async () => false,
+      newConfirmId: () => 'test-confirm',
+      registerSandboxConfirmIpc: () => {},
+      cancelConfirmsFor: () => {}
     }
   }
   const mod = { exports: {} }

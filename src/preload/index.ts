@@ -13,6 +13,12 @@ import type {
   McpStatusInfo,
   SelectFilesResult,
   SelectImagesResult,
+  SandboxStatus,
+  SandboxFileAccess,
+  SandboxApprovalPolicy,
+  SandboxOpKind,
+  SandboxRule,
+  SandboxConfirmRequest,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -158,6 +164,67 @@ const nova = {
   setSandboxSettings: (patch: {
     confirmTimeoutSec?: number
   }): Promise<{ confirmTimeoutSec: number }> => ipcRenderer.invoke('sandbox:set-settings', patch),
+
+  // ── 权限中心（两维模型 + 授权清单 + 规则表） ────────────────────────────
+  /** 一次拉全：两维、两个超时、已授权清单、规则表。设置页专用。 */
+  getSandboxStatus: (): Promise<SandboxStatus> => ipcRenderer.invoke('sandbox:get-status'),
+
+  /**
+   * 设置两维。**放宽**方向（→ 可写、→ 免审批）会触发主进程原生确认，
+   * 用户取消时返回 ok:false 且 status 仍为旧值，调用方据此回滚 UI。
+   */
+  setSandboxMode: (patch: {
+    fileAccess?: SandboxFileAccess
+    approvalPolicy?: SandboxApprovalPolicy
+  }): Promise<{ ok: boolean; status: SandboxStatus }> =>
+    ipcRenderer.invoke('sandbox:set-mode', patch),
+
+  /** 撤销某条越界授权；不传 kinds 时撤销该路径的全部类型。 */
+  revokeSandboxGrant: (
+    root: string,
+    kinds?: SandboxOpKind[]
+  ): Promise<{ grants: SandboxStatus['grants'] }> =>
+    ipcRenderer.invoke('sandbox:revoke-grant', root, kinds),
+
+  revokeAllSandboxGrants: (): Promise<{ grants: SandboxStatus['grants'] }> =>
+    ipcRenderer.invoke('sandbox:revoke-all-grants'),
+
+  /** 新增/覆盖一条自动批准规则。allow 会触发原生确认，取消时 ok:false。 */
+  upsertSandboxRule: (rule: SandboxRule): Promise<{ ok: boolean; rules: SandboxRule[] }> =>
+    ipcRenderer.invoke('sandbox:upsert-rule', rule),
+
+  removeSandboxRule: (tool: string): Promise<{ rules: SandboxRule[] }> =>
+    ipcRenderer.invoke('sandbox:remove-rule', tool),
+
+  clearSandboxRules: (): Promise<{ rules: SandboxRule[] }> =>
+    ipcRenderer.invoke('sandbox:clear-rules'),
+
+  /**
+   * 订阅主进程的 app 内确认请求（越界 / 静态不可校验）。
+   * 返回取消订阅函数；组件卸载时必须调用，否则重复挂载会叠出多个对话框。
+   */
+  onSandboxConfirm: (cb: (req: SandboxConfirmRequest) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, req: SandboxConfirmRequest): void => cb(req)
+    ipcRenderer.on('sandbox:confirm-request', listener)
+    return () => {
+      ipcRenderer.removeListener('sandbox:confirm-request', listener)
+    }
+  },
+
+  /** 主进程单方面结束（超时/窗口关闭）：渲染层据此收起卡片，避免"框还在但已判拒"。 */
+  onSandboxConfirmClose: (cb: (payload: { id: string }) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, payload: { id: string }): void => cb(payload)
+    ipcRenderer.on('sandbox:confirm-close', listener)
+    return () => {
+      ipcRenderer.removeListener('sandbox:confirm-close', listener)
+    }
+  },
+
+  replySandboxConfirm: (
+    id: string,
+    approved: boolean
+  ): Promise<{ ok: boolean; expired: boolean }> =>
+    ipcRenderer.invoke('sandbox:confirm-reply', { id, approved }),
 
   setSessionWorkspace: (
     conversationId: number,

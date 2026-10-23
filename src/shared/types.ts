@@ -187,6 +187,14 @@ export interface SSEEvent {
   arguments?: string | Record<string, unknown>
   message?: string
   summary?: string
+  /**
+   * 审批卡的有效期（秒），由后端随 `agent_request_approval` 下发。
+   *
+   * <p>以前前端完全不知道这个值，卡片只会「静静地过一会儿消失」，用户点开的
+   * 时候已经过期了也不知道为什么。展示出来，配合 `agent_approval_expired`
+   * 的原位提示，用户才知道自己有多少时间做决定。</p>
+   */
+  timeoutSeconds?: number
   // 子代理作用域字段（agent_start/agent_end/agent_tool_result 及带 agentPath 的
   // content/reasoning/tool_calls 都会携带，前端据此重建嵌套层级）
   //
@@ -330,6 +338,69 @@ export interface McpCallResult {
   error?: string
 }
 
+// ==================== 沙箱权限（两维模型） ====================
+
+/**
+ * 文件访问：**本地**边界，决定 `authorize` 是否允许写/命令。
+ * 与后端审批强度互不影响——这是把旧三档拆开的原因。
+ */
+export type SandboxFileAccess = 'readonly' | 'write'
+
+/**
+ * 审批强度：**后端**行为，决定工具调用是否要人工确认。
+ * - strict：写文件也要确认（最啰嗦，适合第一次用）
+ * - danger-only：只有删除/命令/MCP 要确认
+ * - never：不再逐次审批（本地越界确认仍然生效）
+ */
+export type SandboxApprovalPolicy = 'strict' | 'danger-only' | 'never'
+
+/** 旧的三档，仅用于兼容旧后端与旧 IPC。 */
+export type SandboxPermission = 'readonly' | 'standard' | 'full'
+
+/** 一次越界授权覆盖的操作类型。 */
+export type SandboxOpKind = 'read' | 'write' | 'command'
+
+export interface SandboxGrant {
+  /** 授权时的原始路径（展示用）。 */
+  root: string
+  /** 该路径下已放行的操作类型。 */
+  kinds: SandboxOpKind[]
+  /** 授权时间（ISO）。 */
+  grantedAt: string
+}
+
+/** 自动批准规则：只减少打扰，不扩大可访问范围。 */
+export interface SandboxRule {
+  /** 工具名，支持尾部 `*` 通配（如 `mcp__github__*`）。 */
+  tool: string
+  action: 'allow' | 'deny'
+}
+
+/** 权限中心的聚合快照（设置页一次拉全）。 */
+export interface SandboxStatus {
+  fileAccess: SandboxFileAccess
+  approvalPolicy: SandboxApprovalPolicy
+  /** 由两维派生的旧三档。 */
+  permission: SandboxPermission
+  confirmTimeoutSec: number
+  minConfirmTimeoutSec: number
+  maxConfirmTimeoutSec: number
+  /** 后端审批超时（服务端配置，只读展示）。 */
+  backendApprovalTimeoutSec: number
+  grants: SandboxGrant[]
+  rules: SandboxRule[]
+}
+
+/** 主进程 → 渲染层的 app 内确认请求。 */
+export interface SandboxConfirmRequest {
+  id: string
+  reason: 'escape' | 'uncertain'
+  targets: Array<{ kind: SandboxOpKind; target: string }>
+  grantKinds: SandboxOpKind[]
+  timeoutMs: number
+  note?: string
+}
+
 export interface SendMessageRequest {
   content?: string
   toolCallId?: string
@@ -338,8 +409,14 @@ export interface SendMessageRequest {
   projectPath?: string
   mode?: string
   model?: string
-  /** AI 沙箱权限级别：readonly / standard / full（完全访问）。full 时敏感工具自动放行。 */
+  /** 旧的三档字段：保留给尚未升级的后端（新后端会优先用下面两维）。 */
   sandboxLevel?: string
+  /** 文件访问维度：由主进程派生后随请求上报，后端只用于展示/审计。 */
+  fileAccess?: SandboxFileAccess
+  /** 审批强度维度：后端据此决定工具调用是否需要人工审批。 */
+  approvalPolicy?: SandboxApprovalPolicy
+  /** 自动批准规则，deny 优先于 allow。 */
+  approvalRules?: SandboxRule[]
   toolResults?: Array<{
     name: string
     content: string
@@ -393,6 +470,11 @@ export interface ApprovalRequest {
   toolCallId: string
   approved: boolean
   data?: string
+  /**
+   * 记忆范围：`always` = 本轮内不再询问该工具；其它/缺省 = 只对这一次生效。
+   * 跨轮规则不在这里，而是客户端的「自动批准规则」随消息上传。
+   */
+  remember?: 'always'
 }
 
 // ==================== Checkpoint Types ====================

@@ -19,6 +19,7 @@ import {
   killAllRunningCommands,
   flushAllFileChanges
 } from './ipc/fileHandlers'
+import { cancelConfirmsFor } from './sandbox/confirm'
 import { registerImageHandlers } from './ipc/imageHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
@@ -432,6 +433,9 @@ function createWindow(): void {
       )
       // 渲染层已死：没人再触发取消链路，在跑的命令由主进程兜底收敛。
       killAllRunningCommands()
+      // 待决的越界确认同样要收敛：否则那条工具调用会一直等到超时才失败，
+      // 而用户已经看不到任何可操作的界面了。
+      cancelConfirmsFor(mainWindow.webContents)
     }
   )
   mainWindow.webContents.on('unresponsive', () => {

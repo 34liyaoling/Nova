@@ -12,6 +12,12 @@ import {
   McpStatusInfo,
   SelectFilesResult,
   SelectImagesResult,
+  SandboxStatus,
+  SandboxFileAccess,
+  SandboxApprovalPolicy,
+  SandboxOpKind,
+  SandboxRule,
+  SandboxConfirmRequest,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -95,6 +101,28 @@ interface NovaAPI {
   setSandboxSettings(patch: {
     confirmTimeoutSec?: number
   }): Promise<{ confirmTimeoutSec: number }>
+
+  // ── 权限中心 ────────────────────────────────────────────────────────────
+  /** 一次拉全：两维、两个超时、已授权清单、规则表。 */
+  getSandboxStatus(): Promise<SandboxStatus>
+  /** 设置两维；放宽方向会触发原生确认，取消时 ok:false（status 仍为旧值）。 */
+  setSandboxMode(patch: {
+    fileAccess?: SandboxFileAccess
+    approvalPolicy?: SandboxApprovalPolicy
+  }): Promise<{ ok: boolean; status: SandboxStatus }>
+  revokeSandboxGrant(
+    root: string,
+    kinds?: SandboxOpKind[]
+  ): Promise<{ grants: SandboxStatus['grants'] }>
+  revokeAllSandboxGrants(): Promise<{ grants: SandboxStatus['grants'] }>
+  upsertSandboxRule(rule: SandboxRule): Promise<{ ok: boolean; rules: SandboxRule[] }>
+  removeSandboxRule(tool: string): Promise<{ rules: SandboxRule[] }>
+  clearSandboxRules(): Promise<{ rules: SandboxRule[] }>
+  /** 订阅 app 内确认请求；返回取消订阅函数（卸载时必须调用）。 */
+  onSandboxConfirm(cb: (req: SandboxConfirmRequest) => void): () => void
+  /** 主进程单方面结束（超时/窗口关闭）：收起卡片。 */
+  onSandboxConfirmClose(cb: (payload: { id: string }) => void): () => void
+  replySandboxConfirm(id: string, approved: boolean): Promise<{ ok: boolean; expired: boolean }>
   setSessionWorkspace(
     conversationId: number,
     projectPath?: string | null

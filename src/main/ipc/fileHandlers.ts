@@ -31,9 +31,46 @@ import type {
   AttachmentFile,
   SelectFilesResult
 } from '../../shared/types'
+import {
+  getFileAccess,
+  getApprovalPolicy,
+  getLegacyPermission,
+  setLegacyPermission,
+  setMode,
+  getConfirmTimeoutSec,
+  setConfirmTimeoutSec as setPolicyConfirmTimeout,
+  getStatus as getPolicyStatus,
+  loadSandboxPolicy,
+  addGrant,
+  hasGrant,
+  listGrants,
+  revokeGrant,
+  revokeAllGrants,
+  upsertRule,
+  removeRule,
+  clearRules,
+  listRules,
+  splitLegacyPermission,
+  type ApprovalPolicy,
+  type ApprovalRule,
+  type FileAccess,
+  type SandboxOpKind,
+  type SandboxPermission
+} from '../sandbox/policy'
+import { askConfirm, newConfirmId, registerSandboxConfirmIpc } from '../sandbox/confirm'
 
 /** Default timeout for shell command execution (30 seconds). */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
+
+/**
+ * 后端审批（`agent_request_approval`）的等待时长，**只用于展示**。
+ *
+ * 真正的超时由服务端 `agent.approval.timeout-seconds` 决定（默认 300s）。
+ * 在设置页把它显示出来，是因为用户改本机「确认框等待时间」时，会以为它同时
+ * 管着审批卡——两个机制、两个值，必须让用户看得见，而不是靠文档解释。
+ * 改这里不会影响后端行为；若服务端改了默认值，这里要跟着改。
+ */
+const BACKEND_APPROVAL_TIMEOUT_SEC = 300
 
 /** 命令超时的下限/上限（渲染层传入的 timeoutMs 会被钳制到这个区间）。 */
 const MIN_COMMAND_TIMEOUT_MS = 1_000
@@ -206,6 +243,20 @@ export const IPC_CHANNELS = {
   GET_SANDBOX_SETTINGS: 'sandbox:get-settings',
   /** 更新沙箱设置并落盘。 */
   SET_SANDBOX_SETTINGS: 'sandbox:set-settings',
+  /** 权限中心聚合查询：档位 + 两个超时 + 已授权清单（一次拉全，设置页用）。 */
+  GET_SANDBOX_STATUS: 'sandbox:get-status',
+  /** 设置两维模型（文件访问 / 审批强度）。 */
+  SET_SANDBOX_MODE: 'sandbox:set-mode',
+  /** 撤销某条越界授权（按 root + 可选的操作类型）。 */
+  REVOKE_GRANT: 'sandbox:revoke-grant',
+  /** 撤销全部越界授权。 */
+  REVOKE_ALL_GRANTS: 'sandbox:revoke-all-grants',
+  /** 新增/覆盖一条自动批准规则。 */
+  UPSERT_RULE: 'sandbox:upsert-rule',
+  /** 删除一条自动批准规则。 */
+  REMOVE_RULE: 'sandbox:remove-rule',
+  /** 清空全部自动批准规则。 */
+  CLEAR_RULES: 'sandbox:clear-rules',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
   GET_FILE_CHANGES: 'tracking:get-file-changes',
   /** 按轮返回全部变更汇总（渲染层据此把卡片挂到对应消息下面）。 */
@@ -227,8 +278,10 @@ export const IPC_CHANNELS = {
  *              once per session (remembered after approval)
  * - full:      same escape handling as standard; the difference is intent — the user
  *              explicitly opted into "full access", and dialogs say so
+ *
+ * 状态的**唯一归属**已迁到 `sandbox/policy.ts`（含持久化与授权清单）；
+ * 本文件只做判定与交互，类型从那里 import 后复用，避免出现两份字面量联合。
  */
-export type SandboxPermission = 'readonly' | 'standard' | 'full'
 
 /// Which operations touch the filesystem outside a pure read.
 type OpKind = 'read' | 'write' | 'command'
@@ -271,133 +324,26 @@ let projectSelectionGeneration = 0
 const sessionRoots = new Map<number, string>()
 
 /**
- * 本地沙箱授权策略：档位与「越界已授权」状态的唯一归属。
- * full 档越界授权按执行根保存，另一项目不会继承此授权；
- * 切换档位或更换工作目录即复位——不给新范围继承旧的一次性授权。
- */
-const sandboxPolicy = {
-  permission: 'standard' as SandboxPermission,
-  escapeGrantedRoots: new Set<string>(),
-  /**
-   * 本会话已确认过的「静态不确定目标」（精确到 token 字符串）。
-   * 只记具体目标、不记整个 root：这类命令只是「推不出来」，不是「确知越界」，
-   * 权限不该被放大成整棵树。
-   */
-  confirmedUncertain: new Set<string>(),
-  /**
-   * 本会话被拒绝过的「静态不确定目标」。
-   *
-   * 为什么要记：模型被拒后最常见的行为是**原样重试**，不记就会反复弹同一个框，
-   * 用户被迫一次次点「取消」。记下后同一目标直接拒，并在错误里告诉模型该怎么改写。
-   * 误点取消也能恢复：切换权限档位或更换工作目录都会清空本集合。
-   */
-  deniedUncertain: new Set<string>(),
-  /** 切档位：变了才复位授权（同档位重发不清，避免误清热重载时的授权）。 */
-  setPermission(level: SandboxPermission): void {
-    if (level === this.permission) return
-    this.permission = level
-    this.escapeGrantedRoots.clear()
-    this.confirmedUncertain.clear()
-    this.deniedUncertain.clear()
-  },
-  /** 工作目录变更后重新起算授权。 */
-  resetGrant(): void {
-    this.escapeGrantedRoots.clear()
-    this.confirmedUncertain.clear()
-    this.deniedUncertain.clear()
-  }
-}
-
-/**
- * 沙箱可配置项（`<userData>/sandbox-settings.json`）。
+ * 命令扫描层「静态不确定目标」的会话记忆。
  *
- * 目前只有一项：越界/不确定确认框的等待时长。用户明确要求可调 ——
- * 120 秒对「看到就点」的人太长，对「在开会」的人又太短，只能让用户自己定。
- */
-interface SandboxSettings {
-  /** 确认框等待秒数，clamp 到 [MIN, MAX]。 */
-  confirmTimeoutSec: number
-}
-
-const DEFAULT_CONFIRM_TIMEOUT_SEC = 120
-const MIN_CONFIRM_TIMEOUT_SEC = 10
-const MAX_CONFIRM_TIMEOUT_SEC = 600
-
-let sandboxSettings: SandboxSettings = {
-  confirmTimeoutSec: DEFAULT_CONFIRM_TIMEOUT_SEC
-}
-
-function sandboxSettingsPath(): string {
-  return join(app.getPath('userData'), 'sandbox-settings.json')
-}
-
-/** 非法值一律回落默认，避免配置写坏后确认框瞬间超时、命令条条失败。 */
-function clampConfirmTimeout(sec: unknown): number {
-  if (typeof sec !== 'number' || !Number.isFinite(sec)) return DEFAULT_CONFIRM_TIMEOUT_SEC
-  return Math.min(MAX_CONFIRM_TIMEOUT_SEC, Math.max(MIN_CONFIRM_TIMEOUT_SEC, Math.round(sec)))
-}
-
-function loadSandboxSettings(): void {
-  try {
-    if (!existsSync(sandboxSettingsPath())) return
-    const parsed = JSON.parse(readFileSync(sandboxSettingsPath(), 'utf-8')) as {
-      confirmTimeoutSec?: unknown
-    }
-    sandboxSettings = { confirmTimeoutSec: clampConfirmTimeout(parsed?.confirmTimeoutSec) }
-  } catch (e) {
-    console.warn('[sandbox] 设置读取失败，沿用默认值:', e)
-  }
-}
-
-function persistSandboxSettings(): void {
-  try {
-    mkdirSync(dirname(sandboxSettingsPath()), { recursive: true })
-    writeFileSync(sandboxSettingsPath(), JSON.stringify(sandboxSettings), 'utf-8')
-  } catch (e) {
-    console.warn('[sandbox] 设置落盘失败（不影响本次运行）:', e)
-  }
-}
-
-/** 沙箱档位持久化文件（userData 下）。 */
-function permissionStorePath(): string {
-  return join(app.getPath('userData'), 'sandbox-permission.json')
-}
-
-/**
- * 落盘当前档位。解决「每次启动都重新弹一次 full 确认框」：用户在原生弹窗上
- * 点过「允许」是一次真实的授权决策，重启后应当免重复确认。
+ * 这类目标（`%USERPROFILE%\x`、内联脚本里的绝对路径）不是「确知越界」，而是
+ * 「推不出来」——授权不该被放大成整棵树，所以它们**不写入 policy 的 grants**，
+ * 只按 token 记住「已确认 / 已拒绝」，切档位或换工作目录即复位。
  *
- * 为什么不破坏信任模型：恶意渲染层只能走 {@link handleSetPermission} 的 IPC ——
- * 主进程当前非 full 时照样弹原生窗（它伪造不了系统对话框上的点击）；而这条
- * 「主进程启动自恢复」路径只读主进程自己的 userData 文件，渲染层碰不到。
- * 持久化只免「重复问」，不放「提权」。
+ * 记「已拒绝」的用途：模型被拒后最常见的行为是原样重试，不记就会反复弹同一个框。
  */
-function persistPermission(level: SandboxPermission): void {
-  try {
-    writeFileSync(permissionStorePath(), JSON.stringify({ permission: level }), 'utf-8')
-  } catch (e) {
-    console.warn('[sandbox] 档位持久化失败（不影响本次运行）:', e)
+const uncertainMemory = {
+  confirmed: new Set<string>(),
+  denied: new Set<string>(),
+  reset(): void {
+    this.confirmed.clear()
+    this.denied.clear()
   }
 }
 
-/** 启动时恢复上次档位（文件缺失 / 损坏时保持默认 standard）。 */
-function restorePermission(): void {
-  try {
-    if (!existsSync(permissionStorePath())) return
-    const parsed = JSON.parse(readFileSync(permissionStorePath(), 'utf-8')) as {
-      permission?: unknown
-    }
-    if (
-      parsed?.permission === 'readonly' ||
-      parsed?.permission === 'standard' ||
-      parsed?.permission === 'full'
-    ) {
-      sandboxPolicy.setPermission(parsed.permission)
-    }
-  } catch (e) {
-    console.warn('[sandbox] 档位恢复失败，沿用默认档位:', e)
-  }
-}
+// 沙箱可配置项（确认框等待时长）与档位持久化已并入 `sandbox/policy.ts`：
+// 档位、超时、授权清单本来就是同一份用户决策，分三个文件落盘意味着可以出现
+// 「档位已切、授权没清」的半更新状态，启动还要读三次。
 
 // ── 文件改动追踪（任务结束显示"n 个文件已更改"+diff） ───────────────────────
 // conversationId → (绝对路径 → {修改前, 修改后, 记录时的沙箱根})。只追踪显式写入
@@ -919,12 +865,12 @@ async function authorize(
   checks: ScopeCheck[],
   window: BrowserWindow | null
 ): Promise<string[]> {
-  const perm = sandboxPolicy.permission
+  // 文件访问是**本地**的边界：只读时读写命令一律拒。与后端审批强度无关。
+  const fileAccess = getFileAccess()
 
-  // readonly：read 之外的任何操作（无论是否在范围内）一律拒绝。
-  if (perm === 'readonly' && checks.some((c) => c.kind !== 'read')) {
+  if (fileAccess === 'readonly' && checks.some((c) => c.kind !== 'read')) {
     throw new Error(
-      '当前为「只读」权限，AI 不能修改文件或执行命令。请到输入框底部升级权限。'
+      '当前为「只读」权限，AI 不能修改文件或执行命令。请在「设置 → 权限」或输入框底部切换。'
     )
   }
 
@@ -953,20 +899,27 @@ async function authorize(
   const soft = violations.filter((v) => v.check.uncertain)
 
   if (hard.length > 0) {
-    // readonly：越界一律拒。只读档没有「可授权的空间」，问了也没意义。
-    if (perm === 'readonly') {
+    // 只读档：越界一律拒。只读没有「可授权的空间」，问了也没意义。
+    if (fileAccess === 'readonly') {
       const v = hard[0]
       throw new Error(v.check.denyMessage ?? v.res.error ?? '文件超出沙箱范围')
     }
     // standard / full：越界改为「问一次」而不是直接拒。
     // 实际工作中访问工作目录外是常态（看日志、读全局配置、跨项目引用），
     // 一律硬拒会把用户卡死；改为把目标和风险摆出来，由用户决定。
-    // 同意后本会话记住这个根，避免连续操作被反复打断。
-    if (!sandboxPolicy.escapeGrantedRoots.has(normalizeForCompare(root))) {
+    //
+    // 关键改动：**按操作类型授权**。旧实现按 root 记一个布尔值——用户为了
+    // 「读一眼目录外的日志」点一次允许，该目录下的写与命令也一起被放行，
+    // 粒度粗到弹框文案都不敢写清楚。现在只授予本次真的出现过的类型。
+    const neededKinds = Array.from(new Set(hard.map((v) => v.check.kind as SandboxOpKind)))
+    const missingKinds = neededKinds.filter((k) => !hasGrant(root, k))
+    if (missingKinds.length > 0) {
+      const pendingHard = hard.filter((v) => missingKinds.includes(v.check.kind as SandboxOpKind))
       const confirmed = await confirmEscape(
         window,
-        hard.map((v) => ({ kind: v.check.kind, target: v.check.target })),
-        perm
+        pendingHard.map((v) => ({ kind: v.check.kind, target: v.check.target })),
+        getApprovalPolicy(),
+        missingKinds
       )
       if (!confirmed) {
         throw new Error(
@@ -975,28 +928,28 @@ async function authorize(
             `或请用户把工作目录切换到该路径后重试。`
         )
       }
-      sandboxPolicy.escapeGrantedRoots.add(normalizeForCompare(root))
+      addGrant(root, missingKinds)
     }
   }
 
   if (soft.length > 0) {
     // 本会话已拒绝过的目标：直接拒，不再弹框（模型常见行为是原样重试）
-    const deniedBefore = soft.find((v) => sandboxPolicy.deniedUncertain.has(v.check.target))
+    const deniedBefore = soft.find((v) => uncertainMemory.denied.has(v.check.target))
     if (deniedBefore) {
       throw new Error(uncertainRejectionMessage(deniedBefore.check.target, 'denied-before'))
     }
     // 同一目标在本会话确认过就不再问：一条长命令里常有多个变量，逐条弹窗没法用。
-    const pending = soft.filter((v) => !sandboxPolicy.confirmedUncertain.has(v.check.target))
+    const pending = soft.filter((v) => !uncertainMemory.confirmed.has(v.check.target))
     if (pending.length > 0) {
       const ok = await confirmUncertain(
         window,
         pending.map((v) => v.check.target)
       )
       if (!ok) {
-        for (const v of pending) sandboxPolicy.deniedUncertain.add(v.check.target)
+        for (const v of pending) uncertainMemory.denied.add(v.check.target)
         throw new Error(uncertainRejectionMessage(pending[0].check.target, 'cancelled'))
       }
-      for (const v of pending) sandboxPolicy.confirmedUncertain.add(v.check.target)
+      for (const v of pending) uncertainMemory.confirmed.add(v.check.target)
     }
   }
 
@@ -1005,7 +958,7 @@ async function authorize(
 
 /** 确认框的等待时长（毫秒），取用户配置（默认 120 秒，设置页可改）。 */
 function confirmTimeoutMs(): number {
-  return sandboxSettings.confirmTimeoutSec * 1000
+  return getConfirmTimeoutSec() * 1000
 }
 
 /**
@@ -1032,6 +985,17 @@ function uncertainRejectionMessage(
 }
 
 /**
+ * 取发起操作的 webContents。拿不到就**按拒绝处理**。
+ *
+ * 刻意不回落到 `BrowserWindow.getFocusedWindow()`：焦点窗口可能是另一个会话，
+ * 把 A 会话的越界确认摆到 B 会话上，用户会在错误的上下文里做授权决定。
+ * 没有可信的宿主窗口，就不该产生授权。
+ */
+function requestingContents(window: BrowserWindow | null): Electron.WebContents | null {
+  return window?.webContents ?? null
+}
+
+/**
  * 确认「静态无法校验的命令」。
  *
  * 与 confirmEscape 的区别：那个是「确知越界，问你要不要越」，这个是「工具看不懂，
@@ -1041,71 +1005,40 @@ async function confirmUncertain(
   window: BrowserWindow | null,
   targets: string[]
 ): Promise<boolean> {
-  const detail = targets.map((t) => `无法校验的目标：${t}`).join('\n')
-  const win = window ?? BrowserWindow.getFocusedWindow()
-  const opts: Electron.MessageBoxOptions = {
-    type: 'question',
-    title: '无法静态校验的命令',
-    message: '这条命令含有变量展开或内联脚本，工具无法确认它只访问工作目录内的文件',
-    detail:
-      `${detail}\n\n` +
-      '允许后会照常执行；如果上面出现你不认识的路径，请选择取消。\n' +
-      `本会话内同一目标不再重复询问；${sandboxSettings.confirmTimeoutSec} 秒内未操作将自动取消（设置 → 权限与确认 可改）。`,
-    buttons: ['允许执行', '取消'],
-    defaultId: 1,
-    cancelId: 1
-  }
-  const shown = win
-    ? dialog.showMessageBox(win, opts)
-    : dialog.showMessageBox(opts)
-  const result = await Promise.race([
-    shown,
-    new Promise<Electron.MessageBoxReturnValue>((resolve) => {
-      setTimeout(
-        () => resolve({ response: 1, checkboxChecked: false }),
-        confirmTimeoutMs()
-      )
-    })
-  ])
-  return result.response === 0
+  return askConfirm(requestingContents(window), {
+    id: newConfirmId(),
+    reason: 'uncertain',
+    targets: targets.map((t) => ({ kind: 'command' as const, target: t })),
+    grantKinds: [],
+    timeoutMs: confirmTimeoutMs()
+  })
 }
 
 /**
- * 越界操作的确认对话框。
- * 一次可列出多条越界目标；同意后由调用方记住授权（本会话不再询问）。
+ * 越界操作的确认。
  *
- * `perm` 只影响文案：standard 下用户并没有主动选择「完全访问」，
- * 不能拿 full 的说法去吓人，否则每次都得先解释一遍档位。
+ * @param grantKinds 允许后要写入授权的操作类型。**只传本次缺失的那些**：
+ *                   已经授权过的类型不再重复授予，也不在弹框里重复罗列。
+ * @param approval   只影响文案：审批策略是「全部免确认」时，用户有权知道
+ *                   "免掉的只是后端逐次审批，越界仍会在这里问"。
  */
 async function confirmEscape(
   window: BrowserWindow | null,
   violations: { kind: OpKind; target: string }[],
-  perm: SandboxPermission = 'full'
+  approval: ApprovalPolicy = 'danger-only',
+  grantKinds: SandboxOpKind[] = []
 ): Promise<boolean> {
-  const detail = violations
-    .map((v) => {
-      const label =
-        v.kind === 'write' ? '写入文件' : v.kind === 'command' ? '执行命令' : '读取文件'
-      return `${label}：${v.target}`
-    })
-    .join('\n')
-  const win = window ?? BrowserWindow.getFocusedWindow()
-  const opts: Electron.MessageBoxOptions = {
-    type: 'warning',
-    title: '越界操作确认',
-    message:
-      perm === 'full'
-        ? '「完全访问」模式下 AI 请求访问工作目录之外'
-        : 'AI 请求访问工作目录之外的路径',
-    detail: `${detail}\n\n允许后本会话不再询问；拒绝则这次操作不会执行。`,
-    buttons: ['允许（本会话不再询问）', '拒绝'],
-    defaultId: 1,
-    cancelId: 1
-  }
-  const result = win
-    ? await dialog.showMessageBox(win, opts)
-    : await dialog.showMessageBox(opts)
-  return result.response === 0
+  return askConfirm(requestingContents(window), {
+    id: newConfirmId(),
+    reason: 'escape',
+    targets: violations.map((v) => ({ kind: v.kind, target: v.target })),
+    grantKinds,
+    timeoutMs: confirmTimeoutMs(),
+    note:
+      approval === 'never'
+        ? '当前审批策略为「全部免确认」。它免掉的是后端逐次审批，越界访问仍会在这里确认。'
+        : undefined
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1458,7 +1391,8 @@ async function handleSetProject(
   // 此处只更新界面选择；后台会话已绑定的根不受影响。
   if (!path || !path.trim()) {
     userSelectedRoot = null
-    sandboxPolicy.resetGrant()
+    revokeAllGrants()
+    uncertainMemory.reset()
     return { ok: true, projectPath: null }
   }
   const res = await validateUserRoot(path)
@@ -1469,8 +1403,37 @@ async function handleSetProject(
   }
   userSelectedRoot = res.root
   // 换了工作目录：旧的越界授权不再适用，重新起算。
-  sandboxPolicy.resetGrant()
+  revokeAllGrants()
+  uncertainMemory.reset()
   return { ok: true, projectPath: userSelectedRoot }
+}
+
+/**
+ * 「放宽」类权限变更的原生确认。
+ *
+ * <p>与 {@link handleSetPermission} 同一条信任线：渲染层的点击可能被攻破方伪造，
+ * 系统对话框上的点击不行。所以**任何**「以后不用再问」的入口都必须过这里 ——
+ * 切到可写、切到免审批、加一条 allow 规则。少一道，那条通道就成了绕过提权的后门。</p>
+ *
+ * <p>收紧方向（→ 只读、→ 需要审批、删规则）一律不确认：用户不会因为把权限
+ * 收得更紧而受害，多弹一个框只会让人不敢收。</p>
+ */
+async function confirmElevation(
+  event: Electron.IpcMainInvokeEvent,
+  detail: string
+): Promise<boolean> {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  const opts: Electron.MessageBoxOptions = {
+    type: 'warning',
+    title: '权限变更确认',
+    message: '放宽 AI 的操作权限？',
+    detail,
+    buttons: ['允许', '取消'],
+    defaultId: 1,
+    cancelId: 1
+  }
+  const result = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
+  return result.response === 0
 }
 
 /**
@@ -1487,34 +1450,35 @@ async function handleSetPermission(
   level: SandboxPermission
 ): Promise<{ ok: boolean; permission: SandboxPermission }> {
   if (level !== 'readonly' && level !== 'standard' && level !== 'full') {
-    return { ok: false, permission: sandboxPolicy.permission }
+    return { ok: false, permission: getLegacyPermission() }
   }
 
-  // 升级到 full：主进程原生确认（拒绝则保持当前档位不变）。
-  if (level === 'full' && sandboxPolicy.permission !== 'full') {
-    const win = BrowserWindow.fromWebContents(event.sender)
-    const opts: Electron.MessageBoxOptions = {
-      type: 'warning',
-      title: '沙箱级别确认',
-      message: '允许切换到「完全访问」模式？',
-      detail:
-        '该模式下 AI 可读写工作目录之外的文件、在工作目录外执行命令' +
-        '（首次越界时仍会逐次弹窗确认）。确认切换吗？',
-      buttons: ['允许', '取消'],
-      defaultId: 1,
-      cancelId: 1
-    }
-    const result = win
-      ? await dialog.showMessageBox(win, opts)
-      : await dialog.showMessageBox(opts)
-    if (result.response !== 0) {
-      return { ok: false, permission: sandboxPolicy.permission }
-    }
+  // 任何**放宽**都要原生确认，不只是 full。
+  //
+  // 旧实现只在升到 full 时确认，于是 `readonly → standard`（= 放开写文件）是一次
+  // 静默的提权：渲染层被攻破后调一次 IPC 就能写盘，而 full 那条路反而有弹窗挡着。
+  // 现在两维都检查：写权限放开、审批强度放开，各自都要过系统对话框。
+  const split = splitLegacyPermission(level)
+  const wideningAccess = split.fileAccess === 'write' && getFileAccess() === 'readonly'
+  const wideningApproval =
+    split.approvalPolicy === 'never' && getApprovalPolicy() !== 'never'
+  if (wideningAccess || wideningApproval) {
+    const lines: string[] = []
+    if (wideningAccess) lines.push('· 允许修改工作目录内的文件、执行命令')
+    if (wideningApproval) lines.push('· 敏感工具不再逐次请求后端审批')
+    const ok = await confirmElevation(
+      event,
+      `${lines.join('\n')}\n\n访问工作目录之外时仍会逐次请你确认。`
+    )
+    if (!ok) return { ok: false, permission: getLegacyPermission() }
   }
 
-  sandboxPolicy.setPermission(level)
-  persistPermission(sandboxPolicy.permission)
-  return { ok: true, permission: sandboxPolicy.permission }
+  const before = getLegacyPermission()
+  // 三档在这里被映射到「文件访问 + 审批强度」两维；落盘与收紧时清空授权都在 policy 内部。
+  setLegacyPermission(level)
+  // 命令扫描的「已确认/已拒绝」记忆按档位复位：换了信任级别，旧结论不再适用。
+  if (before !== getLegacyPermission()) uncertainMemory.reset()
+  return { ok: true, permission: getLegacyPermission() }
 }
 
 // ---------------------------------------------------------------------------
@@ -2463,7 +2427,9 @@ export async function authorizeReadPathForConversation(
   }
   const absPath = resolveInProject(root, target)
   const res = await checkPathInScope(root, absPath, 'read')
-  if (res.error === null || sandboxPolicy.permission === 'full') {
+  // 越界只读是否放行只看「用户是否选择了完全访问」这一条旧语义，
+  // 不跟审批强度走：MCP 只读检索每次弹框会把用户淹没。
+  if (res.error === null || getLegacyPermission() === 'full') {
     // 一并带出本次用的会话根：MCP 只读直出工具要把同一份根通过 Roots 协议推给
     // server（否则 server 侧按它自己的根判定，会拒绝我们已放行的路径）。
     return { ok: true, resolvedPath: res.safePath, root }
@@ -2508,33 +2474,130 @@ export function registerFileHandlers(): void {
   // 查询当前档位（权威值）：启动时渲染层用它对齐 UI，避免把已确认过的 full
   // 档位再推一遍、重复弹原生确认框。
   ipcMain.handle(IPC_CHANNELS.GET_PERMISSION, () => ({
-    permission: sandboxPolicy.permission
+    permission: getLegacyPermission()
   }))
 
-  // 沙箱设置：确认框等待时长（设置 → 权限与确认 读写）。
-  // 一并返回上下限，省得渲染层再硬编码一份范围。
-  ipcMain.handle(IPC_CHANNELS.GET_SANDBOX_SETTINGS, () => ({
-    confirmTimeoutSec: sandboxSettings.confirmTimeoutSec,
-    minConfirmTimeoutSec: MIN_CONFIRM_TIMEOUT_SEC,
-    maxConfirmTimeoutSec: MAX_CONFIRM_TIMEOUT_SEC
-  }))
+  // 沙箱设置：确认框等待时长。旧通道保留（输入框等仍在用），实现已切到 policy。
+  ipcMain.handle(IPC_CHANNELS.GET_SANDBOX_SETTINGS, () => {
+    const s = getPolicyStatus()
+    return {
+      confirmTimeoutSec: s.confirmTimeoutSec,
+      minConfirmTimeoutSec: s.minConfirmTimeoutSec,
+      maxConfirmTimeoutSec: s.maxConfirmTimeoutSec
+    }
+  })
   ipcMain.handle(
     IPC_CHANNELS.SET_SANDBOX_SETTINGS,
     (_event, patch: unknown): { confirmTimeoutSec: number } => {
+      let next = getConfirmTimeoutSec()
       if (typeof patch === 'object' && patch !== null) {
         const p = patch as { confirmTimeoutSec?: unknown }
         if (p.confirmTimeoutSec !== undefined) {
-          sandboxSettings.confirmTimeoutSec = clampConfirmTimeout(p.confirmTimeoutSec)
-          persistSandboxSettings()
+          next = setPolicyConfirmTimeout(p.confirmTimeoutSec)
         }
       }
-      return { confirmTimeoutSec: sandboxSettings.confirmTimeoutSec }
+      return { confirmTimeoutSec: next }
     }
   )
 
-  // 启动自恢复上次档位与设置（在窗口创建前，渲染层首次查询即得权威值）。
-  restorePermission()
-  loadSandboxSettings()
+  // ── 权限中心 ────────────────────────────────────────────────────────────
+  // 一次拿全：设置页不该发三个 IPC 再自己拼，那样必然出现「档位已变、授权清单还是旧的」。
+  ipcMain.handle(IPC_CHANNELS.GET_SANDBOX_STATUS, () => ({
+    ...getPolicyStatus(),
+    // 后端审批超时是服务端配置（llm_Server 的 agent.approval.timeout-seconds），
+    // 客户端只读展示——把它显示出来，用户才不会以为本机那个值能管到后端。
+    backendApprovalTimeoutSec: BACKEND_APPROVAL_TIMEOUT_SEC
+  }))
+
+  ipcMain.handle(
+    IPC_CHANNELS.REVOKE_GRANT,
+    (_event, root: unknown, kinds: unknown): { grants: ReturnType<typeof listGrants> } => {
+      if (typeof root !== 'string' || !root.trim()) return { grants: listGrants() }
+      const clean = Array.isArray(kinds)
+        ? kinds.filter(
+            (k): k is SandboxOpKind => k === 'read' || k === 'write' || k === 'command'
+          )
+        : undefined
+      return { grants: revokeGrant(root, clean) }
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.REVOKE_ALL_GRANTS, () => ({ grants: revokeAllGrants() }))
+
+  // ── 两维模型与自动批准规则 ──────────────────────────────────────────────
+  // 这两组通道都可能「放宽」权限，因此各自过 confirmElevation（原生确认）。
+  ipcMain.handle(IPC_CHANNELS.SET_SANDBOX_MODE, async (event, patch: unknown) => {
+    const p = (typeof patch === 'object' && patch !== null ? patch : {}) as {
+      fileAccess?: unknown
+      approvalPolicy?: unknown
+    }
+    const next: { fileAccess?: FileAccess; approvalPolicy?: ApprovalPolicy } = {}
+    if (p.fileAccess === 'readonly' || p.fileAccess === 'write') next.fileAccess = p.fileAccess
+    if (
+      p.approvalPolicy === 'strict' ||
+      p.approvalPolicy === 'danger-only' ||
+      p.approvalPolicy === 'never'
+    ) {
+      next.approvalPolicy = p.approvalPolicy
+    }
+    if (next.fileAccess === undefined && next.approvalPolicy === undefined) {
+      return { ok: false, status: getPolicyStatus() }
+    }
+
+    const wideningAccess = next.fileAccess === 'write' && getFileAccess() === 'readonly'
+    const wideningApproval =
+      next.approvalPolicy === 'never' && getApprovalPolicy() !== 'never'
+    if (wideningAccess || wideningApproval) {
+      const lines: string[] = []
+      if (wideningAccess) lines.push('· 允许修改工作目录内的文件、执行命令')
+      if (wideningApproval) lines.push('· 敏感工具不再逐次请求后端审批')
+      const ok = await confirmElevation(
+        event,
+        `${lines.join('\n')}\n\n访问工作目录之外时仍会逐次请你确认。`
+      )
+      if (!ok) return { ok: false, status: getPolicyStatus() }
+    }
+
+    const before = getLegacyPermission()
+    const status = setMode(next)
+    if (before !== status.permission) uncertainMemory.reset()
+    return { ok: true, status }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPSERT_RULE,
+    async (event, rule: unknown): Promise<{ ok: boolean; rules: ApprovalRule[] }> => {
+      const r = (typeof rule === 'object' && rule !== null ? rule : {}) as {
+        tool?: unknown
+        action?: unknown
+      }
+      if (typeof r.tool !== 'string' || !r.tool.trim()) return { ok: false, rules: listRules() }
+      if (r.action !== 'allow' && r.action !== 'deny') return { ok: false, rules: listRules() }
+      // deny 是收紧，直接落；allow 会跳过审批，必须过原生确认。
+      if (r.action === 'allow') {
+        const ok = await confirmElevation(
+          event,
+          `· 以后调用 ${r.tool.trim()} 时不再逐次请求审批\n\n` +
+            `这条规则只减少打扰，不会扩大 AI 能访问的路径范围。`
+        )
+        if (!ok) return { ok: false, rules: listRules() }
+      }
+      return { ok: true, rules: upsertRule({ tool: r.tool.trim(), action: r.action }) }
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.REMOVE_RULE, (_event, tool: unknown) => {
+    if (typeof tool !== 'string') return { rules: listRules() }
+    return { rules: removeRule(tool) }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CLEAR_RULES, () => ({ rules: clearRules() }))
+
+  // 渲染层回传确认结果（app 内确认框）。
+  registerSandboxConfirmIpc()
+
+  // 启动自恢复档位/超时/授权（在窗口创建前，渲染层首次查询即得权威值）。
+  loadSandboxPolicy()
   // 按轮的文件快照 IPC（只在本机读写，不上传）
   registerFileTurnSnapshotHandlers()
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
