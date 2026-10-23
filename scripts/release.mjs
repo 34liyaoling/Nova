@@ -11,6 +11,7 @@
 // 环境变量：
 //   NOVA_SSH_KEY   私钥路径，默认 C:/Users/LiKang/Downloads/_Nova.pem
 //   NOVA_SSH_HOST  目标主机，默认 root@112.124.32.185
+//   NOVA_UPDATE_KEY 更新签名私钥路径，默认 scripts/.update-keys/private.pem
 //
 // 设计要点（见 docs 里 update 系统设计 §5.1 的发布顺序）：
 //   1. 安装包与 blockmap 先传（对用户无感知），最后才切 latest.yml —— 中途失败不会让
@@ -32,7 +33,8 @@ const UPDATE_BASE = 'https://dl.thenova.fun/updates/win/stable'
 const REMOTE_UPDATE_DIR = '/var/www/nova-updates/updates/win/stable'
 const REMOTE_SITE_DIR = '/opt/nova/website/dist'
 const REMOTE_SITE_DOWNLOAD_DIR = `${REMOTE_SITE_DIR}/downloads`
-const PRIVATE_KEY = join(root, 'scripts', '.update-keys', 'private.pem')
+// 私钥默认放打包机本地；本机私钥只在 U 盘上，用 NOVA_UPDATE_KEY 指过去，不复制任何副本
+const PRIVATE_KEY = process.env.NOVA_UPDATE_KEY ?? join(root, 'scripts', '.update-keys', 'private.pem')
 const POLICY_BASELINE = join(root, 'deploy', 'policy.json')
 
 // ── 参数 ────────────────────────────────────────────────────────────────────

@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.3",
+  "latestVersion": "1.0.4",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.3",
-    "title": "1.0.3 版本发布",
-    "body": "修复：服务不可用或余额不足时不再跳入空对话；修复 MCP 检索工具的工作目录越界问题。",
-    "url": "https://www.thenova.fun/release-notes/1.0.3"
+    "id": "rel-1.0.4",
+    "title": "1.0.4 版本发布",
+    "body": "修复：沙箱命令路径校验误伤正常脚本、静态不可确定的命令改为确认一次；越界访问改为逐次审批；会话列表被路径分词拆组、空态首条消息发送失败丢草稿。新增：沙箱设置面板（确认超时可配、长输出截断）、侧栏更新提示条。优化：文件变更只记本轮产出，用量明细提示不再被窗口裁切。",
+    "url": "https://www.thenova.fun/release-notes/1.0.4"
   }
 }
