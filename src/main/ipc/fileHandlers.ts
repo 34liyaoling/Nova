@@ -265,17 +265,27 @@ const sandboxPolicy = {
    * 权限不该被放大成整棵树。
    */
   confirmedUncertain: new Set<string>(),
+  /**
+   * 本会话被拒绝过的「静态不确定目标」。
+   *
+   * 为什么要记：模型被拒后最常见的行为是**原样重试**，不记就会反复弹同一个框，
+   * 用户被迫一次次点「取消」。记下后同一目标直接拒，并在错误里告诉模型该怎么改写。
+   * 误点取消也能恢复：切换权限档位或更换工作目录都会清空本集合。
+   */
+  deniedUncertain: new Set<string>(),
   /** 切档位：变了才复位授权（同档位重发不清，避免误清热重载时的授权）。 */
   setPermission(level: SandboxPermission): void {
     if (level === this.permission) return
     this.permission = level
     this.escapeGrantedRoots.clear()
     this.confirmedUncertain.clear()
+    this.deniedUncertain.clear()
   },
   /** 工作目录变更后重新起算授权。 */
   resetGrant(): void {
     this.escapeGrantedRoots.clear()
     this.confirmedUncertain.clear()
+    this.deniedUncertain.clear()
   }
 }
 
@@ -892,6 +902,11 @@ async function authorize(
   }
 
   if (soft.length > 0) {
+    // 本会话已拒绝过的目标：直接拒，不再弹框（模型常见行为是原样重试）
+    const deniedBefore = soft.find((v) => sandboxPolicy.deniedUncertain.has(v.check.target))
+    if (deniedBefore) {
+      throw new Error(uncertainRejectionMessage(deniedBefore.check.target, 'denied-before'))
+    }
     // 同一目标在本会话确认过就不再问：一条长命令里常有多个变量，逐条弹窗没法用。
     const pending = soft.filter((v) => !sandboxPolicy.confirmedUncertain.has(v.check.target))
     if (pending.length > 0) {
@@ -900,13 +915,45 @@ async function authorize(
         pending.map((v) => v.check.target)
       )
       if (!ok) {
-        throw new Error('用户取消了无法静态校验的命令：' + pending[0].check.target)
+        for (const v of pending) sandboxPolicy.deniedUncertain.add(v.check.target)
+        throw new Error(uncertainRejectionMessage(pending[0].check.target, 'cancelled'))
       }
       for (const v of pending) sandboxPolicy.confirmedUncertain.add(v.check.target)
     }
   }
 
   return results.map((r) => r.safePath)
+}
+
+/**
+ * 确认框最长等待时长。
+ *
+ * 没有超时的话，窗口在后台、或用户没注意时，这条命令会永远挂着 ——
+ * 用户看到的现象是「AI 卡住不动」，比直接失败更难排查。
+ */
+const UNCERTAIN_CONFIRM_TIMEOUT_MS = 120_000
+
+/**
+ * 「静态不确定的命令」被拒时回给模型的话术。
+ *
+ * 关键不是告诉它「被拒了」，而是告诉它**下一步该怎么改写**：
+ * 只说「用户取消了」，模型最常见的反应是原样重试，用户就会反复看到同一个弹窗。
+ */
+function uncertainRejectionMessage(
+  target: string,
+  reason: 'cancelled' | 'denied-before'
+): string {
+  const head =
+    reason === 'cancelled'
+      ? `命令未执行：用户取消了无法静态校验的目标「${target}」。`
+      : `命令未执行：目标「${target}」在本会话中已被拒绝过，不再重复询问。`
+  return (
+    `${head}\n` +
+    `请换一种写法，不要原样重试：\n` +
+    `1) 读写文件优先用 read_file / write_file / edit_file 工具，并传明确的路径；\n` +
+    `2) 命令里把变量展开、循环变量或内联脚本换成显式路径（例如把 $f 换成具体文件名）；\n` +
+    `3) 确实需要这条命令时，先向用户说明它要访问哪些路径、为什么，再请用户确认。`
+  )
 }
 
 /**
@@ -928,14 +975,23 @@ async function confirmUncertain(
     detail:
       `${detail}\n\n` +
       '允许后会照常执行；如果上面出现你不认识的路径，请选择取消。\n' +
-      '本会话内同一目标不再重复询问。',
+      '本会话内同一目标不再重复询问；取消后同一目标本次会话不再询问。',
     buttons: ['允许执行', '取消'],
     defaultId: 1,
     cancelId: 1
   }
-  const result = win
-    ? await dialog.showMessageBox(win, opts)
-    : await dialog.showMessageBox(opts)
+  const shown = win
+    ? dialog.showMessageBox(win, opts)
+    : dialog.showMessageBox(opts)
+  const result = await Promise.race([
+    shown,
+    new Promise<Electron.MessageBoxReturnValue>((resolve) => {
+      setTimeout(
+        () => resolve({ response: 1, checkboxChecked: false }),
+        UNCERTAIN_CONFIRM_TIMEOUT_MS
+      )
+    })
+  ])
   return result.response === 0
 }
 
@@ -1892,7 +1948,10 @@ async function handleRunCommand(
             ? {
                 target: f.target,
                 kind: 'command',
-                denyMessage: `命令被拒绝：包含沙箱范围外的路径 ${f.target}`
+                denyMessage:
+                  `命令被拒绝：包含沙箱范围外的路径「${f.target}」。` +
+                  `只能访问当前工作目录内的文件，请改用目录内的相对路径；` +
+                  `读文件也可改用 read_file 工具并传相对路径。`
               }
             : {
                 // 静态推不出来（shell 变量展开 / 内联脚本里的绝对路径）：
