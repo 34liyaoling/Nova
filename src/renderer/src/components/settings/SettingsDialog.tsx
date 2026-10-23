@@ -1,4 +1,4 @@
-import { useState, type ComponentType, type ReactElement } from 'react'
+import { useEffect, useState, type ComponentType, type ReactElement } from 'react'
 import { RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { Modal } from '@/components/ui'
 import { cn } from '@/utils/cn'
@@ -30,7 +30,7 @@ const SECTIONS: SettingsSection[] = [
   },
   {
     id: 'sandbox',
-    label: '权限与确认',
+    label: '权限',
     icon: ShieldCheck,
     render: () => <SandboxSettingsPanel />
   },
@@ -45,11 +45,20 @@ const SECTIONS: SettingsSection[] = [
 export interface SettingsDialogProps {
   isOpen: boolean
   onClose: () => void
+  /** 打开时定位的分区 id（聊天输入框的「权限设置…」入口会传 'sandbox'）。 */
+  initialSection?: string
 }
 
 /** 设置容器 —— 左栏为分类导航，右侧为对应设置页。 */
-export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
-  const [active, setActive] = useState('models')
+export function SettingsDialog({ isOpen, onClose, initialSection }: SettingsDialogProps) {
+  const [active, setActive] = useState(initialSection ?? 'models')
+
+  // 每次打开都按入口定位：入口可能来自侧栏（默认分区）或输入框（权限分区）。
+  // 不用 key 重挂载，是因为用户切过分区后关闭再打开，应回到入口指定的那一页。
+  useEffect(() => {
+    if (isOpen) setActive(initialSection ?? 'models')
+  }, [isOpen, initialSection])
+
   const section = SECTIONS.find((s) => s.id === active) ?? SECTIONS[0]
 
   return (

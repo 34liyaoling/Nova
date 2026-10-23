@@ -118,12 +118,19 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   )
 
   const decide = useCallback(
-    async (approved: boolean) => {
+    async (approved: boolean, remember?: 'always') => {
       if (!pendingApproval?.toolCallId) return
       setSubmitting(true)
       try {
-        await submitApproval(conversationId, pendingApproval.toolCallId, approved)
-        showToast(approved ? 'success' : 'info', approved ? '已允许本次操作' : '已拒绝本次操作')
+        await submitApproval(conversationId, pendingApproval.toolCallId, approved, undefined, remember)
+        showToast(
+          approved ? 'success' : 'info',
+          remember === 'always'
+            ? '已允许：本轮内这个工具不再询问'
+            : approved
+              ? '已允许本次操作'
+              : '已拒绝本次操作'
+        )
         setSettled({ approved, action })
       } catch {
         showToast('error', '提交授权结果失败，请重试')
@@ -246,6 +253,11 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
           <span className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground sm:flex">
             <Loader2 className="h-3 w-3 animate-spin" />
             等待中
+            {pendingApproval.timeoutSeconds ? (
+              <span className="text-muted-foreground/70">
+                · 最多 {Math.round(pendingApproval.timeoutSeconds / 60)} 分钟
+              </span>
+            ) : null}
           </span>
         ) : null}
       </div>
@@ -271,7 +283,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
       ) : null}
 
       {/* ── 操作 ── */}
-      <div className="mt-3 flex items-center justify-end gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <Button
           variant="outline"
           size="sm"
@@ -280,6 +292,17 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
           onClick={() => void decide(false)}
         >
           拒绝
+        </Button>
+        {/* 「本轮内允许」：一条任务里同一个工具常要连续调十几次，逐个点允许没有意义，
+            最后用户只会盲点。后端只记到本轮（跨轮规则在「设置 → 权限」里配），
+            所以文案必须写清「本轮」，不能写成「永远」——那会让人以为永久生效。 */}
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={submitting}
+          onClick={() => void decide(true, 'always')}
+        >
+          本轮内允许
         </Button>
         {/* 高风险操作里「允许」是唯一会造成不可逆后果的动作，用破坏色把它和常规确认区分开 ——
             卡片边框、图标、徽章已经是红的，按钮不跟上反而显得这条提示只是装饰。 */}

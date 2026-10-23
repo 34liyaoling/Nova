@@ -21,6 +21,7 @@ import {
   Paperclip,
   AlertTriangle,
   Image as ImageIcon,
+  Settings2,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { ActiveFile, AttachmentFile, ImageAttachment } from '@shared/types'
@@ -31,7 +32,7 @@ import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
 import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
-import { Dropdown, showToast } from '@/components/ui'
+import { Dropdown, showToast, type DropdownItem } from '@/components/ui'
 
 export interface ChatInputProps {
   conversationId: number
@@ -78,6 +79,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const projectPath = useWorkspaceStore((s) => s.projectPath)
   const sandboxLevel = useWorkspaceStore((s) => s.sandboxLevel)
   const setSandboxLevel = useWorkspaceStore((s) => s.setSandboxLevel)
+  const openSettings = useWorkspaceStore((s) => s.openSettings)
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
   const getClientTools = useWorkspaceStore((s) => s.getClientTools)
 
@@ -669,14 +671,24 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     onClick: () => setModel(m.id),
   }))
 
-  const accessItems = ACCESS_OPTIONS.map((opt) => ({
-    label: opt.label,
-    onClick: () => setSandboxLevel(opt.key as typeof sandboxLevel),
-    icon:
-      sandboxLevel === opt.key ? (
-        <ShieldCheck className="h-4 w-4 text-primary" />
-      ) : undefined,
-  }))
+  const accessItems: DropdownItem[] = [
+    ...ACCESS_OPTIONS.map((opt) => ({
+      label: opt.label,
+      onClick: () => setSandboxLevel(opt.key as typeof sandboxLevel),
+      icon:
+        sandboxLevel === opt.key ? (
+          <ShieldCheck className="h-4 w-4 text-primary" />
+        ) : undefined,
+    })),
+    // 快捷切换只覆盖三个常用组合；完整设置（两维、规则、已授权）在设置页。
+    // 不加这个入口，用户就找不到「已记住的授权」在哪撤销。
+    { label: '', onClick: () => {}, separator: true },
+    {
+      label: '权限设置…',
+      icon: <Settings2 className="h-4 w-4" />,
+      onClick: () => openSettings('sandbox'),
+    },
+  ]
 
   return (
     // 底色跟随正文画布（bg-card）：此前铺的是 bg-background，比画布沉一档，在画布

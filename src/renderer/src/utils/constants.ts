@@ -169,7 +169,14 @@ export const CLIENT_TOOLS = [
   }
 ]
 
-// Tools that require user approval
+/**
+ * UI 上标为「高风险」的工具（审批卡红框 / 破坏色按钮）。
+ *
+ * <p><b>这不是审批口径</b>：哪个工具需要人工审批由后端按 `approvalPolicy` + 规则表
+ * 判定（见 `UnifiedStreamService.toolRequiresApproval`）。`danger-only` 策略下
+ * write_file / edit_file 其实**不**弹审批卡，但它们写盘仍有风险，所以在这里保留红色
+ * 强调。别拿这张表当安全判断，它只决定视觉。</p>
+ */
 export const DANGEROUS_TOOLS = ['delete_file', 'run_command', 'write_file', 'edit_file']
 
 // Routes

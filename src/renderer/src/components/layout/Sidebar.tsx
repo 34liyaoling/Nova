@@ -48,7 +48,12 @@ export function Sidebar() {
   // 账户区不再承载登录：未登录时这里连账号项都不渲染，登录入口只在正文画布上
   // （未登录时 <ChatView /> 被 <LoginPage /> 替换）。会话过期也不再弹框 ——
   // 登录态失效后画布自动变回登录页。
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  // 设置弹窗的开关放在 store：聊天输入框底部的「权限设置…」也要能唤起它，
+  // 并直接定位到权限分区。这里只负责渲染，不再持有局部状态。
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen)
+  const settingsSection = useWorkspaceStore((s) => s.settingsSection)
+  const openSettings = useWorkspaceStore((s) => s.openSettings)
+  const closeSettings = useWorkspaceStore((s) => s.closeSettings)
   // 钱包弹窗：用户菜单里的「钱包」入口打开；余额不足（402）时也会被全局事件唤起。
   const [walletOpen, setWalletOpen] = useState(false)
 
@@ -145,7 +150,7 @@ export function Sidebar() {
       // 设置入口：与主题同级，未登录也可打开（面板会给空态提示，不报错）。
       label: '设置',
       icon: <Settings className="h-4 w-4" />,
-      onClick: () => setSettingsOpen(true),
+      onClick: () => openSettings(),
     },
     ...(user
       ? ([
@@ -261,7 +266,11 @@ export function Sidebar() {
           />
 
           {/* 设置弹窗：模型参数等。 */}
-          <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+          <SettingsDialog
+            isOpen={settingsOpen}
+            onClose={closeSettings}
+            initialSection={settingsSection ?? undefined}
+          />
 
           {/* 钱包弹窗：余额 + 流水 + 充值。 */}
           <WalletDialog isOpen={walletOpen} onClose={() => setWalletOpen(false)} />

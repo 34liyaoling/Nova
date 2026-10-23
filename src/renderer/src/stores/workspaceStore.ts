@@ -36,6 +36,16 @@ export interface WorkspaceState {
    */
   searchOpen: boolean
 
+  /**
+   * 设置弹窗是否打开。放在 store 而不是 Sidebar 局部 state：
+   * 聊天输入框底部的「权限设置…」入口也要能唤起它，并直接定位到权限分区。
+   */
+  settingsOpen: boolean
+  /** 打开设置时要定位的分区 id（null = 默认分区）。 */
+  settingsSection: string | null
+  openSettings: (section?: string) => void
+  closeSettings: () => void
+
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
   /**
@@ -169,6 +179,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   theme: getInitialTheme(),
   sidebarCollapsed: getInitialSidebarCollapsed(),
   searchOpen: false,
+  settingsOpen: false,
+  settingsSection: null,
 
   reset: () => {
     ++systemsGeneration
@@ -301,22 +313,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   setSandboxLevel: (level) => {
+    // 乐观更新：下拉要立刻有反馈。但**结束态一律以主进程为准**回写。
     set({ sandboxLevel: level })
     localStorage.setItem(STORAGE_KEYS.SANDBOX_LEVEL, level)
-    if (window.nova?.isElectron) {
-      // 主进程升级到 full 会弹原生确认框。用户点「取消」时 ok=false —— 必须
-      // 回滚 UI 与持久化，否则界面显示 full 而主进程仍是 standard；下次启动
-      // 又以 full 去推、再弹一次，陷入「每次打开都问」的死循环。
-      void window.nova
-        .setSandboxPermission(level)
-        .then((res) => {
-          if (!res.ok && res.permission !== level) {
-            set({ sandboxLevel: res.permission })
-            localStorage.setItem(STORAGE_KEYS.SANDBOX_LEVEL, res.permission)
-          }
-        })
-        .catch(() => {})
-    }
+    if (!window.nova?.isElectron) return
+    void (async () => {
+      let authoritative: SandboxLevel = level
+      try {
+        // 主进程才是档位归属：放宽方向会弹原生确认，用户取消时返回旧值。
+        const res = await window.nova.setSandboxPermission(level)
+        authoritative = res.permission
+      } catch {
+        // IPC 失败（主进程未就绪等）：不能停在乐观值上 —— 界面显示「完全访问」
+        // 而后端按上报值免审批，就是一次静默的状态漂移。回读权威值兜底。
+        try {
+          authoritative = (await window.nova.getSandboxPermission()).permission
+        } catch {
+          authoritative = level === 'full' ? 'standard' : level
+        }
+      }
+      set({ sandboxLevel: authoritative })
+      localStorage.setItem(STORAGE_KEYS.SANDBOX_LEVEL, authoritative)
+    })()
   },
 
   adoptSandboxLevel: (level) => {
@@ -350,6 +368,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   openSearch: () => set({ searchOpen: true }),
 
   closeSearch: () => set({ searchOpen: false }),
+
+  openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null }),
+
+  closeSettings: () => set({ settingsOpen: false, settingsSection: null }),
 
   getClientTools: (): ToolDefinition[] =>
     // 固定的 6 个前端工具 + 运行期发现的 MCP 工具（未连接 server 时为空）。

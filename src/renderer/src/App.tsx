@@ -6,6 +6,7 @@ import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
 import { Modal, ToastContainer } from '@/components/ui'
 import { MandatoryUpdateOverlay } from '@/components/update/MandatoryUpdateOverlay'
+import { SandboxConfirmDialog } from '@/components/sandbox/SandboxConfirmDialog'
 import { useUpdateStore } from '@/stores/updateStore'
 import { cn } from '@/utils/cn'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -240,6 +241,11 @@ function MainApp(): JSX.Element {
 
       {/* Toast Notifications */}
       <ToastContainer />
+
+      {/* 越界 / 不可校验操作的确认框（替代主进程原生 MessageBox）：
+          挂在这里而不是某个页面内，因为它可能在任意页面（含登录页）被触发，
+          且必须是全局唯一实例 —— 主进程侧也是串行发请求的。 */}
+      <SandboxConfirmDialog />
 
       {/* 关窗确认：有任务在跑时拦截退出（见 onConfirmQuit 订阅） */}
       <Modal

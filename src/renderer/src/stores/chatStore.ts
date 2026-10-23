@@ -391,7 +391,9 @@ export interface ChatState {
     conversationId: number,
     toolCallId: string,
     approved: boolean,
-    data?: string
+    data?: string,
+    /** 'always' = 本轮内不再询问该工具（审批卡上的「本轮内允许」）。 */
+    remember?: 'always'
   ) => Promise<void>
 
   /** 重置某个会话的运行态（切分支 / 重发前用）。 */
@@ -1245,13 +1247,38 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 2. Build the request body
     // 技能元数据随本轮请求上传（客户端扫描本地技能目录，服务端不存储）；
     // 停用技能已在此被过滤掉。
+    //
+    // 权限快照**从主进程读**，不用渲染层 localStorage 里的值：后者只是 UI 记忆，
+    // 可能与权威状态漂移（切档位时用户点了取消、或在设置页改了另一维）。
+    // 后端按这份快照决定要不要审批 —— 漂一次就是一整轮工具调用要么被反复打断、
+    // 要么在没被授权的情况下静默放过。
+    let sandboxLevel = useWorkspaceStore.getState().sandboxLevel
+    let sandboxExtra: Pick<
+      SendMessageRequest,
+      'fileAccess' | 'approvalPolicy' | 'approvalRules'
+    > = {}
+    try {
+      const snap = await window.nova?.getSandboxStatus?.()
+      if (snap) {
+        sandboxLevel = snap.permission
+        sandboxExtra = {
+          fileAccess: snap.fileAccess,
+          approvalPolicy: snap.approvalPolicy,
+          approvalRules: snap.rules,
+        }
+      }
+    } catch {
+      // 读不到就退回 UI 值：不比旧行为更差，且本地 authorize 仍是实际边界。
+    }
+
     const body: SendMessageRequest = {
       content,
       mode: options?.mode,
       model: options?.model,
       tools: options?.tools,
       projectPath: effectiveProjectPath,
-      sandboxLevel: useWorkspaceStore.getState().sandboxLevel,
+      sandboxLevel,
+      ...sandboxExtra,
       activeFiles: options?.activeFiles,
       // 上行只带纯负载：previewUrl / size 这类本地字段不能跟着走
       //（previewUrl 与 dataBase64 体积相当，带上会把请求体白翻一倍）
@@ -1468,11 +1495,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // ──────────────────────────────────────────────────────────────────────
   // submitApproval
   // ──────────────────────────────────────────────────────────────────────
-  submitApproval: async (conversationId, toolCallId, approved, data) => {
+  submitApproval: async (conversationId, toolCallId, approved, data, remember) => {
     const req: ApprovalRequest = {
       toolCallId,
       approved,
       data,
+      ...(remember ? { remember } : {}),
     }
 
     await apiSubmitApproval(conversationId, req)
