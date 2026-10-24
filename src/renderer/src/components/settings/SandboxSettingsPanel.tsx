@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { Badge, Button, Input, SectionLabel, Spinner, showToast } from '@/components/ui'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { getAgentPolicy } from '@/services/policy'
 import type {
   SandboxApprovalPolicy,
   SandboxFileAccess,
@@ -74,8 +75,8 @@ const KIND_LABEL: Record<SandboxOpKind, string> = {
   command: '命令'
 }
 
-/** 快捷添加的常用规则：省得用户记工具名。 */
-const COMMON_RULES = ['run_command', 'delete_file']
+/** 快捷添加的常用规则：省得用户记工具名。必须是**真实存在**的工具名，否则加了永远不命中。 */
+const COMMON_RULES = ['run_command', 'write_file']
 
 function formatTime(iso: string): string {
   const d = new Date(iso)
@@ -96,6 +97,11 @@ export function SandboxSettingsPanel(): JSX.Element {
   const [timeoutDraft, setTimeoutDraft] = useState('')
   const [ruleDraft, setRuleDraft] = useState('')
   const [ruleAction, setRuleAction] = useState<'allow' | 'deny'>('allow')
+  /**
+   * 后端审批超时：来自服务端 `agent.approval.timeout-seconds`，必须真去拿。
+   * null = 拉取失败（或未登录），界面显示「由服务端配置」而不是编一个数字。
+   */
+  const [backendTimeoutSec, setBackendTimeoutSec] = useState<number | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -119,6 +125,11 @@ export function SandboxSettingsPanel(): JSX.Element {
 
   useEffect(() => {
     void load()
+    // 后端审批超时走 HTTP（服务端配置），与本地 IPC 分开拉：失败不影响本地设置可用，
+    // 只是这一行显示成「由服务端配置」。
+    void getAgentPolicy()
+      .then((p) => setBackendTimeoutSec(p.approvalTimeoutSeconds))
+      .catch(() => setBackendTimeoutSec(null))
   }, [load])
 
   const applyMode = async (patch: {
@@ -312,6 +323,10 @@ export function SandboxSettingsPanel(): JSX.Element {
             <div className="text-[13px] font-medium text-foreground">工具审批</div>
             <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
               决定哪些工具调用需要你点「允许」。放宽会弹出系统确认框，收紧不需要。
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">
+              范围：客户端的文件 / 命令工具与 MCP 工具。服务端的检索、记忆类工具由服务端
+              白名单控制，不经过这张审批卡。
             </p>
             <div className="mt-3 space-y-2">
               {APPROVAL_OPTIONS.map((opt) => {
@@ -545,10 +560,10 @@ export function SandboxSettingsPanel(): JSX.Element {
               <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
                 审批卡（命令 / 删除 / MCP 调用的「需要你的授权」）在对话里最多等待{' '}
                 <span className="font-medium text-foreground">
-                  {status.backendApprovalTimeoutSec} 秒
+                  {backendTimeoutSec != null ? `${backendTimeoutSec} 秒` : '由服务端配置'}
                 </span>
-                ，超时由服务端自动拒绝。这个值由服务端配置，客户端只能显示、不能修改 ——
-                上面那个秒数管不到它。
+                ，超时由服务端自动拒绝。这个值由服务端下发（不是客户端写死的），只能显示、
+                不能修改 —— 上面那个秒数管不到它。
               </p>
             </div>
           </div>

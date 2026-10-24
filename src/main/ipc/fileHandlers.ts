@@ -63,14 +63,12 @@ import { askConfirm, newConfirmId, registerSandboxConfirmIpc } from '../sandbox/
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
 
 /**
- * 后端审批（`agent_request_approval`）的等待时长，**只用于展示**。
+ * 后端审批（`agent_request_approval`）的等待时长**不再在这里写死**。
  *
- * 真正的超时由服务端 `agent.approval.timeout-seconds` 决定（默认 300s）。
- * 在设置页把它显示出来，是因为用户改本机「确认框等待时间」时，会以为它同时
- * 管着审批卡——两个机制、两个值，必须让用户看得见，而不是靠文档解释。
- * 改这里不会影响后端行为；若服务端改了默认值，这里要跟着改。
+ * 它由服务端 `agent.approval.timeout-seconds` 决定，客户端通过 `GET /api/agent/policy`
+ * 读取后展示（见 renderer 的 services/policy.ts）。此前这里有一个常量 300 直接塞进
+ * `sandbox:get-status`，运维改配置后界面就是假数字 —— 凡是展示服务端配置都必须真去拿。
  */
-const BACKEND_APPROVAL_TIMEOUT_SEC = 300
 
 /** 命令超时的下限/上限（渲染层传入的 timeoutMs 会被钳制到这个区间）。 */
 const MIN_COMMAND_TIMEOUT_MS = 1_000
@@ -2502,12 +2500,8 @@ export function registerFileHandlers(): void {
 
   // ── 权限中心 ────────────────────────────────────────────────────────────
   // 一次拿全：设置页不该发三个 IPC 再自己拼，那样必然出现「档位已变、授权清单还是旧的」。
-  ipcMain.handle(IPC_CHANNELS.GET_SANDBOX_STATUS, () => ({
-    ...getPolicyStatus(),
-    // 后端审批超时是服务端配置（llm_Server 的 agent.approval.timeout-seconds），
-    // 客户端只读展示——把它显示出来，用户才不会以为本机那个值能管到后端。
-    backendApprovalTimeoutSec: BACKEND_APPROVAL_TIMEOUT_SEC
-  }))
+  // 注意这里**不含后端审批超时**：那个值来自服务端配置，前端走 /api/agent/policy 拿。
+  ipcMain.handle(IPC_CHANNELS.GET_SANDBOX_STATUS, () => getPolicyStatus())
 
   ipcMain.handle(
     IPC_CHANNELS.REVOKE_GRANT,

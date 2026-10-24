@@ -385,8 +385,6 @@ export interface SandboxStatus {
   confirmTimeoutSec: number
   minConfirmTimeoutSec: number
   maxConfirmTimeoutSec: number
-  /** 后端审批超时（服务端配置，只读展示）。 */
-  backendApprovalTimeoutSec: number
   grants: SandboxGrant[]
   rules: SandboxRule[]
 }
