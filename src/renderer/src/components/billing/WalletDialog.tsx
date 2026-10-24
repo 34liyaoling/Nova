@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Modal, Button, Input, showToast } from '@/components/ui'
+import { Modal, Button, Input, SectionLabel, showToast } from '@/components/ui'
 import { getBalance, getLedger, createRecharge, queryRecharge } from '@/services/billing'
 import { ApiRequestError } from '@/services/api'
 import type { LedgerEntry } from '@shared/types'
@@ -28,6 +28,18 @@ function formatAmount(amount: string): string {
 /** 余额为负 = 欠款（欠款口径见后端：允许扣成负余额，充值后自然补平）。 */
 function isDebtBalance(balance: string | null): boolean {
   return balance !== null && balance.trim().startsWith('-')
+}
+
+/**
+ * 拆分展示用：整数部分做主视觉、小数部分降级为次一级字号。
+ * 后端 DECIMAL(16,6) 可能带一长串有效小数，整段同字号会读成「计算器读数」。
+ */
+function splitAmount(amount: string): { negative: boolean; major: string; fraction: string } {
+  const trimmed = amount.trim()
+  const negative = trimmed.startsWith('-')
+  const formatted = formatAmount(negative ? trimmed.slice(1) : trimmed)
+  const [major, fraction = ''] = formatted.split('.')
+  return { negative, major, fraction }
 }
 
 /** 时间展示；解析异常回落「—」。 */
@@ -66,6 +78,7 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
   const currencySymbol = currency === 'CNY' ? '¥' : ''
   /** 余额为负即处于欠款状态：换标题、换配色并给出说明，避免用户把「-0.07」误读成异常。 */
   const hasDebt = isDebtBalance(balance)
+  const balanceParts = balance === null ? null : splitAmount(balance)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -163,53 +176,99 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="lg" title="钱包">
-      <div className="flex flex-col gap-6">
-        {/* ── 余额 / 欠款 ──────────────────────────────────────────────── */}
-        <div className="flex flex-col gap-1.5 rounded-xl bg-surface-sunken px-5 py-4">
-          <span className="text-xs text-muted-foreground">{hasDebt ? '账户欠款' : '账户余额'}</span>
-          <span
-            className={cn(
-              'font-mono text-3xl font-semibold tracking-tight',
-              hasDebt ? 'text-destructive' : 'text-foreground'
+      <div className="flex flex-col gap-7">
+        {/* ── 余额 / 欠款：陈述式排版，不做「卡片里的数字框」──────────────── */}
+        <section className="flex flex-col gap-3">
+          <SectionLabel>{hasDebt ? '账户欠款' : '账户余额'}</SectionLabel>
+          <div className="flex items-baseline gap-1.5">
+            {balanceParts ? (
+              <>
+                {balanceParts.negative ? (
+                  <span
+                    className={cn(
+                      'text-lg font-medium leading-none',
+                      hasDebt ? 'text-destructive' : 'text-foreground'
+                    )}
+                  >
+                    −
+                  </span>
+                ) : null}
+                <span
+                  className={cn(
+                    'text-sm font-medium leading-none',
+                    hasDebt ? 'text-destructive' : 'text-muted-foreground'
+                  )}
+                >
+                  {currencySymbol}
+                </span>
+                <span
+                  className={cn(
+                    'text-[30px] font-semibold leading-none tracking-tight tabular-nums',
+                    hasDebt ? 'text-destructive' : 'text-foreground'
+                  )}
+                >
+                  {balanceParts.major}
+                </span>
+                {balanceParts.fraction ? (
+                  <span
+                    className={cn(
+                      'text-[15px] font-medium leading-none tabular-nums',
+                      hasDebt ? 'text-destructive/80' : 'text-muted-foreground'
+                    )}
+                  >
+                    .{balanceParts.fraction}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="text-[30px] font-semibold leading-none text-muted-foreground">
+                —
+              </span>
             )}
-          >
-            {balance === null
-              ? '—'
-              : `${currencySymbol} ${formatAmount(hasDebt ? balance.trim().slice(1) : balance)}`}
-          </span>
+          </div>
           {hasDebt ? (
-            <span className="text-xs text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               上轮用量超出余额，差额已记为欠款；充值后自动补平，剩余计入余额。
-            </span>
+            </p>
           ) : null}
-        </div>
+        </section>
 
-        {/* ── 充值 ─────────────────────────────────────────────────────── */}
-        <div className="flex flex-col gap-3">
-          <span className="text-[13px] font-medium text-foreground">充值</span>
-          <div className="flex flex-wrap gap-2">
+        {/* ── 充值：快捷金额收成一条分段控件，金额入口与主操作同一行 ────────── */}
+        <section className="flex flex-col gap-3">
+          <SectionLabel>充值</SectionLabel>
+          <div className="grid grid-cols-4 gap-1 rounded-lg bg-surface-sunken p-1">
             {QUICK_AMOUNTS.map((quick) => (
               <button
                 key={quick}
                 type="button"
                 onClick={() => setAmount(quick)}
+                aria-pressed={amount === quick}
                 className={cn(
-                  'rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-foreground shadow-elevation-1',
-                  'transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/50',
-                  amount === quick && 'border-primary/60 bg-accent text-accent-foreground'
+                  'h-8 rounded-md text-[13px] tabular-nums transition-colors duration-fast ease-standard',
+                  amount === quick
+                    ? 'bg-card font-medium text-foreground shadow-elevation-1'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                 )}
               >
-                {currencySymbol} {quick}
+                {currencySymbol}
+                {quick}
               </button>
             ))}
           </div>
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
               <Input
+                variant="quiet"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 inputMode="decimal"
                 placeholder="自定义金额"
+                className="font-mono tabular-nums"
+                leftIcon={
+                  currencySymbol ? (
+                    <span className="font-mono text-xs leading-none">{currencySymbol}</span>
+                  ) : undefined
+                }
               />
             </div>
             <Button
@@ -217,29 +276,30 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
               isLoading={submitting}
               disabled={!amount.trim()}
             >
-              去充值
+              充值
             </Button>
           </div>
           {error ? <span className="text-xs text-destructive">{error}</span> : null}
-        </div>
+        </section>
 
-        {/* ── 最近流水 ─────────────────────────────────────────────────── */}
-        <div className="flex flex-col gap-2.5">
-          <span className="text-[13px] font-medium text-foreground">最近流水</span>
+        {/* ── 最近流水：平铺行 + 细分隔线，不再给每行套一层灰底卡片 ──────────── */}
+        <section className="flex flex-col gap-1">
+          <SectionLabel>最近流水</SectionLabel>
           {entries.length === 0 ? (
-            <span className="py-6 text-center text-[13px] text-muted-foreground">
-              {loading ? '正在加载…' : '—'}
-            </span>
+            <div className="flex items-center justify-between py-3 text-[13px] text-muted-foreground">
+              <span>{loading ? '正在加载…' : '暂无流水记录'}</span>
+              {loading ? null : <span className="tabular-nums">—</span>}
+            </div>
           ) : (
-            <ul className="flex flex-col gap-2">
+            <ul className="flex flex-col divide-y divide-border/60">
               {entries.map((entry, i) => {
                 const income = entry.type === 'RECHARGE'
                 return (
                   <li
                     key={`${entry.refId}-${i}`}
-                    className="flex items-center justify-between gap-3 rounded-lg bg-surface-sunken px-3.5 py-2.5"
+                    className="flex items-center justify-between gap-4 py-2.5"
                   >
-                    <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex min-w-0 flex-col gap-1">
                       <span className="text-[13px] text-foreground">
                         {income ? '充值' : '扣费'}
                       </span>
@@ -247,17 +307,17 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
                         {entry.remark || '—'}
                       </span>
                     </div>
-                    <div className="flex shrink-0 flex-col items-end gap-0.5">
+                    <div className="flex shrink-0 flex-col items-end gap-1">
                       <span
                         className={cn(
-                          'font-mono text-[13px] font-medium',
+                          'font-mono text-[13px] font-medium tabular-nums',
                           income ? 'text-green-600 dark:text-green-500' : 'text-foreground'
                         )}
                       >
                         {income ? '+' : ''}
                         {formatAmount(entry.amount)}
                       </span>
-                      <span className="text-xs text-muted-foreground">
+                      <span className="text-xs tabular-nums text-muted-foreground">
                         {formatTime(entry.createTime)}
                       </span>
                     </div>
@@ -266,7 +326,7 @@ export function WalletDialog({ isOpen, onClose }: WalletDialogProps) {
               })}
             </ul>
           )}
-        </div>
+        </section>
       </div>
     </Modal>
   )
