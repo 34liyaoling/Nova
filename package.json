@@ -9,7 +9,8 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
-    "dist:win": "electron-vite build && electron-builder --win --publish never",
+    "fetch:uv": "node scripts/fetch-uv.mjs",
+    "dist:win": "npm run fetch:uv && electron-vite build && electron-builder --win --publish never",
     "dist": "npm run dist:win"
   },
   "build": {
