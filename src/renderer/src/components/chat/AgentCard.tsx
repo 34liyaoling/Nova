@@ -1,5 +1,5 @@
 import { useState, type FC } from 'react'
-import { Bot, Brain, ChevronDown, Loader2 } from 'lucide-react'
+import { Bot, Brain, ChevronDown, ChevronUp, Loader2 } from 'lucide-react'
 import { IconStatusSuccess, IconStatusError, IconToolGeneric } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import type { AgentRuntimeNode, AgentViewStep } from '@/stores/chatStore'
@@ -216,7 +216,10 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
   const summaryLine = node.summary?.split('\n').find((line) => line.trim()) ?? ''
 
   return (
-    <div className="mb-2 rounded-xl border border-border bg-card shadow-elevation-1">
+    // 无外框容器：子代理卡不再画自己的圆角描边盒子，而是作为主管叙事序里的一段
+    // 普通内容参与排版（与思考/工具步骤同一层级）。四张并排的描边卡片会把对话
+    // 切成四个「盒子」，读起来像四个互不相干的 App 窗口。
+    <div className="mb-2">
       {/* ── 卡片头部：身份 + 状态 + 折叠开关 ─────────────────────────────
           整行可点（而不是只有箭头可点）：卡片宽度有限，让大半个头部都能命中，
           比要求用户精确点中 14px 的图标友好得多。没有可展开内容时不显示箭头也不可点。 */}
@@ -226,7 +229,7 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
         disabled={!expandable}
         aria-expanded={expandable ? open : undefined}
         className={cn(
-          'flex w-full items-center gap-2 px-3 py-2 text-left',
+          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left',
           expandable && 'cursor-pointer transition-colors hover:bg-muted/40',
           !expandable && 'cursor-default'
         )}
@@ -263,7 +266,7 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
 
       {/* ── 折叠态的一行结论 ───────────────────────────────────────────── */}
       {!open && summaryLine ? (
-        <p className="line-clamp-1 px-3 pb-2 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="line-clamp-1 px-2 pb-1.5 text-[11px] leading-relaxed text-muted-foreground">
           {summaryLine}
         </p>
       ) : null}
@@ -271,8 +274,8 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
       {/* ── 分隔线 + 内部步进 ────────────────────────────────────────── */}
       {hasSteps && open ? (
         <>
-          <div className="mx-3 border-t border-border/60" />
-          <div className="flex flex-col gap-2 px-4 py-2.5">
+          <div className="mx-2 border-t border-border/60" />
+          <div className="flex flex-col gap-2 px-3 py-2.5">
             {node.steps.map((step, idx) => (
               <AgentStepRow
                 key={idx}
@@ -288,8 +291,8 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
       {/* 展开但无流水（回放卡片）：直接把摘要全文铺开 */}
       {!hasSteps && open && hasSummary ? (
         <>
-          <div className="mx-3 border-t border-border/60" />
-          <div className="whitespace-pre-wrap px-4 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          <div className="mx-2 border-t border-border/60" />
+          <div className="whitespace-pre-wrap px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
             {node.summary}
           </div>
         </>
@@ -297,6 +300,26 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
 
       {/* 完整产出：摘要只是有界回执，真正的内容在 artifact 里，按需取回 */}
       {open && node.artifactHandle ? <ArtifactBlock node={node} /> : null}
+
+      {/* ── 底部折叠开关 ───────────────────────────────────────────────
+          长回执展开后往往要往下读很久，读完想收起时头部早已滚出视野；
+          底部的这个开关让读者不必往回滚（收起态同理：读完一行结论想展开，
+          手指已经停在下面了）。与头部共用 manualOpen，两边永远同步。 */}
+      {expandable ? (
+        <button
+          type="button"
+          onClick={() => setManualOpen(!open)}
+          aria-expanded={open}
+          className="mt-1 flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted/40 hover:text-foreground"
+        >
+          {open ? (
+            <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+          )}
+          {open ? '收起' : '展开'}
+        </button>
+      ) : null}
     </div>
   )
 }

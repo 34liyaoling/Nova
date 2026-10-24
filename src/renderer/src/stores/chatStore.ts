@@ -489,11 +489,18 @@ export interface ChatState {
    * `summary` 指定要展示哪一轮的变更：每轮消息下方都有自己的卡片，
    * 点历史轮次的卡片必须展示**那一轮**的文件，不能一律回落到当前轮。
    * 不传则用 conversationStore.fileChanges（当前轮），保持原有调用方式不变。
+   *
+   * `turnKey` 是该轮的稳定标识（`m:<userMessageId>` / `t:<旧序数轮>` / `current`）。
+   * 卡片高亮按它比较：之前用对象引用比较，而每次刷新都会新建对象，
+   * 高亮必然丢失，右栏还会「钉死」在旧对象上。
    */
-  openDiff: (summary?: FileChangeSummary) => void
+  openDiff: (summary?: FileChangeSummary, turnKey?: string | null) => void
 
   /** 右栏 diff 当前指定的轮次变更；null = 跟随 conversationStore.fileChanges（当前轮）。 */
   diffSummary: FileChangeSummary | null
+
+  /** 右栏 diff 当前展示的轮次标识（与卡片比较，判断高亮）；null = 未指定。 */
+  diffTurnKey: string | null
 
   /**
    * 退出文件变更 diff 视图，回到步骤检视器/产物汇总（diff 标题栏返回按钮）。
@@ -564,6 +571,20 @@ function notifyMessageComplete(conversationId: number): void {
   )
 }
 
+/**
+ * 文件变更晚到一拍的通知。
+ *
+ * <p>轮末的 git 快照提交是异步的（`add -A` 可能要几百毫秒），提交完成时主进程才把
+ * 「命令行 / MCP / 删除」这些追踪看不见的改动补进本轮记录。而 `chat:message-complete`
+ * 是在提交**发起时**就发出的 —— 那一刻拉到的卡片数据缺这些文件。这里在提交真正落地后
+ * 再发一次轻量事件，只重拉文件变更（不重拉消息，避免整轮内容二次刷新）。</p>
+ */
+function notifyFileChanges(conversationId: number): void {
+  window.dispatchEvent(
+    new CustomEvent('chat:file-changes-updated', { detail: { conversationId } })
+  )
+}
+
 // ── Git 轮次快照的接线（仅主进程实现，渲染层只负责「什么时候提交」）──────
 //
 // 一次回合结束 = 一个工作区快照点。这里记住该轮的用户消息 id 与工作目录，
@@ -579,15 +600,17 @@ const runProjectPaths = new Map<number, string | undefined>()
  */
 const pendingGitCommits = new Map<number, Promise<unknown>>()
 
-function commitGitTurn(conversationId: number): void {
+function commitGitTurn(conversationId: number): Promise<unknown> | null {
   const messageId = turnUserMessageIds.get(conversationId)
   const root = runProjectPaths.get(conversationId)
   // 用掉即清：一个轮次只提交一次。留着的话，下一次「在 started 之前就失败」的回合会拿
   // 这个旧 id 再提交一遍，把上一轮的 preSha 改写成当前树 —— 回退点被静默抹平（no-op）。
   turnUserMessageIds.delete(conversationId)
-  if (!messageId || !root || !window.nova?.isElectron) return
+  // 根为空也要提交：主进程会用自己登记的会话根兜底（渲染层未必知道真实执行目录）。
+  // 以前这里把「没有根」当成「不用提交」，整轮既没有 post 快照也没有轮末补账。
+  if (!messageId || !window.nova?.isElectron) return null
   const pending = window.nova.fileTurns
-    .commitTurn(conversationId, messageId, root)
+    .commitTurn(conversationId, messageId, root ?? '')
     .catch(() => undefined)
   pendingGitCommits.set(conversationId, pending)
   void pending.finally(() => {
@@ -595,6 +618,7 @@ function commitGitTurn(conversationId: number): void {
       pendingGitCommits.delete(conversationId)
     }
   })
+  return pending
 }
 
 /**
@@ -715,12 +739,15 @@ function createStreamCallbacks(
     },
 
     onStarted: (event: SSEEvent) => {
-      // 本机文件快照：把本轮的内置文件工具写入归到「该轮用户消息 id」。
-      // 失败不阻塞对话（快照只是回退增强，不影响生成）。
+      // 本轮的所有「归属」都以这条用户消息 id 为准：
+      //  1) 文件变更追踪（tracking:begin-turn）—— 卡片要挂到这条消息下面；
+      //  2) 本机文件快照（file-turns:begin）—— 回退时按同一 id 还原文件。
+      // 失败不阻塞对话（两者都是增强能力，不影响生成）。
       const messageId = event.userMessageId
       if (typeof messageId !== 'number' || !window.nova?.isElectron) return
       turnUserMessageIds.set(conversationId, messageId)
       void window.nova.fileTurns.begin(conversationId, messageId).catch(() => undefined)
+      void window.nova.beginFileTurn(conversationId, messageId).catch(() => undefined)
     },
 
     onToolCalls: async (event: SSEEvent) => {
@@ -1077,8 +1104,14 @@ function createStreamCallbacks(
         pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
       }))
       // 本轮写入都已落盘：提交工作区快照（切走会话也要提交，文件已经改了）
-      commitGitTurn(conversationId)
+      const snapshot = commitGitTurn(conversationId)
       if (live()) notifyMessageComplete(conversationId)
+      // 快照落地后主进程才补齐命令行/MCP 改动：再刷新一次文件变更，卡片才不会缺文件
+      if (snapshot) {
+        void snapshot.finally(() => {
+          if (live()) notifyFileChanges(conversationId)
+        })
+      }
     },
 
     onError: (message: string, status?: number) => {
@@ -1086,8 +1119,13 @@ function createStreamCallbacks(
       // 出错前已产出的半成品由后端落库为 interrupted，这里拉取回来作为普通消息保留，
       // 否则用户点「继续」触发 sendMessage 重置流式状态后，原内容会从界面上消失。
       // 出错前也可能已经写过文件，同样留快照
-      commitGitTurn(conversationId)
+      const snapshot = commitGitTurn(conversationId)
       if (live()) notifyMessageComplete(conversationId)
+      if (snapshot) {
+        void snapshot.finally(() => {
+          if (live()) notifyFileChanges(conversationId)
+        })
+      }
     },
   }
 }
@@ -1117,6 +1155,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   previewView: 'inspector',
   // 右栏 diff 指定展示的轮次变更；null = 跟随当前轮的 fileChanges
   diffSummary: null,
+  // 右栏 diff 展示的轮次标识：卡片高亮按它比较（对象引用每次刷新都会变）
+  diffTurnKey: null,
   previewWidth: readStoredPreviewWidth(),
   previewResizing: false,
   stepFocus: null,
@@ -1230,8 +1270,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (pendingCommit) await pendingCommit.catch(() => undefined)
     // 首轮基线（幂等）：已有基线时只是一次状态读；没有时才真提交，
     // 目的是让第 1 轮也能整树回退，而不是落到只认内置工具的清单。
-    if (effectiveProjectPath && window.nova?.isElectron) {
-      await window.nova.fileTurns.ensureBaseline(id, effectiveProjectPath).catch(() => undefined)
+    // 根为空也要调：渲染层拿不到会话根是常态（未手选项目时根只在主进程 sessionRoots 里），
+    // 主进程会自己兜底解析。以前这里判了 `effectiveProjectPath` 才调，结果整轮没有基线，
+    // 轮末补账也跟着落空 —— 命令行改的文件永远进不了卡片。
+    if (window.nova?.isElectron) {
+      await window.nova.fileTurns
+        .ensureBaseline(id, effectiveProjectPath ?? '')
+        .catch(() => undefined)
     }
 
     // 0c. 新一轮开始：清空主进程文件变更追踪与渲染层卡片状态。
@@ -1669,8 +1714,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             stepFocus: null,
             // diff 指定的轮次属于上一个会话，一并归位，否则切过去仍指向旧数据
             diffSummary: null,
+            diffTurnKey: null,
           }
-        : { inspectedStep: null, stepFocus: null, diffSummary: null }
+        : { inspectedStep: null, stepFocus: null, diffSummary: null, diffTurnKey: null }
     ),
 
   // ──────────────────────────────────────────────────────────────────────
@@ -1715,12 +1761,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // openDiff —— 右栏文件变更 diff 视图（收起只折叠面板，视图态保留，
   // 再展开仍是同一份文件变更；切会话时由 clearInspectedStep 归位）
   // ──────────────────────────────────────────────────────────────────────
-  openDiff: (summary) =>
-    set({ previewView: 'diff', previewOpen: true, diffSummary: summary ?? null }),
+  openDiff: (summary, turnKey) =>
+    set({
+      previewView: 'diff',
+      previewOpen: true,
+      diffSummary: summary ?? null,
+      diffTurnKey: turnKey ?? null,
+    }),
 
   // closeDiff —— 只切视图态：inspectedStep / previewOpen 保持不变，
   // 实现「从产物汇总或某一步检视器进 diff，返回时各归其位」。
-  closeDiff: () => set({ previewView: 'inspector' }),
+  // 轮次标识一并清空：否则关掉再打开别的卡片时，上一轮的高亮可能还留着。
+  closeDiff: () => set({ previewView: 'inspector', diffTurnKey: null }),
 }))
 
 /**

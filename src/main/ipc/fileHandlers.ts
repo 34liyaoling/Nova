@@ -18,9 +18,18 @@ import {
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
-import { recordTurnSnapshot, registerFileTurnSnapshotHandlers } from './fileTurnSnapshots'
+import {
+  recordTurnSnapshot,
+  registerFileTurnSnapshotHandlers,
+  setTurnCommitListener,
+  setTurnRootResolver,
+  type TurnCommitEvent,
+} from './fileTurnSnapshots'
+import { isTrackableStatus, parsePorcelainZ } from './fileChangeUtils'
+import { countDiffLines } from '../../shared/lineDiff'
 import {
   exec,
+  execFile,
   type ExecException,
   type ExecOptionsWithBufferEncoding,
   type ChildProcess
@@ -93,9 +102,6 @@ const MAX_COMMAND_BUFFER = 4 * 1024 * 1024
  * 这样模型能看到「原始 N 字符、这里只给了 M」并据此调整命令，比拿到空串或整段崩掉有用得多。
  */
 const MAX_OUTPUT_CHARS = 256 * 1024
-
-/** 单会话改动追踪的文件条数上限，超出丢弃最早记录。 */
-const MAX_FILES_PER_CONVERSATION = 200
 
 /** 单个附件读取的字节上限（超出按前缀截断），避免把大文件灌进上下文。 */
 const MAX_ATTACHMENT_BYTES = 256 * 1024
@@ -259,10 +265,18 @@ export const IPC_CHANNELS = {
   CLEAR_RULES: 'sandbox:clear-rules',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
   GET_FILE_CHANGES: 'tracking:get-file-changes',
-  /** 按轮返回全部变更汇总（渲染层据此把卡片挂到对应消息下面）。 */
+  /** 按轮返回变更元数据（渲染层据此把卡片挂到对应消息下面）。 */
   GET_FILE_CHANGES_BY_TURN: 'tracking:get-file-changes-by-turn',
-  /** 开始新一轮的文件变更追踪（发消息前调用；只递增轮号，不清历史）。 */
+  /** 单轮完整明细（带正文），点开某轮卡片时取。 */
+  GET_FILE_TURN_DETAIL: 'tracking:get-turn-detail',
+  /** 开始新一轮：把后续写入绑定到该轮的用户消息 id。 */
+  BEGIN_FILE_TURN: 'tracking:begin-turn',
+  /** 解绑当前轮（不清历史）。 */
   RESET_FILE_CHANGES: 'tracking:reset-file-changes',
+  /** 回退后剪掉该轮及之后的追踪记录。 */
+  PRUNE_FILE_CHANGES: 'tracking:prune',
+  /** 删除会话时连带清掉该会话的追踪文件。 */
+  DROP_FILE_TRACKING: 'tracking:drop',
   /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
   CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands'
 } as const
@@ -356,55 +370,113 @@ interface FileChangeRecord {
   /** 增/删行数在写入时预计算一次：查询（任务结束）可能多次，避免每次 O(n·m) LCS。 */
   additions: number
   deletions: number
+  /**
+   * 是否拿到了可用于预览的全文。
+   *
+   * false 有两种来源：二进制/超大文件不记内容，或内容预算用尽只留统计。
+   * 界面必须据此显示「无内容可预览」，而不是把空串当成「文件被清空」。
+   */
+  contentAvailable?: boolean
+  /** 改动性质；缺省按 oldContent 是否为 null 判定。 */
+  kind?: 'created' | 'modified' | 'deleted'
 }
 
 /**
- * 会话文件变更追踪 —— **按轮存放**。
+ * 会话文件变更追踪 —— **按「用户消息 id」存放**。
  *
- * 为什么必须按轮：卡片要挂在「产生这些改动的那轮消息」下面，而不是永远只在列表末尾。
- * 旧结构是会话级单一 Map，所有轮次混在一起，既分不清改动属于哪一轮，也无法按消息渲染；
- * 更糟的是每次发消息前 reset 会把整张表连磁盘一起删掉，历史卡片永久消失。
+ * <p><b>为什么不能用轮次序数</b>：旧实现用 `nextTurn` 自增的绝对轮号，
+ * 渲染层却按「当前页里第几个用户消息」重新数 1、2、3，而消息是分页的（每页 20 条）。
+ * 于是出现三类必然错位：历史会话最新页只有 1 条 user 时，绝对第 7 轮被算成第 1 轮；
+ * 单轮工具调用超过 20 条消息时最新页里根本没有 user 消息（轮号 0，卡片彻底不显示）；
+ * 每轮刷新分页后轮号整体漂移（卡片跳动）。同时「发送失败也会自增」让轮号永久偏移。</p>
  *
- * `nextTurn` 由 reset（每次发消息前调用）递增：初始 0，第一次 reset 后进入第 1 轮。
- * 记录写入 `turns.get(currentTurnOf())`。
+ * <p>消息 id 由后端在 `started` 事件里给出（`userMessageId`），与 git 轮次快照
+ * 用的是同一个键 —— 两个子系统终于对得上，卡片的归属不再依赖任何计数。</p>
  */
 interface ConversationTracking {
-  nextTurn: number
+  /** 当前轮的用户消息 id；由 `tracking:begin-turn` 设置，reset 只清它。 */
+  currentMessageId: number | null
+  /** 消息 id → 该轮记录表。 */
   turns: Map<number, Map<string, FileChangeRecord>>
+  /** begin-turn 的先后顺序（剪枝时按它截断「该轮及之后」）。 */
+  order: number[]
+  /** 旧格式（按序数轮号落盘）的数据：只为让历史卡片不消失，不再写入。 */
+  legacyTurns: Map<number, Map<string, FileChangeRecord>>
+  /** begin-turn 之前到达的写入（started 事件还没到就先改了文件）。 */
+  pending: Map<string, FileChangeRecord>
 }
 
 const conversationTracking = new Map<number, ConversationTracking>()
 
-/** 当前写入轮（reset 之后开始的那一轮；尚未 reset 过时按第 1 轮算）。 */
-function currentTurnOf(t: ConversationTracking): number {
-  return Math.max(1, t.nextTurn)
+function emptyTracking(): ConversationTracking {
+  return {
+    currentMessageId: null,
+    turns: new Map(),
+    order: [],
+    legacyTurns: new Map(),
+    pending: new Map(),
+  }
 }
 
-/** 取（必要时创建）某会话的追踪容器。 */
-function trackingOf(conversationId: number): ConversationTracking {
-  const existing = conversationTracking.get(conversationId)
-  if (existing) return existing
-  const created: ConversationTracking = { nextTurn: 0, turns: new Map() }
+/**
+ * 读路径：内存优先，未命中则读盘（**不创建**）。
+ *
+ * reset/query 必须用它而不是「内存里没有就当空」——主进程重启后第一次 reset
+ * 若走创建路径，内存里只有空轮，250ms 后的落盘会判定「无有效轮」并把磁盘上
+ * 整份历史明细删掉（历史卡片永久消失）。
+ */
+function trackingForRead(conversationId: number): ConversationTracking | null {
+  const cached = conversationTracking.get(conversationId)
+  if (cached) return cached
+  const persisted = loadTrackingFile(conversationId)
+  if (persisted) conversationTracking.set(conversationId, persisted)
+  return persisted
+}
+
+/** 写路径：内存 → 磁盘 → 新建。写操作绝不能丢掉磁盘上已有的历史轮。 */
+function trackingForWrite(conversationId: number): ConversationTracking {
+  const loaded = trackingForRead(conversationId)
+  if (loaded) return loaded
+  const created = emptyTracking()
   conversationTracking.set(conversationId, created)
   return created
 }
 
-/** 取当前轮的记录表（不存在则创建）。 */
-function currentRecordsOf(tracking: ConversationTracking): Map<string, FileChangeRecord> {
-  const turn = currentTurnOf(tracking)
-  const existing = tracking.turns.get(turn)
+/** 取（必要时创建）某轮的记录表。 */
+function recordsOf(
+  tracking: ConversationTracking,
+  messageId: number
+): Map<string, FileChangeRecord> {
+  const existing = tracking.turns.get(messageId)
   if (existing) return existing
   const created = new Map<string, FileChangeRecord>()
-  tracking.turns.set(turn, created)
+  tracking.turns.set(messageId, created)
+  if (!tracking.order.includes(messageId)) tracking.order.push(messageId)
   return created
+}
+
+/** 当前应写入的记录表：没有绑定轮次时落到 pending。 */
+function activeRecords(tracking: ConversationTracking): Map<string, FileChangeRecord> {
+  return tracking.currentMessageId === null
+    ? tracking.pending
+    : recordsOf(tracking, tracking.currentMessageId)
+}
+
+/** 一组记录的（old + new）字符总量。 */
+function contentChars(records: Map<string, FileChangeRecord>): number {
+  let total = 0
+  for (const rec of Array.from(records.values())) {
+    total += (rec.oldContent?.length ?? 0) + rec.newContent.length
+  }
+  return total
 }
 
 // ── 变更追踪持久化 ─────────────────────────────────────────────────────────
 // 内存 Map 此前是唯一存储，主进程重启即清零，历史会话的「n 个文件已更改」卡片
 // 随之永久消失。现在每个会话在 userData 下落一份 JSON，内存只做热缓存：
 //   <userData>/file-change-tracking/<conversationId>.json
-// 不变量：查询结果 == 上次 reset 以来全部成功写入/编辑/捕获删除的并集，重启不变；
-// reset 时内存与磁盘同时清空。落盘任何失败都只告警，绝不阻塞工具执行。
+// 不变量：查询结果 == 该会话全部轮次的记录并集，重启不变；reset 只解绑当前轮，
+// 绝不清历史。落盘任何失败都只告警，绝不阻塞工具执行。
 
 /**
  * 追踪文件结构版本。
@@ -412,35 +484,41 @@ function currentRecordsOf(tracking: ConversationTracking): Map<string, FileChang
  * v1 → v2：v1 的捕获口径有缺陷（见 captureGitChanges 注释），落盘数据里可能混入
  * 用户仓库早就存在的未跟踪文件与二进制文件（实测某会话 150 条记录 / +169271 行，
  * 其中 148 条 oldContent=null）。口径变了，旧数据不可信，故读盘时按版本丢弃 v1。
+ *
+ * v2 → v3：键从「自增轮号」改为「用户消息 id」。v2 数据不丢弃 —— 渲染层仍按
+ * 旧口径把它当作序数轮展示（legacyTurns），否则升级一次历史卡片会全部消失。
  */
-const TRACKING_VERSION = 2
+const TRACKING_VERSION = 3
 
-/** 单文件参与 diff 的内容上限：超过视为「超大文件」不记录（避免几 MB 内容被切行统计与落盘）。 */
+/** 单文件参与 diff 的内容上限：超过视为「超大文件」不记录内容（避免几 MB 内容被切行统计与落盘）。 */
 const MAX_TRACKED_FILE_CHARS = 2 * 1024 * 1024
 
 /**
- * LCS 规模上限（oldLines × newLines）。超过就退化成「全删全增」估算 ——
- * countDiffLines 是 O(n×m)，把上万行的二进制垃圾丢进去会把主进程主线程卡死
- * （实测一个 2.4MB 的 jar 被算成 11537 行，等于 1.3 亿次内层循环）。
- */
-const MAX_DIFF_CELLS = 4_000_000
-
-/**
- * 单会话变更内容的累计字符预算（old + new 之和）。
+ * 单会话变更内容的累计字符预算（old + new 之和），**按整个会话**统计。
  *
  * 记录里存的是文件全文，`tracking:get-file-changes` 会把它整份经 IPC 交给渲染层。
  * 不设上限时单会话能攒到几十兆（实测 `file-change-tracking/7.json` 74MB），
- * 查一次就同时拖死主进程与渲染进程。超预算后不再接受新记录。
+ * 查一次就同时拖死主进程与渲染进程。超预算后仍记录文件与行数，只是不带正文
+ * （contentAvailable=false）—— 宁可点开看不到内容，也不能让整条链路卡住。
  */
 const MAX_TOTAL_CONTENT_CHARS = 8 * 1024 * 1024
 
-/** 当前会话已累计的内容字符数（记录上限 200 条，逐个遍历开销可忽略）。 */
-function convContentChars(conv: Map<string, FileChangeRecord>): number {
-  let total = 0
-  // 用 Array.from 而非直接迭代 values()：tsconfig 的 target 未开 downlevelIteration
-  for (const rec of Array.from(conv.values())) {
-    total += (rec.oldContent?.length ?? 0) + rec.newContent.length
-  }
+/** 单会话最多保留的记录条数（所有轮合计）。超出时丢弃最早的轮。 */
+const MAX_FILES_PER_CONVERSATION = 200
+
+/** 会话内容的累计字符数（所有轮 + pending + legacy）。 */
+function convContentChars(tracking: ConversationTracking): number {
+  let total = contentChars(tracking.pending)
+  for (const recs of Array.from(tracking.turns.values())) total += contentChars(recs)
+  for (const recs of Array.from(tracking.legacyTurns.values())) total += contentChars(recs)
+  return total
+}
+
+/** 会话累计的记录条数。 */
+function convRecordCount(tracking: ConversationTracking): number {
+  let total = tracking.pending.size
+  for (const recs of Array.from(tracking.turns.values())) total += recs.size
+  for (const recs of Array.from(tracking.legacyTurns.values())) total += recs.size
   return total
 }
 
@@ -460,11 +538,16 @@ function trackingPathFor(conversationId: number): string {
 function writeTrackingFile(conversationId: number): void {
   try {
     const tracking = conversationTracking.get(conversationId)
-    // 一轮有效记录都没有 → 不占磁盘
     const nonEmptyTurns = tracking
-      ? Array.from(tracking.turns.entries()).filter(([, recs]) => recs.size > 0)
+      ? tracking.order
+          .map((messageId) => [messageId, tracking.turns.get(messageId)] as const)
+          .filter(([, recs]) => recs !== undefined && recs.size > 0)
       : []
-    if (!tracking || nonEmptyTurns.length === 0) {
+    const legacyTurns = tracking
+      ? Array.from(tracking.legacyTurns.entries()).filter(([, recs]) => recs.size > 0)
+      : []
+    // 一条有效记录都没有 → 不占磁盘
+    if (!tracking || (nonEmptyTurns.length === 0 && legacyTurns.length === 0)) {
       deleteTrackingFile(conversationId)
       return
     }
@@ -474,10 +557,15 @@ function writeTrackingFile(conversationId: number): void {
     const payload = {
       version: TRACKING_VERSION,
       updatedAt: new Date().toISOString(),
-      nextTurn: tracking.nextTurn,
       turns: nonEmptyTurns
         .sort((a, b) => a[0] - b[0])
-        .map(([turn, recs]) => ({ turn, records: Array.from(recs.entries()) }))
+        .map(([userMessageId, recs]) => ({
+          userMessageId,
+          records: Array.from(recs!.entries()),
+        })),
+      legacy: legacyTurns
+        .sort((a, b) => a[0] - b[0])
+        .map(([turn, recs]) => ({ turn, records: Array.from(recs.entries()) })),
     }
     writeFileSync(tmp, JSON.stringify(payload), 'utf-8')
     renameSync(tmp, target)
@@ -518,49 +606,72 @@ function isFileChangeRecord(value: unknown): value is FileChangeRecord {
   )
 }
 
-/** 磁盘 → 内存（仅在内存未命中时按需加载）。文件缺失/损坏/版本不符返回 null。 */
+/** 落盘的一轮 → 记录表（非法项逐条丢弃）。 */
+function parseRecordEntries(raw: unknown): Map<string, FileChangeRecord> {
+  const recs = new Map<string, FileChangeRecord>()
+  if (!Array.isArray(raw)) return recs
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length !== 2) continue
+    const [absPath, rec] = entry as [unknown, unknown]
+    if (typeof absPath === 'string' && isFileChangeRecord(rec)) recs.set(absPath, rec)
+  }
+  return recs
+}
+
+/**
+ * 磁盘 → 内存（仅在内存未命中时按需加载）。文件缺失/损坏/版本不符返回 null。
+ *
+ * v3 读 `turns[{userMessageId}]`；v2 的 `turns[{turn}]` 转成 legacyTurns 保留展示，
+ * 否则升级后历史卡片全部消失。
+ */
 function loadTrackingFile(conversationId: number): ConversationTracking | null {
   try {
     const path = trackingPathFor(conversationId)
     if (!existsSync(path)) return null
     const parsed = JSON.parse(readFileSync(path, 'utf-8')) as {
       version?: unknown
-      nextTurn?: unknown
       turns?: unknown
+      legacy?: unknown
     }
-    // 版本不符 → 当作无历史。历史 v1 的捕获口径有缺陷（混入整仓库未跟踪文件与二进制），
-    // 数据不可信；这里不删文件，留给用户自己决定要不要留档。
-    if (parsed.version !== TRACKING_VERSION || !Array.isArray(parsed.turns)) return null
+    // v1 的捕获口径有缺陷（混入整仓库未跟踪文件与二进制），数据不可信，按无历史处理。
+    if (parsed.version !== 2 && parsed.version !== 3) return null
 
-    const turns = new Map<number, Map<string, FileChangeRecord>>()
-    for (const rawTurn of parsed.turns) {
-      if (typeof rawTurn !== 'object' || rawTurn === null) continue
-      const t = rawTurn as { turn?: unknown; records?: unknown }
-      if (typeof t.turn !== 'number' || !Number.isInteger(t.turn) || !Array.isArray(t.records)) {
-        continue
-      }
-      const recs = new Map<string, FileChangeRecord>()
-      for (const entry of t.records) {
-        if (!Array.isArray(entry) || entry.length !== 2) continue
-        const [absPath, rec] = entry as [unknown, unknown]
-        if (typeof absPath === 'string' && isFileChangeRecord(rec)) {
-          recs.set(absPath, rec)
+    const tracking = emptyTracking()
+    if (parsed.version === 3) {
+      if (Array.isArray(parsed.turns)) {
+        for (const rawTurn of parsed.turns) {
+          if (typeof rawTurn !== 'object' || rawTurn === null) continue
+          const t = rawTurn as { userMessageId?: unknown; records?: unknown }
+          if (typeof t.userMessageId !== 'number' || !Number.isInteger(t.userMessageId)) continue
+          const recs = parseRecordEntries(t.records)
+          if (recs.size > 0) {
+            tracking.turns.set(t.userMessageId, recs)
+            tracking.order.push(t.userMessageId)
+          }
         }
       }
-      if (recs.size > 0) turns.set(t.turn, recs)
+      if (Array.isArray(parsed.legacy)) {
+        for (const rawTurn of parsed.legacy) {
+          if (typeof rawTurn !== 'object' || rawTurn === null) continue
+          const t = rawTurn as { turn?: unknown; records?: unknown }
+          if (typeof t.turn !== 'number' || !Number.isInteger(t.turn)) continue
+          const recs = parseRecordEntries(t.records)
+          if (recs.size > 0) tracking.legacyTurns.set(t.turn, recs)
+        }
+      }
+    } else if (Array.isArray(parsed.turns)) {
+      // v2：轮号是「自增序数」，无法映射回国消息 id → 原样作为 legacy 展示
+      for (const rawTurn of parsed.turns) {
+        if (typeof rawTurn !== 'object' || rawTurn === null) continue
+        const t = rawTurn as { turn?: unknown; records?: unknown }
+        if (typeof t.turn !== 'number' || !Number.isInteger(t.turn)) continue
+        const recs = parseRecordEntries(t.records)
+        if (recs.size > 0) tracking.legacyTurns.set(t.turn, recs)
+      }
     }
-    if (turns.size === 0) return null
-
-    // nextTurn 不得小于已有最大轮号，否则新一轮会覆盖历史轮
-    const maxTurn = Math.max(...Array.from(turns.keys()))
-    const persistedNext = parsed.nextTurn
-    const nextTurn =
-      typeof persistedNext === 'number' &&
-      Number.isInteger(persistedNext) &&
-      persistedNext >= maxTurn
-        ? persistedNext
-        : maxTurn
-    return { nextTurn, turns }
+    tracking.order.sort((a, b) => a - b)
+    if (tracking.turns.size === 0 && tracking.legacyTurns.size === 0) return null
+    return tracking
   } catch (e) {
     console.warn('[tracking] 读取持久化文件失败，按无历史处理:', e)
     return null
@@ -576,7 +687,15 @@ export function flushAllFileChanges(): void {
   trackingFlushTimers.clear()
 }
 
-/** 记录一次文件变更到指定会话（失败静默，不阻塞工具执行）。 */
+/**
+ * 记录一次文件变更到指定会话（失败静默，不阻塞工具执行）。
+ *
+ * <p>归属：写入 `currentMessageId` 那一轮；还没收到 started 事件时先进 pending，
+ * begin-turn 到达后并入。这样即使工具在事件到达前就执行完，记录也不会丢。</p>
+ *
+ * <p>无实际改动（old === new）时不记录：否则「读一遍再原样写回」也会弹出一张
+ * 「1 个文件已更改 +0 -0」的卡。</p>
+ */
 function trackFileChange(
   conversationId: number | null | undefined,
   root: string,
@@ -589,83 +708,57 @@ function trackFileChange(
   if (!isTrackableText(newContent)) return
   if (oldContent !== null && !isTrackableText(oldContent)) return
   try {
-    // 写入「当前轮」的记录表：reset 之后的一轮，历史轮保持不变
-    const tracking = trackingOf(conversationId)
-    const conv = currentRecordsOf(tracking)
-    // 总量预算：记录里存的是 old/new 全文，会经 IPC 原样传给渲染层。
-    // 不设上限时一个会话能攒到几十兆（实测有 74MB 的落盘文件），
-    // 查询一次就把主进程与渲染层一起拖死。超预算就放弃新记录 ——
-    // 宁可卡片少几个文件，也不能让整条链路卡住。
-    if (!conv.has(absPath) && convContentChars(conv) >= MAX_TOTAL_CONTENT_CHARS) {
-      console.warn('[trackFileChange] 会话内容预算用尽，跳过记录:', absPath)
-      return
-    }
-    // 容量上限：超出时丢弃最早插入的记录（Map 保持插入顺序）。
-    if (!conv.has(absPath) && conv.size >= MAX_FILES_PER_CONVERSATION) {
-      const oldest = conv.keys().next().value
-      if (oldest !== undefined) conv.delete(oldest)
-    }
+    // 写路径必须先读盘：主进程重启后内存为空，直接新建会把磁盘上的历史轮覆盖掉
+    const tracking = trackingForWrite(conversationId)
+    const recs = activeRecords(tracking)
     // 同一文件被多次写入时保留首次记录的 oldContent（diff 对轮起点），
     // 但增删行按最新内容重算，避免每次查询重复跑 LCS。
-    const existing = conv.get(absPath)
+    const existing = recs.get(absPath)
     const baseline = existing?.oldContent ?? oldContent
+    // 与轮起点完全一致 = 这轮写了个寂寞（读后原样写回），不占卡片也不占磁盘
+    if (baseline === newContent) {
+      if (existing) {
+        recs.delete(absPath)
+        scheduleTrackingFlush(conversationId)
+      }
+      return
+    }
+    if (!recs.has(absPath) && convRecordCount(tracking) >= MAX_FILES_PER_CONVERSATION) {
+      // 容量上限：丢弃最早的整轮（Map 保持插入顺序），而不是只删一个文件
+      const oldest = tracking.order[0]
+      if (oldest !== undefined && tracking.turns.delete(oldest)) {
+        tracking.order.shift()
+      } else if (!recs.has(absPath) && recs.size >= MAX_FILES_PER_CONVERSATION) {
+        const oldestPath = recs.keys().next().value
+        if (oldestPath !== undefined) recs.delete(oldestPath)
+      }
+    }
+    // 总量预算按整个会话算（旧实现只算当前轮，多轮累积后照样能撑爆 IPC）。
+    // 超预算时仍记录文件与行数，只是不带正文 —— 卡片要显示「哪些文件改了」，
+    // 预览区再提示无内容可看，比整条记录消失有用得多。
+    const overBudget =
+      !recs.has(absPath) && convContentChars(tracking) >= MAX_TOTAL_CONTENT_CHARS
+    if (overBudget) console.warn('[trackFileChange] 会话内容预算用尽，只保留统计:', absPath)
+    const contentAvailable = !overBudget
     const { additions, deletions } = countDiffLines(baseline, newContent)
-    conv.set(absPath, {
-      oldContent: baseline,
-      newContent,
+    // 性质按磁盘现状判断：写空文件 ≠ 删除，只有文件真的不在才算 deleted
+    const existsAfter = existsSync(absPath)
+    recs.set(absPath, {
+      oldContent: contentAvailable ? baseline : null,
+      newContent: contentAvailable ? newContent : '',
       root,
       additions,
       deletions,
+      contentAvailable,
+      kind: !existsAfter ? 'deleted' : baseline === null ? 'created' : 'modified',
     })
     scheduleTrackingFlush(conversationId)
 
     // 按轮的文件快照（仅在用户本机）：供「回退到某一轮之前」还原文件。
-    // existsAfter 用磁盘现状判断——删除与写入空文件都传 ''，只有现况能区分。
-    recordTurnSnapshot(conversationId, root, absPath, oldContent, newContent, existsSync(absPath))
+    recordTurnSnapshot(conversationId, root, absPath, oldContent, newContent, existsAfter)
   } catch (e) {
     console.warn('[trackFileChange] failed', e)
   }
-}
-
-/** 文本 → 逻辑行：空内容为 0 行，并去掉结尾换行产生的尾部空串
- *  （"a\nb\n" 是 2 行而非 3 行；与 git 的行数口径一致）。
- *  额外剥掉行尾遗留的 '\r'：CRLF 仓库（Windows git autocrlf 检出）按 '\n'
- *  切行后每行末尾都挂着 '\r'，一旦某次写入用了 LF，未改动行也会被误判为增删。 */
-function toLogicalLines(text: string | null): string[] {
-  if (!text) return []
-  const lines = text.split('\n')
-  if (lines[lines.length - 1] === '') lines.pop()
-  return lines.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
-}
-
-/** 简单逐行 LCS diff：统计新增/删除行数（用于汇总卡 "+x -y"）。 */
-function countDiffLines(
-  oldContent: string | null,
-  newContent: string
-): { additions: number; deletions: number } {
-  const oldLines = toLogicalLines(oldContent)
-  const newLines = toLogicalLines(newContent)
-  const n = oldLines.length
-  const m = newLines.length
-  // 大文件不走 LCS：规模超限时按「整份替换」估算，宁可数字保守也不卡死主进程。
-  if (n * m > MAX_DIFF_CELLS) {
-    return { additions: m, deletions: n }
-  }
-  // dp[i][j]：oldLines[0..i) 与 newLines[0..j) 的 LCS 长度（空间优化为两行滚动）
-  let prev = new Array<number>(m + 1).fill(0)
-  let curr = new Array<number>(m + 1).fill(0)
-  for (let i = 1; i <= n; i++) {
-    for (let j = 1; j <= m; j++) {
-      curr[j] =
-        oldLines[i - 1] === newLines[j - 1]
-          ? prev[j - 1] + 1
-          : Math.max(prev[j], curr[j - 1])
-    }
-    ;[prev, curr] = [curr, prev]
-    curr.fill(0)
-  }
-  const lcs = prev[m]
-  return { additions: m - lcs, deletions: n - lcs }
 }
 
 /** 默认工作目录根（Nova 安装后即存在）：<userData>/work-mode-projects。 */
@@ -2075,16 +2168,23 @@ async function handleRunCommand(
   })
 }
 
-/** 执行一条 git 命令（失败 reject，调用方自行兜底）。 */
+/**
+ * 执行一条 git 命令。
+ *
+ * <p><b>必须用 execFile + 参数数组</b>：旧实现把路径拼进 shell 字符串
+ * （``git show HEAD:${target}``），仓库里只要有一个 `a;del b` / `a$(rm -rf x)` 这种
+ * 文件名，就会被 shell 当成命令执行。参数数组不经过 shell，注入面为零。</p>
+ */
 function execGit(
-  command: string,
+  args: string[],
   cwd: string
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    exec(
-      command,
-      { cwd, timeout: 10_000, maxBuffer: 10 * 1024 * 1024 },
-      (error: ExecException | null, stdout: string, stderr: string) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: 10_000, maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => {
         if (error) reject(error)
         else resolve({ stdout, stderr })
       }
@@ -2104,27 +2204,15 @@ function isTrackableText(content: string): boolean {
 }
 
 /**
- * 解析 `git status --porcelain` 输出，取每条记录的目标路径（仓库相对、已去引号）。
- * 兼容三种形态：`XY path` / `XY "path with spaces"` / `XY old -> new`（rename/copy）。
+ * 路径是否在会话工作目录内（Windows 大小写不敏感，按分隔符对齐避免 `proj2` 命中 `proj`）。
+ *
+ * <p>用 realpath 前的字面比较即可：absPath 与 root 都来自同一套 resolve，符号链接
+ * 场景由调用方的 realpath 校验负责，这里只做归属判断。</p>
  */
-function parsePorcelainPaths(stdout: string): string[] {
-  const paths: string[] = []
-  for (const line of stdout.split('\n')) {
-    if (!line.trim()) continue
-    const m = line.match(/^..?\s(.*)$/)
-    if (!m) continue
-    let relPath = m[1].trim()
-    if (relPath.startsWith('"')) {
-      try {
-        relPath = JSON.parse(relPath)
-      } catch {
-        continue
-      }
-    }
-    const arrow = relPath.match(/^(.*)\s->\s(.*)$/)
-    paths.push((arrow ? arrow[2] : relPath).trim())
-  }
-  return paths
+function isInsideRoot(absPath: string, root: string): boolean {
+  const a = absPath.toLowerCase()
+  const b = resolve(root).toLowerCase()
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
 }
 
 /**
@@ -2137,10 +2225,11 @@ function parsePorcelainPaths(stdout: string): string[] {
 async function readGitBaselinePaths(cwd: string | undefined): Promise<Set<string> | null> {
   if (!cwd) return null
   try {
-    const inside = await execGit('git rev-parse --is-inside-work-tree', cwd)
+    const inside = await execGit(['rev-parse', '--is-inside-work-tree'], cwd)
     if (inside.stdout.trim() !== 'true') return null
-    const status = await execGit('git status --porcelain', cwd)
-    return new Set(parsePorcelainPaths(status.stdout))
+    // -z：路径原样输出，中文/空格/引号不再被转义成 "\\344\\270\\255"（JSON.parse 解不了的形态）
+    const status = await execGit(['status', '--porcelain', '-z', '--untracked-files=all'], cwd)
+    return new Set(parsePorcelainZ(status.stdout).map((entry) => entry.path))
   } catch {
     return null
   }
@@ -2155,7 +2244,7 @@ async function readGitBaselinePaths(cwd: string | undefined): Promise<Set<string
  * （实测某会话 150 个文件、含 jar/jpg，合计 +169271 行）。
  *
  * 已知取舍：用户原有的脏文件若被本轮命令改写，status 仍是 M、路径不变，这里检测不到。
- * 但那种改写基本都走 write_file / edit_file，已由 trackFileChange 记录。
+ * 那种改写由轮末的 git 轮次快照（numstat）补齐，两条口径合起来才完整。
  */
 async function captureGitChanges(
   cwd: string | undefined,
@@ -2167,21 +2256,28 @@ async function captureGitChanges(
   // 基线取不到 = 不在 git 仓库内或 git 不可用：本轮不做 git 捕获
   if (!baselinePaths) return
   try {
-    const rootRes = await execGit('git rev-parse --show-toplevel', cwd)
+    const rootRes = await execGit(['rev-parse', '--show-toplevel'], cwd)
     const repoRoot = rootRes.stdout.trim()
     if (!repoRoot) return
 
-    const status = await execGit('git status --porcelain', cwd)
-    for (const target of parsePorcelainPaths(status.stdout)) {
+    const status = await execGit(['status', '--porcelain', '-z', '--untracked-files=all'], cwd)
+    for (const entry of parsePorcelainZ(status.stdout)) {
+      const target = entry.path
       // 命令执行前就存在的脏文件，不归本轮
       if (baselinePaths.has(target)) continue
+      // 只处理「磁盘上有可读内容」的改动；删除分支随后单独判断
+      const isDeletion = /D/.test(entry.status)
+      if (!isDeletion && !isTrackableStatus(entry.status)) continue
 
       const absPath = resolve(repoRoot, target)
+      // 会话工作目录可能只是用户仓库的一个子目录：仓库里其它位置的改动不属于本轮对话，
+      // 记进去就是「追踪错误」（卡片列出用户根本没在本项目里动过的文件）。
+      if (!isInsideRoot(absPath, root)) continue
 
       // 旧内容：git show HEAD:<path>（未跟踪/新增文件会失败 → null）
       let oldContent: string | null = null
       try {
-        const show = await execGit(`git show HEAD:${target}`, cwd)
+        const show = await execGit(['show', `HEAD:${target}`], cwd)
         oldContent = show.stdout
       } catch {
         oldContent = null
@@ -2269,35 +2365,217 @@ async function handleListDirectory(
 }
 
 // ---------------------------------------------------------------------------
-// Handler: tracking:reset-file-changes
-// **开始新一轮**：递增轮号、给新轮建空表，不再清历史。
+// Handler: tracking:begin-turn
+// **开始新一轮**：把后续写入绑定到该轮的用户消息 id。
 //
-// 旧实现会把内存与磁盘一起删掉，导致「每条有文件修改的消息后面都有卡片」根本不可能实现：
-// 上一轮记录一删，历史卡片永久消失 —— 这也是用户反馈「重启或发新消息后明细就没了」的元凶。
+// <p>归属只认消息 id，不再靠「发消息前自增的轮号」：那个轮号会因为发送失败、
+// 切会话、渲染层按页重算而整体漂移，卡片就挂错轮（或干脆不显示）。</p>
 // ---------------------------------------------------------------------------
 
+async function handleBeginFileTurn(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number,
+  userMessageId: number
+): Promise<{ ok: boolean; turn: number | null }> {
+  if (!Number.isInteger(conversationId) || !Number.isInteger(userMessageId)) {
+    return { ok: false, turn: null }
+  }
+  const tracking = trackingForWrite(conversationId)
+  // started 事件之前跑完的写入先存在 pending，这里一次性并入本轮，避免丢记录
+  if (tracking.pending.size > 0) {
+    const target = recordsOf(tracking, userMessageId)
+    for (const [absPath, rec] of Array.from(tracking.pending.entries())) {
+      target.set(absPath, rec)
+    }
+    tracking.pending.clear()
+  } else if (!tracking.turns.has(userMessageId)) {
+    recordsOf(tracking, userMessageId)
+  }
+  tracking.currentMessageId = userMessageId
+  scheduleTrackingFlush(conversationId)
+  return { ok: true, turn: userMessageId }
+}
+
+/**
+ * Handler: tracking:reset-file-changes
+ *
+ * **只解绑当前轮**，不动任何历史记录。旧实现的语义是「发新消息前把整份追踪删掉」，
+ * 直接导致历史卡片永久消失；现在 reset 与记录归属完全解耦。
+ */
 async function handleResetFileChanges(
   _event: Electron.IpcMainInvokeEvent,
   conversationId: number
 ): Promise<{ ok: boolean }> {
   if (!Number.isInteger(conversationId)) return { ok: false }
-  // 先取消未落的防抖写：否则它会把「旧轮内容」按新的 nextTurn 写回，覆盖新一轮。
+  // 先取消未落的防抖写：避免它按旧状态写回
   const pending = trackingFlushTimers.get(conversationId)
   if (pending) {
     clearTimeout(pending)
     trackingFlushTimers.delete(conversationId)
   }
-  const tracking = trackingOf(conversationId)
-  tracking.nextTurn += 1
-  tracking.turns.set(currentTurnOf(tracking), new Map())
-  scheduleTrackingFlush(conversationId)
+  // 读路径（不创建）：重启后内存为空时若新建空容器，下一次落盘会把磁盘历史整份删掉
+  const tracking = trackingForRead(conversationId)
+  if (tracking) {
+    tracking.currentMessageId = null
+    // pending 属于「已经放弃的那一轮」：既不归属任何消息，也没有展示位
+    tracking.pending.clear()
+  }
   return { ok: true }
 }
 
-/** 把某一轮的记录表转成对外结构（相对路径 + 增删统计 + old/new 全文）。 */
+/**
+ * Handler: tracking:prune
+ *
+ * 回退到某轮之前：删掉该轮及之后的所有记录，否则卡片会继续展示已被回退的 diff。
+ */
+async function handlePruneFileChanges(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number,
+  userMessageId: number
+): Promise<{ ok: boolean; removed: number }> {
+  if (!Number.isInteger(conversationId) || !Number.isInteger(userMessageId)) {
+    return { ok: false, removed: 0 }
+  }
+  const tracking = trackingForRead(conversationId)
+  if (!tracking) return { ok: true, removed: 0 }
+  let removed = 0
+  const kept: number[] = []
+  for (const id of tracking.order) {
+    if (id >= userMessageId) {
+      if (tracking.turns.delete(id)) removed += 1
+    } else {
+      kept.push(id)
+    }
+  }
+  tracking.order = kept
+  if (tracking.currentMessageId !== null && tracking.currentMessageId >= userMessageId) {
+    tracking.currentMessageId = null
+  }
+  scheduleTrackingFlush(conversationId)
+  return { ok: true, removed }
+}
+
+/** Handler: tracking:drop —— 删除会话时连带清掉追踪文件（含文件全文）。 */
+async function handleDropFileTracking(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number
+): Promise<{ ok: boolean }> {
+  if (!Number.isInteger(conversationId)) return { ok: false }
+  const timer = trackingFlushTimers.get(conversationId)
+  if (timer) {
+    clearTimeout(timer)
+    trackingFlushTimers.delete(conversationId)
+  }
+  conversationTracking.delete(conversationId)
+  deleteTrackingFile(conversationId)
+  return { ok: true }
+}
+
+/**
+ * 轮末补账：把「git 看得到、内置写文件工具没记」的改动并入本轮记录。
+ *
+ * <p>来源包括命令行（`run_command` 跑脚本/构建工具）、MCP 工具、以及删除操作：
+ * 这些都不经过 write_file/edit_file，追踪侧原本完全看不见，于是「智能体明明改了
+ * 文件却不出卡」。现在回合结束时按影子仓库的 numstat 补齐，并且只补没有记录的路径
+ * （内置工具记的更准，带正文与精确行数，不能被覆盖）。</p>
+ */
+function applyGitTurnChanges(event: TurnCommitEvent): void {
+  const { conversationId, messageId, root, changes } = event
+  if (!Number.isInteger(conversationId) || !Number.isInteger(messageId)) {
+    return
+  }
+  try {
+    const tracking = trackingForWrite(conversationId)
+    const existing = tracking.turns.get(messageId)
+    // 既没有 git 变更、本轮也没有内置工具记录：无账可补，别凭空建一个空轮
+    if (!existing && changes.length === 0) return
+    const recs = existing ?? recordsOf(tracking, messageId)
+    // 先按磁盘对账：内置工具只在写入瞬间记录，之后被命令行删掉的文件追踪侧看不见
+    const reconciled = reconcileRecordsWithDisk(recs)
+    let added = 0
+    for (const change of changes) {
+      // 会话累计条数硬上限：超出就不再补账（已有记录仍然可见，不会因补账反而变少）
+      if (convRecordCount(tracking) >= MAX_FILES_PER_CONVERSATION) break
+      const absPath = resolve(root, change.path)
+      if (recs.has(absPath)) continue
+      recs.set(absPath, {
+        oldContent: null,
+        newContent: '',
+        root,
+        additions: change.additions,
+        deletions: change.deletions,
+        // git 只给行数与性质，没有正文：界面据此显示「无内容可预览」，而不是把空串当清空
+        contentAvailable: false,
+        kind: change.kind,
+      })
+      added += 1
+    }
+    if (added > 0 || reconciled > 0) scheduleTrackingFlush(conversationId)
+  } catch (e) {
+    console.warn('[tracking] 补录 git 变更失败（卡片可能缺少命令行改动）:', e)
+  }
+}
+
+/**
+ * 轮末按磁盘现状对账本轮记录。
+ *
+ * <p>内置写文件工具只在写入瞬间记录一次，之后由命令行删除（`Remove-Item`、脚本清理、
+ * MCP 工具）追踪侧完全看不见：文件已经不在磁盘上了，卡片却仍显示「新增 +N」，
+ * 点开还看得到正文。本轮的真实净效果有两种，必须分开处理：</p>
+ *
+ * <ul>
+ *   <li>本轮之前没有、现在也没有 → 净效果为零，删掉这条记录；</li>
+ *   <li>本轮之前有、现在没有 → 净效果是被删除，正文清空、行数按删除计。</li>
+ * </ul>
+ *
+ * <p>只在轮末调用（不放进查询路径）：历史轮记录要保持「该轮结束时的样子」，
+ * 不能因为用户后来删了文件就把当年那一轮的卡片改写掉。</p>
+ *
+ * @returns 被修正的记录条数（用于决定是否落盘）
+ */
+function reconcileRecordsWithDisk(recs: Map<string, FileChangeRecord>): number {
+  let changed = 0
+  for (const [absPath, rec] of Array.from(recs.entries())) {
+    let exists = true
+    try {
+      exists = existsSync(absPath)
+    } catch {
+      // 读状态失败按「还在」处理：宁可多显示一条，也不能把真实改动抹掉
+      exists = true
+    }
+    if (exists) continue
+    const kind = rec.kind ?? (rec.oldContent === null ? 'created' : 'modified')
+    if (kind === 'created') {
+      recs.delete(absPath)
+      changed += 1
+      continue
+    }
+    if (kind === 'deleted') continue
+    const { deletions } = countDiffLines(rec.oldContent ?? '', '')
+    recs.set(absPath, {
+      ...rec,
+      oldContent: rec.oldContent ?? '',
+      newContent: '',
+      additions: 0,
+      deletions,
+      kind: 'deleted',
+    })
+    changed += 1
+  }
+  return changed
+}
+
+/**
+ * 把某一轮的记录表转成对外结构。
+ *
+ * `withContent=false` 时只回元数据（路径 + 行数 + 性质）：by-turn 列表要给每一轮
+ * 都生成一份，若带全文，会话轮数越多每次刷新传输量越大（旧实现是 O(N²) 的 IPC 全量重传）。
+ * 正文在用户点开某轮 diff 时走 `tracking:get-turn-detail` 单独取。
+ */
 function buildSummary(
   conversationId: number,
-  map: Map<string, FileChangeRecord> | undefined
+  map: Map<string, FileChangeRecord> | undefined,
+  withContent = true
 ): FileChangeSummary {
   if (!map || map.size === 0) {
     return {
@@ -2316,13 +2594,16 @@ function buildSummary(
     } catch {
       rel = absPath
     }
+    const contentAvailable = rec.contentAvailable !== false
     return {
       path: rel,
       absPath,
-      oldContent: rec.oldContent,
-      newContent: rec.newContent,
+      oldContent: withContent && contentAvailable ? rec.oldContent : null,
+      newContent: withContent && contentAvailable ? rec.newContent : '',
       additions: rec.additions,
       deletions: rec.deletions,
+      kind: rec.kind,
+      contentAvailable: withContent && contentAvailable,
     }
   })
   return {
@@ -2334,22 +2615,10 @@ function buildSummary(
   }
 }
 
-/** 内存未命中时从磁盘回填（主进程重启后切回历史会话的典型路径）。 */
-function ensureTrackingLoaded(conversationId: number): ConversationTracking | null {
-  const cached = conversationTracking.get(conversationId)
-  if (cached) return cached
-  const persisted = loadTrackingFile(conversationId)
-  if (persisted) {
-    conversationTracking.set(conversationId, persisted)
-    return persisted
-  }
-  return null
-}
-
 // ---------------------------------------------------------------------------
 // Handler: tracking:get-file-changes
-// 当前轮的变更汇总。语义保持不变（任务结束渲染 / 右栏 diff 使用），
-// 只是数据来源从「会话级单表」换成「当前轮」。
+// 当前轮（最近一次 begin-turn 绑定的消息）的变更汇总，**带正文**。
+// 右栏 diff 与「本轮卡片」都用它；历史轮走 by-turn + detail。
 // ---------------------------------------------------------------------------
 
 async function handleGetFileChanges(
@@ -2357,32 +2626,82 @@ async function handleGetFileChanges(
   conversationId: number
 ): Promise<FileChangeSummary> {
   if (!Number.isInteger(conversationId)) return buildSummary(conversationId, undefined)
-  const tracking = ensureTrackingLoaded(conversationId)
+  const tracking = trackingForRead(conversationId)
   if (!tracking) return buildSummary(conversationId, undefined)
-  return buildSummary(conversationId, tracking.turns.get(currentTurnOf(tracking)))
+  const map =
+    tracking.currentMessageId !== null
+      ? tracking.turns.get(tracking.currentMessageId)
+      : tracking.pending
+  return buildSummary(conversationId, map)
 }
 
-// ---------------------------------------------------------------------------
-// Handler: tracking:get-file-changes-by-turn
-// 按轮返回全部变更汇总（轮号升序、跳过空轮）。渲染层据此把每轮的卡片
-// 挂到对应消息下面，实现「每条有文件修改的消息后面都有明细」。
-// ---------------------------------------------------------------------------
-
+/**
+ * Handler: tracking:get-file-changes-by-turn
+ *
+ * 按轮返回**元数据**（userMessageId + 路径/行数），让每轮的卡片挂到对应消息下面。
+ * 不再带 old/new 全文：给所有轮都回全文，是 O(N²) 的 IPC 重传（每轮结束都全量再传一次），
+ * 内容按需走 `tracking:get-turn-detail`。
+ *
+ * `legacy` 只带旧的序数轮（升级前的历史数据），渲染层按原口径展示。
+ */
 async function handleGetFileChangesByTurn(
   _event: Electron.IpcMainInvokeEvent,
   conversationId: number
-): Promise<Array<{ turn: number; summary: FileChangeSummary }>> {
+): Promise<
+  Array<{
+    userMessageId: number | null
+    /** 旧数据的序数轮号；新数据为 null（用 userMessageId 归属）。 */
+    turn: number | null
+    summary: FileChangeSummary
+  }>
+> {
   if (!Number.isInteger(conversationId)) return []
-  const tracking = ensureTrackingLoaded(conversationId)
+  const tracking = trackingForRead(conversationId)
   if (!tracking) return []
-  const out: Array<{ turn: number; summary: FileChangeSummary }> = []
-  for (const entry of Array.from(tracking.turns.entries())) {
-    const [turn, recs] = entry
-    if (recs.size === 0) continue
-    out.push({ turn, summary: buildSummary(conversationId, recs) })
+  const out: Array<{
+    userMessageId: number | null
+    turn: number | null
+    summary: FileChangeSummary
+  }> = []
+  for (const userMessageId of tracking.order) {
+    const recs = tracking.turns.get(userMessageId)
+    if (!recs || recs.size === 0) continue
+    out.push({
+      userMessageId,
+      turn: null,
+      summary: buildSummary(conversationId, recs, false),
+    })
   }
-  out.sort((a, b) => a.turn - b.turn)
+  for (const [turn, recs] of Array.from(tracking.legacyTurns.entries())) {
+    if (recs.size === 0) continue
+    out.push({
+      userMessageId: null,
+      turn,
+      summary: buildSummary(conversationId, recs, false),
+    })
+  }
   return out
+}
+
+/** Handler: tracking:get-turn-detail —— 单轮完整汇总（带正文），点开卡片时取。 */
+async function handleGetFileTurnDetail(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number,
+  userMessageId: number | null,
+  legacyTurn: number | null
+): Promise<FileChangeSummary> {
+  if (!Number.isInteger(conversationId)) return buildSummary(conversationId, undefined)
+  const tracking = trackingForRead(conversationId)
+  if (!tracking) return buildSummary(conversationId, undefined)
+  const map =
+    userMessageId != null
+      ? tracking.turns.get(userMessageId)
+      : legacyTurn != null
+        ? tracking.legacyTurns.get(legacyTurn)
+        : tracking.currentMessageId !== null
+          ? tracking.turns.get(tracking.currentMessageId)
+          : tracking.pending
+  return buildSummary(conversationId, map)
 }
 
 // ---------------------------------------------------------------------------
@@ -2465,7 +2784,11 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.LIST_DIRECTORY, handleListDirectory)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES, handleGetFileChanges)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES_BY_TURN, handleGetFileChangesByTurn)
+  ipcMain.handle(IPC_CHANNELS.GET_FILE_TURN_DETAIL, handleGetFileTurnDetail)
+  ipcMain.handle(IPC_CHANNELS.BEGIN_FILE_TURN, handleBeginFileTurn)
   ipcMain.handle(IPC_CHANNELS.RESET_FILE_CHANGES, handleResetFileChanges)
+  ipcMain.handle(IPC_CHANNELS.PRUNE_FILE_CHANGES, handlePruneFileChanges)
+  ipcMain.handle(IPC_CHANNELS.DROP_FILE_TRACKING, handleDropFileTracking)
   ipcMain.handle(IPC_CHANNELS.SELECT_FOLDER, handleSelectFolder)
   ipcMain.handle(IPC_CHANNELS.SELECT_FILES, handleSelectFiles)
   ipcMain.handle(IPC_CHANNELS.SET_PROJECT, handleSetProject)
@@ -2612,6 +2935,13 @@ export function registerFileHandlers(): void {
   loadSandboxPolicy()
   // 按轮的文件快照 IPC（只在本机读写，不上传）
   registerFileTurnSnapshotHandlers()
+  // 轮末把「git 看得见、追踪看不见」的改动（命令行 / MCP / 删除）补进本轮记录
+  setTurnCommitListener(applyGitTurnChanges)
+  // 快照的根以主进程为准：命令跑在哪个目录只有主进程知道（渲染层未手选项目时只有会话根），
+  // 根为空会让快照被静默跳过，命令行改动就永远进不了卡片。
+  setTurnRootResolver(
+    (conversationId) => sessionRoots.get(conversationId) ?? userSelectedRoot ?? null
+  )
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
 
   // 取消链路：用户「停止任务」时由渲染层调用，杀掉该会话全部在跑命令。

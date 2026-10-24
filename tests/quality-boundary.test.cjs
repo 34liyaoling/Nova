@@ -29,7 +29,17 @@ test('background conversation tools must retain their own selected project', asy
     // fileTurnSnapshots.ts，不参与本用例的路径解析）。
     './fileTurnSnapshots': {
       recordTurnSnapshot: () => {},
-      registerFileTurnSnapshotHandlers: () => {}
+      registerFileTurnSnapshotHandlers: () => {},
+      setTurnCommitListener: () => {}
+    },
+    // 纯函数（porcelain 解析）已抽到独立模块，单独有单测；本用例只关心项目根绑定。
+    './fileChangeUtils': {
+      isTrackableStatus: () => true,
+      parsePorcelainZ: () => []
+    },
+    // 行级 diff 与渲染层共用同一份实现，这里给最小实现即可。
+    '../../shared/lineDiff': {
+      countDiffLines: () => ({ additions: 0, deletions: 0 })
     },
     // 沙箱策略与确认框已从 fileHandlers 抽成独立模块（权限状态是跨 IPC 面的横切
     // 关注点，继续内联会让工具实现与授权状态互相缠绕）。本用例只验证「会话绑定

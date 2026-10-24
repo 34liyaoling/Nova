@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, resolve, dirname } from 'node:path'
 
 /**
  * 影子 Git 仓库：把「项目工作区在某一刻的样子」变成可寻址的提交。
@@ -14,11 +14,12 @@ import { join, resolve } from 'node:path'
  * 另外用 `info/exclude` 兜底常见产物目录（node_modules/dist/target/…）。二进制文件
  * 按字节存储，不再有「按 UTF-8 读文本会写坏」的问题。</p>
  *
- * <p><b>还原语义</b>：`reset --hard <sha>` 恢复/删除<b>已被跟踪</b>的文件；
- * 未跟踪文件（用户后来新建、还没被任何快照收录）一律不动 —— 宁可少删，不误删。</p>
+ * <p><b>还原语义</b>：<b>逐文件</b>还原 —— 只处理「工作区与目标提交有差异」的已跟踪文件，
+ * 单个文件写回/删除。未跟踪文件（用户后来新建、还没被任何快照收录）一律不动 ——
+ * 宁可少删，不误删。HEAD 也不动：回退只改工作区内容，下一次回合前的基线提交会自然收录。</p>
  *
- * <p><b>冲突判定</b>：还原前看 `status --porcelain`。已跟踪文件有未提交改动 = 冲突，
- * 调用方决定覆盖还是跳过。未跟踪文件不算冲突（reset 不会碰它们）。</p>
+ * <p><b>冲突判定</b>：逐文件比对内容哈希 —— 当前内容既不是目标版本、也不是「还原前应有的
+ * 版本」时，说明被外部改过，跳过该文件并上报冲突。冲突只影响它自己，不会拖累同批其它文件。</p>
  */
 export interface GitDirtyFile {
   path: string
@@ -44,6 +45,12 @@ export interface GitCommitResult {
 export interface GitFileChange {
   path: string
   kind: 'created' | 'modified' | 'deleted'
+}
+
+/** 一次 numstat 得到的单文件变更（路径相对工作区根，行数为 git 口径）。 */
+export interface GitNumstatChange extends GitFileChange {
+  additions: number
+  deletions: number
 }
 
 /** 单条 git 命令的超时：首次 add -A 在大型工作区可能偏慢，但必须有上限。 */
@@ -241,31 +248,49 @@ export class GitSnapshotStore {
       .some((line) => line.trim().length > 0 && !line.startsWith('!!'))
   }
 
-  /** 已跟踪文件的未提交改动（未跟踪文件不算：reset 不会碰它们）。 */
+  /** 已跟踪文件的未提交改动（未跟踪文件不算：回退不会碰它们）。 */
   async status(root: string): Promise<GitDirtyFile[]> {
     const workTree = resolve(root)
     const dir = this.repoDir(workTree)
     if (!existsSync(join(dir, 'config'))) return []
-    const result = await this.run(['status', '--porcelain'], workTree, 10_000, dir)
+    // -z：路径原样输出，中文/空格不会被 C 引号包成 "\344\270\255" 这种转义串
+    const result = await this.run(
+      ['status', '--porcelain', '-z', '--untracked-files=normal'],
+      workTree,
+      10_000,
+      dir
+    )
     if (result.code !== 0) return []
     const dirty: GitDirtyFile[] = []
-    for (const line of result.stdout.split('\n')) {
-      if (line.length < 4) continue
-      const code = line.slice(0, 2)
+    const tokens = result.stdout.split('\0')
+    for (let i = 0; i < tokens.length; i++) {
+      const raw = tokens[i]
+      if (raw.length < 4) continue
+      const code = raw.slice(0, 2)
+      // 重命名/复制：-z 下紧跟一条原路径，必须消费掉，否则它会变成一条假记录
+      const renamed = code.includes('R') || code.includes('C')
+      if (renamed) i++
       if (code.includes('?')) continue // 未跟踪：保留给用户，不参与冲突
       if (code.includes('!')) continue
-      dirty.push({ path: line.slice(3).trim(), status: code.trim() })
+      const path = raw.slice(3)
+      if (path) dirty.push({ path, status: code.trim() })
     }
     return dirty
   }
 
   /**
-   * 把工作区还原到指定提交。
+   * 把工作区还原到指定提交（逐文件）。
    *
-   * @param force false 时若已跟踪文件有未提交改动，返回冲突且一个文件都不动；
-   *              true 时直接覆盖（未跟踪文件仍然保留）
+   * @param force      true = 冲突文件也覆盖；false = 冲突文件跳过并上报，其余文件照常还原
+   * @param expectedSha 还原前工作区「本应处于」的提交，用于识别外部改动。缺省 = 当前 HEAD。
+   *                    撤销回退时传回退前的目标提交，才能分清「回退造成的差异」与「用户又改的」。
    */
-  async restore(root: string, sha: string, force: boolean): Promise<GitRestoreResult> {
+  async restore(
+    root: string,
+    sha: string,
+    force: boolean,
+    expectedSha?: string
+  ): Promise<GitRestoreResult> {
     const workTree = resolve(root)
     const dir = this.repoDir(workTree)
     if (!sha || !existsSync(join(dir, 'config'))) {
@@ -278,32 +303,92 @@ export class GitSnapshotStore {
     }
 
     return this.withLock(dir, async () => {
-      const conflicts = await this.status(workTree)
-      if (!force && conflicts.length > 0) {
-        return { ok: false, available: true, restored: 0, removed: 0, conflicts, sha }
-      }
+      // 「工作区 vs 目标提交」的差异（含性质）。让 git 自己比较，换行转换、过滤器、
+      // 子模块等口径都与 add/commit 时完全一致；未跟踪文件不出现（用户自建内容不参与回退）。
+      const targetDiff = await this.diffAgainst(workTree, dir, sha)
+      if (!targetDiff) throw new Error('读取目标快照差异失败')
 
       const head = await this.run(['rev-parse', 'HEAD'], workTree, 5000, dir)
-      const from = head.code === 0 ? head.stdout.trim() : ''
+      const headSha = head.code === 0 ? head.stdout.trim() : ''
+      // 还原前工作区「本应处于」的提交；缺省为当前 HEAD
+      const expected = expectedSha && expectedSha !== sha ? expectedSha : headSha
+      // 与期望状态也有差异 = 在期望状态之后又被改过（用户手改 / 更晚的快照）。
+      // 判不出期望状态时（空仓库、缺提交、期望就是目标本身）一律按「有差异即冲突」：
+      // 宁可让用户点一次「仍然覆盖」，也不能静默吃掉他刚写的文件。
+      const expectedDiff =
+        expected && expected !== sha ? await this.diffAgainst(workTree, dir, expected) : null
 
-      const reset = await this.run(['reset', '--hard', sha], workTree, EXEC_TIMEOUT_MS, dir)
-      if (reset.code !== 0) {
-        throw new Error(`还原失败: ${reset.stderr.trim() || reset.code}`)
-      }
-
+      const conflicts: GitDirtyFile[] = []
       let restored = 0
       let removed = 0
-      if (from) {
-        const diff = await this.run(['diff', '--name-status', from, sha], workTree, 15_000, dir)
-        for (const line of diff.stdout.split('\n')) {
-          const [status] = line.split('\t')
-          if (!status) continue
-          if (status.startsWith('D')) removed += 1
-          else restored += 1
+
+      for (const [path, status] of Array.from(targetDiff.entries())) {
+        const externallyChanged = expectedDiff ? expectedDiff.has(path) : true
+        if (externallyChanged && !force) {
+          conflicts.push({ path, status })
+          continue
+        }
+
+        const abs = join(workTree, path)
+        try {
+          if (status === 'A') {
+            // 目标提交里没有这个文件（本轮新建的）→ 回退就是删掉它
+            if (existsSync(abs)) {
+              rmSync(abs, { force: true })
+              removed += 1
+            }
+            continue
+          }
+          // 目标里有 → 按字节写回（cat-file 给的是已入库内容，二进制也不会被读坏）
+          const blob = await this.runBuffer(
+            ['cat-file', 'blob', `${sha}:${path}`],
+            workTree,
+            15_000,
+            dir
+          )
+          if (blob.code !== 0) {
+            conflicts.push({ path, status })
+            continue
+          }
+          mkdirSync(dirname(abs), { recursive: true })
+          writeFileSync(abs, blob.stdout)
+          restored += 1
+        } catch (e) {
+          console.warn('[snapshot] 逐文件还原失败:', path, e)
+          conflicts.push({ path, status })
         }
       }
-      return { ok: true, available: true, restored, removed, conflicts: [], sha }
+
+      // 有文件因外部改动被跳过时 ok=false：调用方据此让用户决定是否强制覆盖。
+      return { ok: conflicts.length === 0, available: true, restored, removed, conflicts, sha }
     })
+  }
+
+  /**
+   * 工作区与某提交的差异：路径 → 性质（A=目标里没有 / D=目标里有但工作区没了 / M=改过）。
+   * 用 `--name-status -z`：路径原样（中文、空格不被转义），状态与路径以 NUL 成对出现。
+   */
+  private async diffAgainst(
+    workTree: string,
+    dir: string,
+    rev: string
+  ): Promise<Map<string, string> | null> {
+    const res = await this.run(
+      ['diff', '--name-status', '--no-renames', '-z', rev, '--'],
+      workTree,
+      20_000,
+      dir
+    )
+    if (res.code !== 0) return null
+    const map = new Map<string, string>()
+    const tokens = res.stdout.split('\0')
+    for (let i = 0; i + 1 < tokens.length; i += 2) {
+      const status = tokens[i]
+      const path = tokens[i + 1]
+      if (!status || !path) continue
+      map.set(path, status.charAt(0))
+    }
+    return map
   }
 
   /** 当前 HEAD（影子仓库最新快照）；空仓库返回 null。 */
@@ -428,6 +513,54 @@ export class GitSnapshotStore {
     }
   }
 
+  /**
+   * 两个快照之间**全部**文件的变更清单（含行数）。
+   *
+   * <p>为什么要有它：内置写文件工具会自己记变更，但智能体还能用命令行、MCP、
+   * 包管理器改文件 —— 这些改动只有 git 看得见。回合结束时用一次 numstat 补齐，
+   * 「明明改了文件却不出卡」才不会发生。</p>
+   *
+   * <p>二进制文件（numstat 为 `-`）直接跳过：既没有可展示的行数，也没有可预览的正文。</p>
+   */
+  async numstatChanges(root: string, from: string, to: string): Promise<GitNumstatChange[]> {
+    const workTree = resolve(root)
+    const dir = this.repoDir(workTree)
+    if (!from || !to || from === to || !existsSync(join(dir, 'config'))) return []
+
+    const [numstat, nameStatus] = await Promise.all([
+      this.run(['diff', '--numstat', '--no-renames', '-z', from, to], workTree, 20_000, dir),
+      this.run(['diff', '--name-status', '--no-renames', '-z', from, to], workTree, 20_000, dir)
+    ])
+    if (numstat.code !== 0 || nameStatus.code !== 0) return []
+
+    // -z 时 name-status 是「状态 \0 路径 \0」成对出现，路径原样（不转义中文/空格）
+    const kinds = new Map<string, GitFileChange['kind']>()
+    const tokens = nameStatus.stdout.split('\0')
+    for (let i = 0; i + 1 < tokens.length; i += 2) {
+      const code = tokens[i]
+      const path = tokens[i + 1]
+      if (!path) continue
+      kinds.set(path, code.startsWith('A') ? 'created' : code.startsWith('D') ? 'deleted' : 'modified')
+    }
+
+    const out: GitNumstatChange[] = []
+    for (const entry of numstat.stdout.split('\0')) {
+      if (!entry) continue
+      const parts = entry.split('\t')
+      if (parts.length < 3) continue
+      const [addRaw, delRaw] = parts
+      const path = parts.slice(2).join('\t')
+      if (!path || addRaw === '-' || delRaw === '-') continue
+      out.push({
+        path,
+        kind: kinds.get(path) ?? 'modified',
+        additions: Number(addRaw) || 0,
+        deletions: Number(delRaw) || 0
+      })
+    }
+    return out
+  }
+
   // ── 内部 ──────────────────────────────────────────────────────────────
 
   private withLock<T>(repoDir: string, task: () => Promise<T>): Promise<T> {
@@ -463,6 +596,35 @@ export class GitSnapshotStore {
           const raw = (error as { code?: unknown } | null)?.code
           const code = error ? (typeof raw === 'number' ? raw : 1) : 0
           resolvePromise({ code, stdout: stdout ?? '', stderr: stderr ?? '' })
+        }
+      )
+    })
+  }
+
+  /** 与 {@link run} 相同，但按原始字节返回 —— 还原时不能把二进制文件当 UTF-8 读坏。 */
+  private runBuffer(
+    args: string[],
+    cwd: string,
+    timeout: number,
+    gitDir?: string
+  ): Promise<{ code: number; stdout: Buffer }> {
+    const full = gitDir ? ['--git-dir', gitDir, '--work-tree', cwd, ...args] : args
+    return new Promise((resolvePromise) => {
+      execFile(
+        'git',
+        full,
+        {
+          cwd,
+          timeout,
+          windowsHide: true,
+          maxBuffer: 64 * 1024 * 1024,
+          encoding: 'buffer',
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+        },
+        (error, stdout) => {
+          const raw = (error as { code?: unknown } | null)?.code
+          const code = error ? (typeof raw === 'number' ? raw : 1) : 0
+          resolvePromise({ code, stdout: stdout ?? Buffer.alloc(0) })
         }
       )
     })

@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import { GitSnapshotStore } from '../git/gitSnapshotStore'
+import { GitSnapshotStore, type GitNumstatChange } from '../git/gitSnapshotStore'
 
 /**
  * 按「轮」归档的文件快照（只在用户本机）。
@@ -137,7 +137,14 @@ interface GitConversationState {
   lastPost: Record<string, string>
   turns: Record<string, GitTurnRecord>
   /** 最近一次「回退」发生前的工作区，供撤销回退正向还原。 */
-  undoAnchor: { root: string; sha: string; at: string } | null
+  undoAnchor: {
+    root: string
+    /** 回退前的快照（撤销时正向还原的目标）。 */
+    sha: string
+    /** 回退后工作区所处的快照（= 该轮 preSha），用于区分「回退差异」与「用户又改的」。 */
+    fromSha?: string | null
+    at: string
+  } | null
 }
 
 const gitStateCache = new Map<number, GitConversationState>()
@@ -536,13 +543,15 @@ export async function ensureBaseline(
   conversationId: number,
   root: string
 ): Promise<{ ok: boolean; sha?: string }> {
-  if (!GIT_SNAPSHOTS_ENABLED || !root) return { ok: false }
+  if (!GIT_SNAPSHOTS_ENABLED) return { ok: false }
+  // 主进程解析不出根时才用调用方传入的值（见 effectiveRoot 的说明）
+  const rootKey = effectiveRoot(conversationId, root)
+  if (!rootKey) return { ok: false }
   try {
     const store = getGitStore()
     if (!(await store.available())) return { ok: false }
     // 统一成绝对路径再做键：`D:/x` 与 `D:\x` 指向同一个影子仓库，
     // 键不归一就会出现「同一项目两份基线、pre 取不到」的怪状。
-    const rootKey = resolve(root)
     const state = loadGitState(conversationId)
     const hasBaseline = Boolean(state.lastPost[rootKey])
     if (hasBaseline && !(await store.hasChanges(rootKey))) {
@@ -561,18 +570,65 @@ export async function ensureBaseline(
   }
 }
 
+/** 回合结束时的通知载荷：本轮 pre→post 的全部文件变化（git 口径，已含行数）。 */
+export interface TurnCommitEvent {
+  conversationId: number
+  messageId: number
+  root: string
+  changes: GitNumstatChange[]
+}
+
+/**
+ * 回合快照提交完成的回调。
+ *
+ * <p>变更追踪（fileHandlers）只认内置写文件工具，命令行/MCP 改的文件它看不见；
+ * 而 git 快照看得到全部。这里把两者接起来：提交完成后回调一次，让追踪侧按
+ * git 结果补齐本轮记录 —— 否则「智能体明明改了文件却不出卡」会一直存在。</p>
+ */
+let turnCommitListener: ((event: TurnCommitEvent) => void) | null = null
+
+export function setTurnCommitListener(fn: ((event: TurnCommitEvent) => void) | null): void {
+  turnCommitListener = fn
+}
+
+/**
+ * 会话根目录解析回调（由 fileHandlers 注册）。
+ *
+ * <p>渲染层不一定知道本轮真正的执行根：未手选项目时，会话根只存在于主进程的
+ * `sessionRoots`。根为空 → 快照被静默跳过 → 没有 pre 基线 → 轮末补账也不发生，
+ * 于是命令行（run_command / MCP）改的文件永远进不了卡片。</p>
+ *
+ * <p>命令实际执行在哪个目录，主进程是最清楚的，所以这里**以主进程的根为准**，
+ * 渲染层传来的值只在主进程解析不出时兜底。</p>
+ */
+let turnRootResolver: ((conversationId: number) => string | null) | null = null
+
+export function setTurnRootResolver(
+  fn: ((conversationId: number) => string | null) | null
+): void {
+  turnRootResolver = fn
+}
+
+/** 本轮真实工作区根（已归一化为绝对路径）；都解析不出时返回空串表示「不做快照」。 */
+function effectiveRoot(conversationId: number, root: string): string {
+  const resolved = turnRootResolver?.(conversationId)
+  const chosen = resolved && resolved.trim() ? resolved : root
+  return chosen ? resolve(chosen) : ''
+}
+
 /** 回合结束：把整棵工作区提交成快照。失败只降级，不影响对话。 */
 export async function commitTurn(
   conversationId: number,
   messageId: number,
   root: string
 ): Promise<{ ok: boolean; sha?: string }> {
-  if (!GIT_SNAPSHOTS_ENABLED || !root) return { ok: false }
+  if (!GIT_SNAPSHOTS_ENABLED) return { ok: false }
+  // 与 ensureBaseline 用同一套根解析与归一化键，否则 pre 取不到
+  const rootKey = effectiveRoot(conversationId, root)
+  if (!rootKey) return { ok: false }
   try {
     const store = getGitStore()
     if (!(await store.available())) return { ok: false }
-    // 与 ensureBaseline 用同一个归一化键，否则 pre 取不到（见那里的说明）
-    const rootKey = resolve(root)
     const state = loadGitState(conversationId)
     const key = String(messageId)
     const existing = state.turns[key]
@@ -586,17 +642,34 @@ export async function commitTurn(
       return { ok: true, sha: result.sha }
     }
 
+    const before = existing ? existing.preSha : preSha
     state.lastPost[rootKey] = result.sha
     state.turns[key] = {
       root: rootKey,
       // 一轮的「之前」一旦确定就不可改写（首轮就是确定的 null，也不能被后来补上）。
       // 用 existing ? ... : ... 而不是 `??`：null 在这里是有意义的取值，不是「未设置」。
-      preSha: existing ? existing.preSha : preSha,
+      preSha: before,
       postSha: result.sha,
       at: new Date().toISOString()
     }
     saveGitState(conversationId, state)
     maybeGc(rootKey)
+
+    // 只在「首次登记这一轮」时补账：重复提交（过期 messageId / 工作区又被改过）
+    // 如果把新差异算到旧轮头上，卡片内容与真实回合就错位了。
+    if (turnCommitListener) {
+      let changes: GitNumstatChange[] = []
+      if (!existing && before) {
+        try {
+          changes = await store.numstatChanges(rootKey, before, result.sha)
+        } catch (e) {
+          console.warn('[snapshot] 读取本轮 git 变更失败（卡片可能缺少命令行改动）:', e)
+        }
+      }
+      // 没有 git 变更也要回调：追踪侧还要按磁盘对账 —— 本轮「建了又删」的文件
+      // 在 pre/post 里都不存在（git 天然看不见），但 write_file 已把它记成「新增」。
+      turnCommitListener({ conversationId, messageId, root: rootKey, changes })
+    }
     return { ok: true, sha: result.sha }
   } catch (e) {
     console.warn('[snapshot] git 快照提交失败，回退将使用逐文件清单:', e)
@@ -641,10 +714,11 @@ function describeGitConflict(path: string, status: string): { path: string; reas
 }
 
 /**
- * 还原（IPC 用）：有 git 记录走整树还原，否则回落逐文件清单。
+ * 还原（IPC 用）：有 git 记录走 git 还原，否则回落逐文件清单。
  *
- * <p>git 路径下一次 checkout 就覆盖「目标轮及之后全部轮次」的改动 ——
- * 不再需要逐轮反序累加，也没有「一冲突拖累整轮」的问题。</p>
+ * <p>git 路径下，逐文件还原会覆盖「目标轮及其之后全部轮次」的改动 —— 不再需要逐轮
+ * 反序累加；冲突只跳过出问题的那个文件，不再「一条脏文件拖累整轮」。还原只改工作区、
+ * 不动 HEAD，`lastPost` 随之指向还原后的树，下一轮的基线才落在正确的时间线上。</p>
  */
 export async function restoreTurnAsync(
   conversationId: number,
@@ -659,17 +733,31 @@ export async function restoreTurnAsync(
       const store = getGitStore()
       if (await store.available()) {
         if (direction === 'back' && record.preSha) {
-          // 撤销回退要回到「回退发生前」的工作区：先记下当前 HEAD，再整树回退
+          // 撤销回退要回到「回退发生前」的工作区：先记下当前快照，再逐文件回退。
+          // 逐文件还原只改工作区、不动 HEAD；lastPost 记的是「工作区对应的树」，
+          // 所以回退后必须指向 preSha —— 下一次基线提交/下一轮 pre 才落在回退点上。
           const head = await store.head(record.root)
-          const res = await store.restore(record.root, record.preSha, force)
-          if (res.ok) {
-            // 回退后工作区停在 preSha：下一轮的基线必须跟着改，否则会拿旧时间线做 diff
-            state.lastPost[record.root] = record.preSha
-            if (head) {
-              state.undoAnchor = { root: record.root, sha: head, at: new Date().toISOString() }
+          // 还原前工作区应有的样子：优先 lastPost（连续回退时 HEAD 还停在更晚的树上，
+          // 拿 HEAD 当期望值会把「上一轮回退造成的差异」误判成用户手改，整批跳过文件）
+          const previous = state.lastPost[record.root] ?? head
+          const expected = previous && previous !== record.preSha ? previous : undefined
+          const res = await store.restore(record.root, record.preSha, force, expected)
+          // lastPost 必须跟着工作区走：即使这次一个文件都不需要动（工作区已经是目标状态），
+          // 也要指向 preSha —— 否则下一次回退会拿更晚的树当期望值，把「已经正确的文件」
+          // 全判成用户手改，回退变成一堆冲突弹窗。
+          const moved = state.lastPost[record.root] !== record.preSha
+          if (moved) state.lastPost[record.root] = record.preSha
+          if (res.restored > 0 || res.removed > 0) {
+            if (previous && previous !== record.preSha) {
+              state.undoAnchor = {
+                root: record.root,
+                sha: previous,
+                fromSha: record.preSha,
+                at: new Date().toISOString()
+              }
             }
-            saveGitState(conversationId, state)
           }
+          if (moved) saveGitState(conversationId, state)
           return {
             ok: res.ok,
             available: res.available,
@@ -681,10 +769,17 @@ export async function restoreTurnAsync(
         }
         if (direction === 'forward' && state.undoAnchor) {
           const anchor = state.undoAnchor
-          const res = await store.restore(anchor.root, anchor.sha, force)
-          if (res.ok) {
+          // 期望状态 = 回退后工作区所处的快照：用户在那之后又改过的文件才算冲突
+          const res = await store.restore(
+            anchor.root,
+            anchor.sha,
+            force,
+            anchor.fromSha ?? undefined
+          )
+          if (res.restored > 0 || res.removed > 0 || res.ok) {
             state.lastPost[anchor.root] = anchor.sha
-            state.undoAnchor = null
+            // 还有冲突没还原就保留锚点，让用户可以再点一次「仍然覆盖」
+            if (res.ok) state.undoAnchor = null
             saveGitState(conversationId, state)
           }
           return {

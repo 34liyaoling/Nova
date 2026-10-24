@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FC } from 'react'
 import { FileCode, Plus, Minus } from 'lucide-react'
 import { cn } from '@/utils/cn'
-import { computeLineDiff, type DiffRow } from '@/utils/diff'
+import { computeLineDiff, type LineDiffRow as DiffRow } from '@shared/lineDiff'
 import type { FileChangeSummary, FileChangeInfo } from '@shared/types'
 
 export interface FileDiffViewProps {
@@ -106,13 +106,15 @@ const DiffLine: FC<{
   )
 }
 
-/** 文件列表行：路径 + 增删统计，选中时左侧一条主色竖标。 */
+/** 文件列表行：路径 + 增删统计 + 性质，选中时左侧一条主色竖标。 */
 const FileRow: FC<{
   file: FileChangeInfo
   active: boolean
   onClick: () => void
 }> = ({ file, active, onClick }) => {
-  const isNew = file.oldContent == null
+  // 性质优先取主进程给的 kind：命令行/MCP 改的文件没有正文（oldContent=null），
+  // 单看内容会把「修改」误标成「新增」。
+  const kind = file.kind ?? (file.oldContent == null ? 'created' : 'modified')
   return (
     <button
       type="button"
@@ -129,9 +131,13 @@ const FileRow: FC<{
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
         {file.path}
       </span>
-      {isNew ? (
+      {kind === 'created' ? (
         <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-px text-[9px] font-medium text-emerald-700 dark:text-emerald-400">
           新增
+        </span>
+      ) : kind === 'deleted' ? (
+        <span className="shrink-0 rounded bg-red-500/15 px-1 py-px text-[9px] font-medium text-red-600 dark:text-red-400">
+          删除
         </span>
       ) : null}
       <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
@@ -220,20 +226,31 @@ export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
 
       {/* diff 正文 */}
       {selected ? (
-        <div className="min-h-0 flex-1 overflow-auto pt-1">
-          {rows.map((row, idx) =>
-            row.type === 'ellipsis' ? (
-              <EllipsisLine key={idx} />
-            ) : (
-              <DiffLine
-                key={idx}
-                row={row}
-                oldNo={lineNos[idx].old}
-                newNo={lineNos[idx].new}
-              />
-            )
-          )}
-        </div>
+        selected.contentAvailable === false ? (
+          // 命令行 / MCP 改的文件只留了行数，没有正文：说清楚原因，别让它显示成「空 diff」
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 text-center text-xs text-muted-foreground">
+            <span className="font-mono text-foreground/80">{selected.path}</span>
+            <span className="font-mono text-[11px]">
+              +{selected.additions} -{selected.deletions}
+            </span>
+            <span>仅记录了该文件的行数变化（改动由命令行或 MCP 工具产生），没有可逐行预览的内容</span>
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-auto pt-1">
+            {rows.map((row, idx) =>
+              row.type === 'ellipsis' ? (
+                <EllipsisLine key={idx} />
+              ) : (
+                <DiffLine
+                  key={idx}
+                  row={row}
+                  oldNo={lineNos[idx].old}
+                  newNo={lineNos[idx].new}
+                />
+              )
+            )}
+          </div>
+        )
       ) : (
         <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
           无文件变更

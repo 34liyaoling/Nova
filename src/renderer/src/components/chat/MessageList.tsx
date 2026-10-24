@@ -39,18 +39,21 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const streamingStatus = run.status
 
   // 文件变更汇总：
-  //  - fileChanges      = 当前轮（末尾兜底卡 + 右栏 diff 默认数据）
-  //  - fileChangesByTurn = 全部轮次（把卡片挂到「产生这些改动的那轮消息」下面）
+  //  - fileChanges            = 当前轮（末尾兜底卡 + 右栏 diff 默认数据，带正文）
+  //  - fileChangesByTurn      = 各轮元数据，键是**用户消息 id**（不带正文）
+  //  - fileChangesLegacyTurns = 升级前的历史数据，键是旧的序数轮号
   // 点卡片不弹浮层，而是把右侧展示栏切到该轮的 diff 视图（Trae / WorkBuddy 式）。
   const fileChanges = useConversationStore((s) => s.fileChanges)
   const fileChangesByTurn = useConversationStore((s) => s.fileChangesByTurn)
+  const fileChangesLegacyTurns = useConversationStore((s) => s.fileChangesLegacyTurns)
+  const openTurnDiff = useConversationStore((s) => s.openTurnDiff)
   // 子代理骨架（回放用）：随会话加载，任务结束时刷新
   const subAgentRuns = useConversationStore((s) => s.subAgentRuns)
   const openDiff = useChatStore((s) => s.openDiff)
   // 右栏是否正显示本次变更 —— 用于把汇总卡标成「已展开」。
   const previewOpen = useChatStore((s) => s.previewOpen)
   const previewView = useChatStore((s) => s.previewView)
-  const diffSummary = useChatStore((s) => s.diffSummary)
+  const diffTurnKey = useChatStore((s) => s.diffTurnKey)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -120,12 +123,6 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // re-rendered from reloaded data.
   const liveTurnActive = streamingStatus !== 'idle'
   const showStreaming = liveTurnActive
-  // 注意：任务到达终态后 status 会定格在 done / cancelled / error（刻意不回 idle，
-  // 否则定格气泡会凭空消失），所以「文件变更卡是否该出现」不能用 !showStreaming
-  // （它在定格态恒为 true，卡片将永远不显示），而要看推进位 isStreaming：
-  // 推进中（含等待授权）隐藏，一到终态立即显示。
-  const showFileChangeCard =
-    !isStreaming && fileChanges != null && fileChanges.totalFiles > 0
 
   const displayItems = useMemo(() => {
     if (!liveTurnActive) return items
@@ -139,23 +136,35 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   }, [items, liveTurnActive])
 
   /**
-   * 给每个列表项标上「第几轮」：第 N 个用户消息及其后的 run 属于第 N 轮。
+   * 给每个列表项标上归属：`userMessageId` = 它前面最近的那条用户消息。
    *
-   * 主进程的追踪轮号与之一一对应（每次发消息前递增），据此就能把每轮的变更卡片
-   * 挂到那轮消息下面，而不是永远只在列表末尾放一张。
+   * <p><b>不再用「页内第几个用户消息」当轮号</b>：消息是分页的（每页 20 条），
+   * 那个计数与主进程存的轮号根本没有对应关系 —— 历史会话最新页只有 1 条 user 时，
+   * 绝对第 7 轮会被算成第 1 轮；单轮工具调用超过 20 条时最新页里甚至没有 user，
+   * 卡片直接不显示。消息 id 才是稳定的归属键。</p>
+   *
+   * `turnNo` 只为兼容升级前的历史数据（那时存的是序数轮号）保留。
    *
    * `userMessageId` 同时是子代理骨架的归属键（后端 sub_agent_run.user_message_id），
    * run 分组紧跟在自己的 user 消息之后，所以沿列表往下扫一遍即可拿到。
    */
   const itemsWithTurn = useMemo(() => {
-    let turn = 0
+    let turnNo = 0
     let lastUserId: number | null = null
-    return displayItems.map((item) => {
+    const rows = displayItems.map((item) => {
       if (item.kind === 'user') {
-        turn += 1
+        turnNo += 1
         lastUserId = item.message.id
       }
-      return { item, turn, userMessageId: lastUserId }
+      return { item, turnNo, userMessageId: lastUserId }
+    })
+    // 同一轮被「继续」拆成多段 run 时，卡片只该挂一次（挂在该轮最后一段下面），
+    // 否则一条用户消息下面会重复出现好几张一模一样的「n 个文件已更改」。
+    return rows.map((row, idx) => {
+      const next = rows[idx + 1]
+      const isLastOfTurn =
+        !next || next.item.kind === 'user' || next.userMessageId !== row.userMessageId
+      return { ...row, isLastOfTurn }
     })
   }, [displayItems])
 
@@ -167,18 +176,73 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
    */
   const subAgentRunsByTurn = useMemo(() => groupRunsByTurn(subAgentRuns), [subAgentRuns])
 
-  /** 列表最后一轮的轮号（用于判断末尾兜底卡是否还有必要）。 */
-  const lastTurnNo =
-    itemsWithTurn.length > 0 ? itemsWithTurn[itemsWithTurn.length - 1].turn : 0
+  /**
+   * 末尾兜底卡：当前这一轮的任务刚结束、但它的 run 因为「定格气泡」还没进列表
+   * （`liveTurnActive` 时 displayItems 会把最后一段 run 裁掉），因此没有位置挂卡片。
+   *
+   * 这里补一张挂在本轮用户消息 id 上 —— 优先用按轮元数据（归属明确），
+   * 元数据还没回来时先用当前轮汇总顶着；两者都没有就不显示。
+   * 一旦后面的 run 真的渲染出来了（liveTurnActive 结束），改由 run 下方的卡片承接。
+   */
+  const lastUserMessageId = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i]
+      if (it.kind === 'user') return it.message.id
+    }
+    return null
+  }, [items])
 
   /**
-   * 末尾兜底卡：任务刚结束、按轮数据还没回来时，先用当前轮汇总补一张，
-   * 免得卡片在这段刷新窗口里空一下；按轮数据到位后自动让位。
+   * 最后一轮的卡片是否已经真的渲染出来 —— 「run 有了」还不够，还得有可挂的数据。
+   *
+   * <p>任务刚结束、消息还没刷新回来时，页面上呈现的是本地临时用户消息（负数 id），
+   * 按这个 id 取 by-turn 一定取不到：run 气泡在、卡片却没了。只有把「run 在 + 数据在」
+   * 两件事都满足才算渲染完成，末尾兜底卡才知道该不该出手（否则会出现重复卡片）。</p>
    */
-  const tailFallback =
-    showFileChangeCard && lastTurnNo > 0 && fileChangesByTurn[lastTurnNo] == null
-      ? fileChanges
-      : null
+  const lastTurnCardRendered = useMemo(() => {
+    if (lastUserMessageId == null) return false
+    const rows = itemsWithTurn.filter(
+      (it) =>
+        it.item.kind !== 'user' &&
+        it.userMessageId === lastUserMessageId &&
+        it.isLastOfTurn
+    )
+    if (rows.length === 0) return false
+    if ((fileChangesByTurn[lastUserMessageId]?.totalFiles ?? 0) > 0) return true
+    const turnNo = rows[rows.length - 1].turnNo
+    return (fileChangesLegacyTurns[turnNo]?.totalFiles ?? 0) > 0
+  }, [itemsWithTurn, lastUserMessageId, fileChangesByTurn, fileChangesLegacyTurns])
+
+  const tailFallback = useMemo(() => {
+    if (lastTurnCardRendered || isStreaming) return null
+    // 页面里有本轮用户消息时优先用按轮元数据（归属明确）
+    const byTurn = lastUserMessageId != null ? fileChangesByTurn[lastUserMessageId] : undefined
+    if (byTurn && byTurn.totalFiles > 0) {
+      return {
+        summary: byTurn,
+        turnKey: `m:${lastUserMessageId}`,
+        userMessageId: lastUserMessageId,
+      }
+    }
+    // 页面里根本没有本轮用户消息（单轮消息数超过一页，被分页截到了下一页）时，
+    // 用户消息 id 无从得知 —— 但文件确实改了，仍要用「当前轮」汇总补一张卡。
+    // 也覆盖「刚结束、消息还没刷新回来」的瞬间：那时页面上是本地的负数临时 id，
+    // 按 id 去取一定取不到，所以这里统一走「直接把这汇总交给右栏」的路径。
+    if (fileChanges && fileChanges.totalFiles > 0) {
+      return {
+        summary: fileChanges,
+        turnKey: lastUserMessageId != null ? `m:${lastUserMessageId}` : null,
+        userMessageId: null,
+      }
+    }
+    return null
+  }, [
+    lastTurnCardRendered,
+    isStreaming,
+    lastUserMessageId,
+    fileChangesByTurn,
+    fileChanges,
+  ])
 
   // 切换会话只清「视图态」（右栏选中项 + 滚动标志）：运行态已按会话隔离，
   // 不能再像以前那样 resetStreaming —— 那会把后台仍在跑的那一轮整个清掉。
@@ -400,7 +464,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4"
           style={{ maxWidth: 'var(--nova-content-max, 48rem)' }}
         >
-          {itemsWithTurn.map(({ item, turn, userMessageId }) => {
+          {itemsWithTurn.map(({ item, turnNo, userMessageId, isLastOfTurn }) => {
             if (item.kind === 'user') {
               return (
                 <MessageBubble
@@ -412,8 +476,11 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
               )
             }
             // 该轮的文件变更卡：紧跟在这轮最后一个 run 气泡下方。
-            // 主进程按轮追踪，turn 与「第 N 个用户消息」一一对应。
-            const turnSummary = fileChangesByTurn[turn]
+            // 归属按**用户消息 id**取（新数据）；老数据只有序数轮号，走 legacy 表。
+            const byMessage = userMessageId != null ? fileChangesByTurn[userMessageId] : undefined
+            const legacy = byMessage == null && turnNo > 0 ? fileChangesLegacyTurns[turnNo] : undefined
+            const turnSummary = byMessage ?? legacy
+            const turnKey = byMessage != null ? `m:${userMessageId}` : `t:${turnNo}`
             return (
               <Fragment key={`run-${item.runKey}`}>
                 <AgentRunBubble
@@ -424,12 +491,18 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
                     userMessageId != null ? subAgentRunsByTurn.get(userMessageId) : undefined
                   }
                 />
-                {turnSummary && turnSummary.totalFiles > 0 ? (
+                {isLastOfTurn && turnSummary && turnSummary.totalFiles > 0 ? (
                   <FileChangeCard
                     summary={turnSummary}
-                    onOpen={() => openDiff(turnSummary)}
+                    onOpen={() =>
+                      // 按轮元数据不带正文：点开时补取那一轮的完整明细再交给右栏。
+                      // 老数据（只有序数轮号）走 legacyTurn。
+                      byMessage != null
+                        ? void openTurnDiff(conversationId, userMessageId, null)
+                        : void openTurnDiff(conversationId, null, turnNo)
+                    }
                     active={
-                      previewOpen && previewView === 'diff' && diffSummary === turnSummary
+                      previewOpen && previewView === 'diff' && diffTurnKey === turnKey
                     }
                   />
                 ) : null}
@@ -445,13 +518,25 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           {/* 工具授权卡片：内联在对话流末尾（Trae 式），仅在等待授权时出现 */}
           <ApprovalCard conversationId={conversationId} />
 
-          {/* 末尾兜底卡：只在「当前轮按轮数据还没到」时出现（见 tailFallback 注释）。
-              常规情况下每轮的卡片已经挂在上面对应消息下方，这里不会重复渲染。 */}
+          {/* 末尾兜底卡：本轮 run 还没进列表（定格气泡），或按轮数据尚未到位时，
+              先在本轮用户消息下面补一张。常规情况下每轮的卡片已经挂在对应 run 下方，
+              这里不会重复渲染。 */}
           {tailFallback ? (
             <FileChangeCard
-              summary={tailFallback}
-              onOpen={() => openDiff(tailFallback)}
-              active={previewOpen && previewView === 'diff' && diffSummary === tailFallback}
+              summary={tailFallback.summary}
+              onOpen={() =>
+                tailFallback.userMessageId != null
+                  ? void openTurnDiff(conversationId, tailFallback.userMessageId, null)
+                  : // 归属未知（本轮用户消息不在当前页 / 还是本地临时 id）：手里已有带正文的
+                    // 当前轮汇总，直接交给右栏，不再按 id 去取。
+                    openDiff(tailFallback.summary, tailFallback.turnKey)
+              }
+              active={
+                tailFallback.turnKey !== null &&
+                previewOpen &&
+                previewView === 'diff' &&
+                diffTurnKey === tailFallback.turnKey
+              }
             />
           ) : null}
         </div>

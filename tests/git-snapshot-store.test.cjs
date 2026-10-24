@@ -90,6 +90,87 @@ test('外部改动判冲突且不覆盖；force 才覆盖；未跟踪文件不�
   fs.rmSync(tmp, { recursive: true, force: true })
 })
 
+test('逐文件还原：只跳过被外部改过的文件，其余文件照常还原', async () => {
+  const { tmp, project, store } = workspace()
+  write(path.join(project, 'a.txt'), 'v1')
+  write(path.join(project, 'b.txt'), 'b1')
+  const first = await store.commit(project, 'turn 1')
+  write(path.join(project, 'a.txt'), 'v2')
+  write(path.join(project, 'b.txt'), 'b2')
+  await store.commit(project, 'turn 2')
+
+  // 用户在回退前手改了 b（a 没有被外部改动）
+  write(path.join(project, 'b.txt'), 'user-edit')
+  const res = await store.restore(project, first.sha, false)
+
+  assert.equal(res.ok, false, '有冲突时如实上报')
+  assert.deepEqual(
+    res.conflicts.map((c) => c.path),
+    ['b.txt'],
+    '冲突只该包含被外部改过的那个文件，不能一条脏文件就拖累整轮'
+  )
+  assert.equal(read(path.join(project, 'a.txt')), 'v1', '没被外部改过的文件必须还原')
+  assert.equal(read(path.join(project, 'b.txt')), 'user-edit', '冲突文件不得覆盖')
+
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+test('撤销回退口径：expectedSha 让「回退后没再改过」的文件可正向还原', async () => {
+  const { tmp, project, store } = workspace()
+  write(path.join(project, 'a.txt'), 'v1')
+  const first = await store.commit(project, 'turn 1')
+  write(path.join(project, 'a.txt'), 'v2')
+  const second = await store.commit(project, 'turn 2')
+
+  // 回退到 first：工作区变回 v1，HEAD 仍在 second（逐文件还原不动 HEAD）
+  const back = await store.restore(project, first.sha, false)
+  assert.equal(back.ok, true)
+  assert.equal(read(path.join(project, 'a.txt')), 'v1')
+
+  // 撤销回退：expect = first（回退后工作区应有的样子）→ 当前 v1 与之相符，允许写回 v2
+  const forward = await store.restore(project, second.sha, false, first.sha)
+  assert.equal(forward.ok, true, '回退后没再手改的文件不应被判冲突')
+  assert.equal(read(path.join(project, 'a.txt')), 'v2', '撤销回退必须把文件改回来')
+
+  // 反例：回退后用户又手改了文件，此时当前内容既不等于目标、也不等于期望 → 判冲突，不覆盖
+  write(path.join(project, 'a.txt'), 'user-edit')
+  const conflict = await store.restore(project, second.sha, false, first.sha)
+  assert.equal(conflict.ok, false)
+  assert.equal(read(path.join(project, 'a.txt')), 'user-edit', '回退后又被改过的文件不得覆盖')
+
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+test('numstatChanges 原样给出中文/空格路径与行数（created/modified/deleted）', async () => {
+  const { tmp, project, store } = workspace()
+  const dir = path.join(project, '中文 目录')
+  fs.mkdirSync(dir, { recursive: true })
+  write(path.join(dir, '文件.txt'), 'x\n')
+  write(path.join(project, 'gone.txt'), 'g1\ng2\n')
+  const first = await store.commit(project, 'turn 1')
+
+  write(path.join(dir, '文件.txt'), 'x\ny\nz\n')
+  fs.rmSync(path.join(project, 'gone.txt'))
+  write(path.join(project, 'new.txt'), 'n\n')
+  const second = await store.commit(project, 'turn 2')
+
+  const changes = await store.numstatChanges(project, first.sha, second.sha)
+  const byPath = Object.fromEntries(changes.map((c) => [c.path, c]))
+
+  const cn = byPath['中文 目录/文件.txt']
+  assert.ok(cn, '中文与空格路径必须原样出现，不能被 C 引号转义')
+  assert.equal(cn.kind, 'modified')
+  assert.equal(cn.additions, 2)
+  assert.equal(cn.deletions, 0)
+
+  assert.equal(byPath['gone.txt'].kind, 'deleted')
+  assert.equal(byPath['gone.txt'].deletions, 2)
+  assert.equal(byPath['new.txt'].kind, 'created')
+  assert.equal(byPath['new.txt'].additions, 1)
+
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
 test('排除规则生效；二进制文件按字节还原', async () => {
   const { tmp, project, store } = workspace()
   fs.mkdirSync(path.join(project, 'node_modules', 'pkg'), { recursive: true })

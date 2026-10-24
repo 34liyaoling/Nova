@@ -18,6 +18,7 @@ import {
   type InspectedToolInfo,
 } from '@/stores/chatStore'
 import { usePreviewPaneWidth } from '@/hooks/usePreviewPaneWidth'
+import { buildAgentMapFromRuns, buildToolCallIndex } from '@/utils/subAgentRuns'
 import { FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import {
   toolActionIcon,
@@ -91,6 +92,12 @@ interface DerivedArtifact {
    */
   runKey: string
   index: number
+  /**
+   * 子代理条目：label 是子代理名、result 是它的回执摘要。
+   * 有值时卡片换成子代理图标 —— 子代理与普通工具在汇总里长得一样的话，
+   * 「谁干的活」就丢了。
+   */
+  agentInstanceId?: string
 }
 
 /**
@@ -119,14 +126,34 @@ function toArtifact(
 
 /**
  * 把一段步骤序列折成产物卡片，步骤序号即卡片上的定位序号。
+ *
+ * 子代理步骤（`agent`）同样入账：子代理干的活就是这一轮最重要的产物，
+ * 只收工具步骤会让人以为「子代理什么都没产出」—— 它的产出在 agentMap 的摘要里，
+ * 不在工具结果里。序号与正文时间线同源，点卡片仍能定位到那张子代理卡。
  */
 function toolArtifacts(
   runKey: string,
-  steps: TimelineStepData[]
+  steps: TimelineStepData[],
+  agentMap: Record<string, AgentRuntimeNode>
 ): DerivedArtifact[] {
   const out: DerivedArtifact[] = []
   steps.forEach((step, index) => {
-    if (step.kind === 'tool') out.push(toArtifact(runKey, index, step))
+    if (step.kind === 'tool') {
+      out.push(toArtifact(runKey, index, step))
+      return
+    }
+    if (step.kind === 'agent') {
+      const node = agentMap[step.instanceId]
+      // 节点缺失（骨架还没回来）时不入账：宁可少一条，也不要一张点不到的空卡。
+      if (!node) return
+      out.push({
+        label: node.agentName,
+        result: node.summary,
+        runKey,
+        index,
+        agentInstanceId: step.instanceId,
+      })
+    }
   })
   return out
 }
@@ -145,7 +172,11 @@ function toolArtifacts(
  */
 function deriveArtifacts(
   messages: Message[],
-  live: { steps: TimelineStepData[] } | null
+  live: { steps: TimelineStepData[] } | null,
+  /** 子代理骨架的 `tool_call_id → instanceId` 索引：把 sub_agent__* 工具卡换成子代理条目。 */
+  toolCallIndex: Map<string, string>,
+  /** 子代理扁平节点索引（回放骨架 + 流式节点合并），条目正文从这里取。 */
+  agentMap: Record<string, AgentRuntimeNode>
 ): DerivedArtifact[] {
   const items = splitRuns(messages)
 
@@ -162,20 +193,32 @@ function deriveArtifacts(
   const out: DerivedArtifact[] = []
   for (const group of items.slice(0, end)) {
     if (group.kind !== 'run') continue
-    out.push(...toolArtifacts(group.runKey, buildRunSteps(group.messages)))
+    // 必须与正文时间线传同一个索引：不传的话 sub_agent__* 会以工具卡身份入场，
+    // 汇总里就是一条名叫 `sub_agent__coding_agent` 的「工具」，等于没汇总。
+    out.push(
+      ...toolArtifacts(group.runKey, buildRunSteps(group.messages, toolCallIndex), agentMap)
+    )
   }
   // 流式回合排在最后，追加在后面即保持时间顺序。
-  if (live) out.push(...toolArtifacts(LIVE_RUN_KEY, live.steps))
+  if (live) out.push(...toolArtifacts(LIVE_RUN_KEY, live.steps, agentMap))
   return out
 }
 
 const ArtifactSummary: FC<{
   messages: Message[]
   live: { steps: TimelineStepData[] } | null
-}> = ({ messages, live }) => {
+  /**
+   * 子代理的 `tool_call_id → instanceId` 索引与节点表，**由父级传入**。
+   *
+   * 必须由父级给而非这里自算：同一份索引也要用于 `resolved` 把卡片序号解析回
+   * 步骤（两处各建一份，等于把「序号怎么来的」写了两遍，迟早分叉）。
+   */
+  toolCallIndex: Map<string, string>
+  agentMap: Record<string, AgentRuntimeNode>
+}> = ({ messages, live, toolCallIndex, agentMap }) => {
   const artifacts = useMemo(
-    () => deriveArtifacts(messages, live),
-    [messages, live]
+    () => deriveArtifacts(messages, live, toolCallIndex, agentMap),
+    [messages, live, toolCallIndex, agentMap]
   )
   const focusStepAt = useChatStore((s) => s.focusStepAt)
 
@@ -194,8 +237,14 @@ const ArtifactSummary: FC<{
           className="block w-full rounded-lg border border-border bg-card px-3 py-2.5 text-left text-xs shadow-elevation-1 transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
           <div className="flex items-center gap-1.5">
-            <IconArtifact className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className="font-medium text-foreground">{a.label}</span>
+            {a.agentInstanceId ? (
+              <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            ) : (
+              <IconArtifact className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <span className="font-medium text-foreground">
+              {a.agentInstanceId ? `子代理 · ${a.label}` : a.label}
+            </span>
           </div>
           {a.path ? (
             <p className="mt-1 truncate font-mono text-muted-foreground">
@@ -402,6 +451,19 @@ export const PreviewPane: FC = () => {
     return { steps: buildStreamingSteps(streamingSteps, streamingToolResults) }
   }, [run.status, streamingSteps, streamingToolResults])
 
+  // 子代理索引提到这里（原本只在 ArtifactSummary 内部）：
+  // `resolved` 也要用它把步骤序列解析成与卡片序号**同一套**的形状。
+  // 否则汇总卡片按「含子代理步」的序号给出 index，这边却按「子代理仍是工具卡」
+  // 的序列去取，点子代理卡片会检视到隔壁那一步。
+  const subAgentRuns = useConversationStore((s) => s.subAgentRuns)
+  const replayAgentMap = useMemo(() => buildAgentMapFromRuns(subAgentRuns), [subAgentRuns])
+  const toolCallIndex = useMemo(() => buildToolCallIndex(subAgentRuns), [subAgentRuns])
+  // 正在跑的回合：骨架要等回合结束才落库，流式期间的节点只存在于运行时 agentMap。
+  const agentMap = useMemo(
+    () => ({ ...replayAgentMap, ...run.agentMap }),
+    [replayAgentMap, run.agentMap]
+  )
+
   // 按选中项重新解析当前内容；回合已不在消息流里则退回点击时的快照。
   const resolved = useMemo(() => {
     if (!inspectedStep) return null
@@ -414,11 +476,11 @@ export const PreviewPane: FC = () => {
 
     for (const group of splitRuns(messages)) {
       if (group.kind !== 'run' || group.runKey !== runKey) continue
-      const step = buildRunSteps(group.messages)[index]
+      const step = buildRunSteps(group.messages, toolCallIndex)[index]
       return step ? toInspectedStep(runKey, index, step) : null
     }
     return null
-  }, [inspectedStep, messages, streamingSteps, streamingToolResults])
+  }, [inspectedStep, messages, streamingSteps, streamingToolResults, toolCallIndex])
 
   const view: InspectedStep | InspectedStepData | null = inspectedStep
     ? (resolved ?? inspectedStep)
@@ -592,9 +654,14 @@ export const PreviewPane: FC = () => {
                   </p>
                 </div>
               ) : view ? (
-                <InspectorBody view={view} agentMap={run.agentMap} />
+                <InspectorBody view={view} agentMap={agentMap} />
               ) : (
-                <ArtifactSummary messages={messages} live={liveTurn} />
+                <ArtifactSummary
+                  messages={messages}
+                  live={liveTurn}
+                  toolCallIndex={toolCallIndex}
+                  agentMap={agentMap}
+                />
               )}
             </div>
           </div>

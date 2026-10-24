@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   ToolExecutionResult,
   FileChangeSummary,
+  FileChangesByTurn,
   TurnFileSummary,
   TurnFileSummaryItem,
   TurnRestoreResult,
@@ -237,15 +238,39 @@ const nova = {
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
 
-  /** 按轮返回全部变更汇总，渲染层据此把每轮卡片挂到对应消息下面。 */
-  getFileChangesByTurn: (
-    conversationId: number
-  ): Promise<Array<{ turn: number; summary: FileChangeSummary }>> =>
+  /** 按轮返回变更元数据（不带正文），渲染层据此把每轮卡片挂到对应消息下面。 */
+  getFileChangesByTurn: (conversationId: number): Promise<FileChangesByTurn[]> =>
     ipcRenderer.invoke('tracking:get-file-changes-by-turn', conversationId),
 
-  /** 开始新一轮的变更追踪（发消息前调用）：只递增轮号，历史轮保留。 */
+  /** 单轮完整明细（带正文）：点开某轮卡片时取。 */
+  getFileTurnDetail: (
+    conversationId: number,
+    userMessageId: number | null,
+    legacyTurn: number | null
+  ): Promise<FileChangeSummary> =>
+    ipcRenderer.invoke('tracking:get-turn-detail', conversationId, userMessageId, legacyTurn),
+
+  /** 开始新一轮：把后续写入绑定到该轮的用户消息 id（不递增任何计数）。 */
+  beginFileTurn: (
+    conversationId: number,
+    userMessageId: number
+  ): Promise<{ ok: boolean; turn: number | null }> =>
+    ipcRenderer.invoke('tracking:begin-turn', conversationId, userMessageId),
+
+  /** 解绑当前轮（发消息前调用）：历史轮一律保留。 */
   resetFileChanges: (conversationId: number): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('tracking:reset-file-changes', conversationId),
+
+  /** 回退到某条用户消息之前：剪掉该轮及之后的追踪记录。 */
+  pruneFileChanges: (
+    conversationId: number,
+    userMessageId: number
+  ): Promise<{ ok: boolean; removed: number }> =>
+    ipcRenderer.invoke('tracking:prune', conversationId, userMessageId),
+
+  /** 删除会话时连带清掉追踪文件（含文件全文）。 */
+  dropFileTracking: (conversationId: number): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('tracking:drop', conversationId),
 
   /**
    * 按轮的文件快照（只在本机）：键是该轮用户消息 id。

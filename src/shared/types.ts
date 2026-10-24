@@ -635,14 +635,23 @@ export interface FileChangeInfo {
   path: string
   /** 绝对路径 */
   absPath: string
-  /** 修改前全文（新文件为 null） */
+  /** 修改前全文（新文件为 null；未取正文时为 null） */
   oldContent: string | null
-  /** 修改后全文 */
+  /** 修改后全文（未取正文时为空串） */
   newContent: string
   /** 新增行数 */
   additions: number
   /** 删除行数 */
   deletions: number
+  /** 改动性质；旧数据可能缺失（按 oldContent 是否为 null 推断） */
+  kind?: 'created' | 'modified' | 'deleted'
+  /**
+   * 本次返回是否携带正文。
+   *
+   * 列表态（按轮元数据）为 false；正文预算用尽/超大/二进制文件也为 false。
+   * 界面据此显示「无内容可预览」，不能把空串当成「文件被清空」。
+   */
+  contentAvailable?: boolean
 }
 
 /** 一次任务（agent run）结束后返回的文件变更汇总 */
@@ -652,6 +661,18 @@ export interface FileChangeSummary {
   totalFiles: number
   totalAdditions: number
   totalDeletions: number
+}
+
+/**
+ * 按轮的文件变更元数据（不带正文）。
+ *
+ * 归属只用 `userMessageId`：轮次序数会因发送失败、切会话、分页重算而漂移，
+ * 消息 id 才是稳定键。`turn` 仅用于升级前的历史数据（当时存的就是序数）。
+ */
+export interface FileChangesByTurn {
+  userMessageId: number | null
+  turn: number | null
+  summary: FileChangeSummary
 }
 
 // ==================== Model Types ====================

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { FileWarning } from 'lucide-react'
 import { Modal, Button, Badge, showToast } from '@/components/ui'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -46,10 +46,18 @@ export function RollbackConfirmDialog({
     turnIds: number[]
     conflicts: Array<{ path: string; reason: string }>
   } | null>(null)
+  /** 用户是否自己点过范围：点过就不再被「快照读取完成」自动改选。 */
+  const scopeTouchedRef = useRef(false)
+
+  const selectScope = useCallback((value: RollbackScope) => {
+    scopeTouchedRef.current = true
+    setScope(value)
+  }, [])
 
   // 每轮打开时复位范围与快照预览（上一轮的选择不该带进来）
   useEffect(() => {
     if (!target) return
+    scopeTouchedRef.current = false
     setScope('conversation')
     setFileSummary(null)
     setConflict(null)
@@ -64,7 +72,10 @@ export function RollbackConfirmDialog({
       .then((summary) => {
         if (cancelled) return
         setFileSummary(summary)
-        setScope(summary.items.length > 0 ? 'both' : 'conversation')
+        // 有文件可还原时才默认选「对话 + 文件」；用户已经手动选过就不覆盖
+        if (!scopeTouchedRef.current) {
+          setScope(summary.items.length > 0 ? 'both' : 'conversation')
+        }
       })
       .catch(() => {
         if (!cancelled) setFileSummary({ available: false, items: [] })
@@ -77,8 +88,9 @@ export function RollbackConfirmDialog({
   /**
    * 逐轮还原文件（turnIds 已按「新 → 旧」排好，最后一个是回退目标轮本人）。
    *
-   * <p>单轮的还原是「有冲突就整批不执行」语义，所以这里把各轮冲突聚合起来，
-   * 交给用户一次决定覆盖还是跳过 —— 不能一边回退了对话、一边只还原了一半文件还不说。</p>
+   * <p>单轮还原是**逐文件**语义：被外部改过的文件跳过并上报，其余照常还原。这里把各轮
+   * 冲突聚合起来交给用户一次性决定（覆盖 / 跳过），避免「对话回退了、文件只还原一半」
+   * 却不告知。</p>
    */
   const restoreTurns = useCallback(
     async (turnIds: number[], force: boolean) => {
@@ -126,7 +138,8 @@ export function RollbackConfirmDialog({
 
       let fileNote = ''
       if (res.fileRestoreRequired && window.nova?.isElectron) {
-        // git 快照一次 checkout 就覆盖「目标轮及其之后全部轮次」；逐文件清单才需要逐轮反序。
+        // git 快照按「目标轮」一次逐文件还原，覆盖该轮及其之后全部改动；
+        // 逐文件清单没有跨轮基线，才需要逐轮反序还原。
         const gitMode = fileSummary?.source === 'git' && target.messageId !== null
         const turnIds =
           gitMode && target.messageId !== null
@@ -256,14 +269,14 @@ export function RollbackConfirmDialog({
             <ScopeOption
               value="conversation"
               current={scope}
-              onChange={setScope}
+              onChange={selectScope}
               title="对话 + 智能体状态"
               desc="删除该轮及之后的消息、记忆与产物；文件不动"
             />
             <ScopeOption
               value="both"
               current={scope}
-              onChange={setScope}
+              onChange={selectScope}
               title="对话 + 文件"
               desc="在上一项基础上，同时把文件还原到该轮之前"
               disabled={!filesAvailable}
@@ -272,7 +285,7 @@ export function RollbackConfirmDialog({
             <ScopeOption
               value="files"
               current={scope}
-              onChange={setScope}
+              onChange={selectScope}
               title="仅文件"
               desc="保留对话，只把文件还原到该轮之前"
               disabled={!filesAvailable}
@@ -295,7 +308,8 @@ export function RollbackConfirmDialog({
               variant="primary"
               size="md"
               isLoading={busy}
-              disabled={busy}
+              // 快照还没读完就确认，等于按「仅对话」执行：用户想还原的文件会被静默跳过
+              disabled={busy || fileSummary === null}
               onClick={() => void handleConfirm()}
             >
               确认回退

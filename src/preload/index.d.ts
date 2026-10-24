@@ -1,6 +1,7 @@
 import {
   ToolExecutionResult,
   FileChangeSummary,
+  FileChangesByTurn,
   TurnFileSummary,
   TurnFileSummaryItem,
   TurnRestoreResult,
@@ -133,12 +134,28 @@ interface NovaAPI {
     projectPath?: string | null
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
-  /** 按轮返回全部变更汇总（卡片按消息渲染时使用）。 */
-  getFileChangesByTurn(
-    conversationId: number
-  ): Promise<Array<{ turn: number; summary: FileChangeSummary }>>
-  /** 开始新一轮的变更追踪（发消息前调用）：只递增轮号，历史轮保留。 */
+  /** 按轮返回变更元数据（不带正文），卡片按消息渲染时使用。 */
+  getFileChangesByTurn(conversationId: number): Promise<FileChangesByTurn[]>
+  /** 单轮完整明细（带正文）：点开某轮卡片时取。 */
+  getFileTurnDetail(
+    conversationId: number,
+    userMessageId: number | null,
+    legacyTurn: number | null
+  ): Promise<FileChangeSummary>
+  /** 开始新一轮：把后续写入绑定到该轮的用户消息 id。 */
+  beginFileTurn(
+    conversationId: number,
+    userMessageId: number
+  ): Promise<{ ok: boolean; turn: number | null }>
+  /** 解绑当前轮（发消息前调用）：历史轮一律保留。 */
   resetFileChanges(conversationId: number): Promise<{ ok: boolean }>
+  /** 回退后剪掉该轮及之后的追踪记录。 */
+  pruneFileChanges(
+    conversationId: number,
+    userMessageId: number
+  ): Promise<{ ok: boolean; removed: number }>
+  /** 删除会话时连带清掉追踪文件。 */
+  dropFileTracking(conversationId: number): Promise<{ ok: boolean }>
 
   /** 按轮的文件快照（只在本机，不上传）。 */
   fileTurns: {

@@ -59,13 +59,18 @@ export interface ConversationState {
   checkpointsError: string | null
 
   // ── File change tracking（第 3 步） ─────────────────────────────────
-  /** 当前轮的变更汇总：任务结束的末尾卡片与右栏 diff 使用。 */
+  /** 当前轮的变更汇总（带正文）：任务结束的末尾卡片与右栏 diff 使用。 */
   fileChanges: FileChangeSummary | null
   /**
-   * 按轮的变更汇总（turn → summary）。渲染层据此把每轮的卡片挂到对应消息下面。
-   * turn 由主进程在每次发消息前递增，与「第 N 个用户消息」一一对应。
+   * 按「用户消息 id」的变更元数据（不含正文）。渲染层据此把每轮的卡片挂到
+   * 产生这些改动的那条用户消息下面。
+   *
+   * 用消息 id 而不是轮次序数：序数会因发送失败、切会话、分页重算而漂移，
+   * 卡片就会挂错轮或干脆不显示。正文在点开卡片时按需取（loadTurnDetail）。
    */
   fileChangesByTurn: Record<number, FileChangeSummary>
+  /** 升级前的历史数据（键是旧的序数轮号）；仅用于让老卡片继续可见。 */
+  fileChangesLegacyTurns: Record<number, FileChangeSummary>
 
   // ── Actions ──────────────────────────────────────────────────────────
   loadConversations: () => Promise<void>
@@ -80,9 +85,28 @@ export interface ConversationState {
 
   // ── File change actions ──────────────────────────────────────────────
   loadFileChanges: (conversationId: number) => Promise<void>
-  /** 拉取该会话全部轮次的变更汇总（按消息渲染卡片用）。 */
+  /**
+   * 拉取该会话全部轮次的变更**元数据**（按消息渲染卡片用）。
+   * 返回的 summary 不带正文，点开某轮时再由 loadTurnDetail 取全文。
+   */
   loadFileChangesByTurn: (conversationId: number) => Promise<void>
-  /** 新一轮任务发起前清空文件变更：同时清主进程追踪与本 store，防止卡片/右栏残留上一轮。 */
+  /**
+   * 取某一轮的完整明细（含正文）并打开右栏 diff。
+   *
+   * by-turn 列表刻意只传元数据（每轮都带全文等于把整个会话反复重传，轮数越多越慢），
+   * 因此「点开看 diff」这一步必须单独取正文。
+   */
+  openTurnDiff: (
+    conversationId: number,
+    userMessageId: number | null,
+    legacyTurn?: number | null
+  ) => Promise<void>
+  /**
+   * 新一轮任务发起前调用：解绑当前轮（历史轮一律保留）。
+   *
+   * 同时把右栏 diff 归位 —— 否则新一轮跑完后右栏仍停在上轮的 diff 上，
+   * 卡片高亮也对不上。
+   */
   clearFileChanges: (conversationId: number) => Promise<void>
 
   // ── Checkpoint actions ───────────────────────────────────────────────
@@ -218,6 +242,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   subAgentRuns: [],
   fileChanges: null,
   fileChangesByTurn: {},
+  fileChangesLegacyTurns: {},
 
   reset: () => {
     // 作废所有在途的会话详情/分页/刷新响应
@@ -241,6 +266,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       feedbacks: {},
       fileChanges: null,
       fileChangesByTurn: {},
+      fileChangesLegacyTurns: {},
     })
   },
 
@@ -355,9 +381,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         isLoadingDetail: false,
         detailError: null,
         hasOlder: detail.hasOlder,
-        // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话 + 轮次隔离）
+        // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话 + 消息隔离）
         fileChanges: null,
         fileChangesByTurn: {},
+        fileChangesLegacyTurns: {},
       })
       // 任务计费随会话异步补齐：失败静默，不影响对话主流程。
       void get().loadUsage(id)
@@ -482,9 +509,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   deleteConversation: async (id) => {
     await deleteConversation(id)
 
-    // 会话已删，本机文件快照一并清掉（含内容块引用回收），避免磁盘残留
+    // 会话已删，本机文件快照一并清掉（含内容块引用回收），避免磁盘残留；
+    // 文件变更追踪同理（它存着改动的文件全文，不删会永久占盘）。
     if (window.nova?.isElectron) {
       void window.nova.fileTurns.drop(id).catch(() => undefined)
+      void window.nova.dropFileTracking(id).catch(() => undefined)
     }
 
     const wasCurrent = get().currentConversation?.id === id
@@ -500,6 +529,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       hasOlder: state.currentConversation?.id === id ? false : state.hasOlder,
       detailError: state.currentConversation?.id === id ? null : state.detailError,
       lastDetailId: state.currentConversation?.id === id ? null : state.lastDetailId,
+      fileChanges: state.currentConversation?.id === id ? null : state.fileChanges,
+      fileChangesByTurn: state.currentConversation?.id === id ? {} : state.fileChangesByTurn,
+      fileChangesLegacyTurns:
+        state.currentConversation?.id === id ? {} : state.fileChangesLegacyTurns,
     }))
   },
 
@@ -532,23 +565,60 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const turns = await window.nova.getFileChangesByTurn(conversationId)
       // 同 loadFileChanges：迟到响应不得写到别的会话上
       if (get().currentConversation?.id !== conversationId) return
-      const map: Record<number, FileChangeSummary> = {}
-      for (const item of turns) map[item.turn] = item.summary
-      set({ fileChangesByTurn: map })
+      const byMessageId: Record<number, FileChangeSummary> = {}
+      const legacy: Record<number, FileChangeSummary> = {}
+      for (const item of turns) {
+        // 升级前的数据只有序数轮号，进 legacy 表；新数据一律按消息 id 归位
+        if (item.userMessageId != null) byMessageId[item.userMessageId] = item.summary
+        else if (item.turn != null) legacy[item.turn] = item.summary
+      }
+      set({ fileChangesByTurn: byMessageId, fileChangesLegacyTurns: legacy })
     } catch {
       // 追踪不可用时静默
     }
   },
 
   // ──────────────────────────────────────────────────────────────────────
+  // openTurnDiff
+  // by-turn 只给元数据，这里补一次「取正文」再交给右栏。
+  // 取不到正文（超大/二进制/预算用尽）也照常打开：卡片本身还剩「哪些文件改了」，
+  // 预览区会显示「无内容可预览」，而不是让点击无反应。
+  // ──────────────────────────────────────────────────────────────────────
+  openTurnDiff: async (conversationId, userMessageId, legacyTurn = null) => {
+    const { openDiff } = await import('@/stores/chatStore').then((m) => m.useChatStore.getState())
+    const turnKey =
+      userMessageId != null ? `m:${userMessageId}` : legacyTurn != null ? `t:${legacyTurn}` : null
+    try {
+      const detail = await window.nova?.getFileTurnDetail(
+        conversationId,
+        userMessageId,
+        legacyTurn
+      )
+      if (detail && detail.totalFiles > 0) {
+        openDiff(detail, turnKey)
+        return
+      }
+    } catch {
+      // 取正文失败：退回列表里的元数据（至少能看到文件清单）
+    }
+    const fallback =
+      (userMessageId != null ? get().fileChangesByTurn[userMessageId] : undefined) ??
+      (legacyTurn != null ? get().fileChangesLegacyTurns[legacyTurn] : undefined)
+    if (fallback && fallback.totalFiles > 0) openDiff(fallback, turnKey)
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
   // clearFileChanges
-  // 新一轮任务（发送 / 回溯续写）发起前调用：让主进程开始新一轮追踪，
-  // 并把「当前轮」视图清空，避免末尾卡片与右栏残留上一轮。
+  // 新一轮任务（发送 / 回溯续写）发起前调用：解绑主进程的当前轮绑定，
+  // 并把「当前轮」视图与右栏 diff 归位。
   // 注意：**不清 fileChangesByTurn** —— 历史轮的卡片必须留着，
   // 否则「每条消息后面都有明细」永远做不到（旧实现连磁盘一起删，才导致历史卡片消失）。
   // ──────────────────────────────────────────────────────────────────────
   clearFileChanges: async (conversationId) => {
     set({ fileChanges: null })
+    // 右栏归位：否则新一轮跑完，右栏还停在上轮 diff，且高亮按 id 也对不上
+    const { closeDiff } = await import('@/stores/chatStore').then((m) => m.useChatStore.getState())
+    closeDiff()
     if (!window.nova?.isElectron) return
     try {
       await window.nova.resetFileChanges(conversationId)
@@ -656,10 +726,16 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // 故在函数体内动态 import。
   // ──────────────────────────────────────────────────────────────────────
   rollback: async (conversationId, checkpointId, scope) => {
+    // 回退目标对应的用户消息 id：响应会给，但老后端可能为空，先用检查点兜底
+    const targetUserMessageId =
+      get().checkpoints.find((c) => c.id === checkpointId)?.messageId ?? null
+
     const res = await rollbackConversation(conversationId, { checkpointId, scope })
 
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
+    // 右栏 diff 指向的可能是刚被撤销的那一轮：先归位，避免继续展示幽灵 diff
+    useChatStore.getState().closeDiff()
 
     // 仅文件范围对话未变，回填提问反而制造重复；只有对话被撤销时才回填。
     if (scope !== 'files' && res.userMessageContent) {
@@ -672,8 +748,34 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       })
     }
 
+    // 文件变更追踪剪枝：被撤销的轮次及其之后的记录必须删掉。
+    // 不剪的话，卡片会继续挂在（已消失的）消息下面，或者按 id 对不上索性消失。
+    const cutFrom = res.targetMessageId ?? targetUserMessageId
+    if (window.nova?.isElectron) {
+      if (cutFrom != null) {
+        await window.nova.pruneFileChanges(conversationId, cutFrom).catch(() => undefined)
+      } else {
+        // 拿不到目标 id（撤销第一轮等）：至少解绑当前轮，避免后续写入记到已删的轮上
+        await window.nova.resetFileChanges(conversationId).catch(() => undefined)
+      }
+    }
+    if (cutFrom != null) {
+      set((state) => {
+        const byMessage: Record<number, FileChangeSummary> = {}
+        for (const [key, value] of Object.entries(state.fileChangesByTurn)) {
+          if (Number(key) < cutFrom) byMessage[Number(key)] = value
+        }
+        return { fileChangesByTurn: byMessage, fileChanges: null }
+      })
+    } else {
+      set({ fileChangesByTurn: {}, fileChangesLegacyTurns: {}, fileChanges: null })
+    }
+
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)
+    // 回退后按当前磁盘状态重新汇总（文件已还原，账目必须跟着变）
+    void get().loadFileChanges(conversationId)
+    void get().loadFileChangesByTurn(conversationId)
     return res
   },
 
@@ -681,8 +783,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const res = await apiUndoRollback(conversationId, rollbackId, discardAfter)
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
+    useChatStore.getState().closeDiff()
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)
+    // 消息回来了，对应轮的卡片也要回来；主进程的记录在回退时已剪枝，
+    // 撤销回退能恢复文件本身，但追踪账目只能按现状重新拉取。
+    void get().loadFileChanges(conversationId)
+    void get().loadFileChangesByTurn(conversationId)
     return res
   },
 
@@ -847,6 +954,18 @@ if (typeof window !== 'undefined') {
       // 后台会话结束：列表里的标题 / 排序可能已变，刷新列表即可。
       void store.loadConversations()
     }
+  })
+
+  // 轮末 git 快照落地后才补齐的变更（命令行 / MCP / 删除）：只重拉文件变更。
+  // 若连消息一起重拉，等于每轮多刷一次整页消息，代价远大于这点收益。
+  window.addEventListener('chat:file-changes-updated', (e) => {
+    const conversationId = (e as CustomEvent<{ conversationId?: number }>).detail
+      ?.conversationId
+    if (conversationId === undefined) return
+    const store = useConversationStore.getState()
+    if (store.currentConversation?.id !== conversationId) return
+    void store.loadFileChanges(conversationId)
+    void store.loadFileChangesByTurn(conversationId)
   })
 }
 
