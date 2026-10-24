@@ -115,7 +115,12 @@ interface NovaAPI {
     kinds?: SandboxOpKind[]
   ): Promise<{ grants: SandboxStatus['grants'] }>
   revokeAllSandboxGrants(): Promise<{ grants: SandboxStatus['grants'] }>
-  upsertSandboxRule(rule: SandboxRule): Promise<{ ok: boolean; rules: SandboxRule[] }>
+  upsertSandboxRule(rule: SandboxRule): Promise<{
+    ok: boolean
+    rules: SandboxRule[]
+    /** rejected = 写法不被接受（危险工具/裸通配/超长）；cancelled = 用户在系统确认里取消。 */
+    reason?: 'rejected' | 'cancelled'
+  }>
   removeSandboxRule(tool: string): Promise<{ rules: SandboxRule[] }>
   clearSandboxRules(): Promise<{ rules: SandboxRule[] }>
   /** 订阅 app 内确认请求；返回取消订阅函数（卸载时必须调用）。 */

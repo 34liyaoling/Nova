@@ -213,9 +213,14 @@ function sanitizeRules(raw: unknown): ApprovalRule[] {
     const rec = item as { tool?: unknown; action?: unknown }
     if (typeof rec.tool !== 'string' || !rec.tool.trim()) continue
     if (rec.action !== 'allow' && rec.action !== 'deny') continue
+    const tool = rec.tool.trim()
+    if (tool.length > MAX_RULE_TOOL_LEN) continue
+    // 旧版本允许保存在这里的"无效规则"：裸 * 的 allow、命令/删除类工具的 allow。
+    // 后端会忽略它们，留着只会让用户以为已经免审批 —— 读盘时直接丢弃。
+    if (rec.action === 'allow' && (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))) continue
     // 同名工具只保留一条：后写的覆盖先写的（与"最近一次决策生效"一致）。
-    const existed = out.findIndex((r) => r.tool === rec.tool)
-    const next: ApprovalRule = { tool: rec.tool, action: rec.action }
+    const existed = out.findIndex((r) => r.tool === tool)
+    const next: ApprovalRule = { tool, action: rec.action }
     if (existed >= 0) out[existed] = next
     else out.push(next)
   }
@@ -350,14 +355,21 @@ export function setMode(patch: {
   approvalPolicy?: ApprovalPolicy
 }): SandboxPolicyStatus {
   loadSandboxPolicy()
+  let changed = false
   if (patch.fileAccess && patch.fileAccess !== state.fileAccess) {
     state.fileAccess = patch.fileAccess
-    if (state.fileAccess === 'readonly') state.grants = []
+    if (state.fileAccess === 'readonly') {
+      state.grants = []
+    }
+    changed = true
   }
   if (patch.approvalPolicy && patch.approvalPolicy !== state.approvalPolicy) {
     state.approvalPolicy = patch.approvalPolicy
+    changed = true
   }
-  persist()
+  // 无变化不写盘：设置页每次点击都会走这里，连点几个选项就不该产生多次同步 IO。
+  // 刻意不做「防抖攒批」——那会在进程被强杀时丢掉最后一次授权变更，得不偿失。
+  if (changed) persist()
   return getStatus()
 }
 
@@ -449,12 +461,37 @@ export function listGrants(): SandboxGrant[] {
 
 // ── 自动批准规则 ────────────────────────────────────────────────────────────
 
+/**
+ * 单条规则的工具名长度上限，与后端 `MAX_RULE_PATTERN_LEN` **必须一致**。
+ *
+ * 不一致的后果是「设置页显示有这条规则、实际到后端被丢弃」——正是用户最怕的那种
+ * 假对齐。宁可本地先拒，也别让 UI 说谎。
+ */
+export const MAX_RULE_TOOL_LEN = 120
+
+/**
+ * 不能被 allow 规则放宽的工具，与后端 `RULE_IMMUNE_TOOLS` **必须一致**。
+ *
+ * <p>它们能在本地执行任意操作。放宽它们只能走档位切换（主进程原生确认），
+ * 不能靠一条随请求上行的规则 —— 否则客户端自报的规则就成了绕过原生确认的侧门。
+ * deny 规则不受此限制（收紧不需要理由）。</p>
+ */
+export const RULE_IMMUNE_TOOLS: readonly string[] = ['run_command', 'delete_file']
+
 /** 同名工具只留一条：最近一次决策覆盖之前的。 */
 export function upsertRule(rule: ApprovalRule): ApprovalRule[] {
   loadSandboxPolicy()
-  if (!rule || typeof rule.tool !== 'string' || !rule.tool.trim()) return listRules()
+  if (!rule || typeof rule.tool !== 'string') return listRules()
   if (rule.action !== 'allow' && rule.action !== 'deny') return listRules()
-  const next: ApprovalRule = { tool: rule.tool.trim(), action: rule.action }
+  const tool = rule.tool.trim()
+  if (tool.length === 0 || tool.length > MAX_RULE_TOOL_LEN) return listRules()
+  // 裸 `*` 的免审批与「命令/删除类工具免审批」在后端都会被忽略
+  // （前者等于放开所有工具，后者等于绕过原生确认）。本地同样拒绝并给出原因，
+  // 避免用户看到一条「已添加」却从不生效的规则。
+  if (rule.action === 'allow' && (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))) {
+    return listRules()
+  }
+  const next: ApprovalRule = { tool, action: rule.action }
   const idx = state.rules.findIndex((r) => r.tool === next.tool)
   if (idx >= 0) state.rules[idx] = next
   else state.rules.push(next)

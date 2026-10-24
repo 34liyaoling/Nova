@@ -50,6 +50,8 @@ import {
   removeRule,
   clearRules,
   listRules,
+  MAX_RULE_TOOL_LEN,
+  RULE_IMMUNE_TOOLS,
   splitLegacyPermission,
   type ApprovalPolicy,
   type ApprovalRule,
@@ -2560,23 +2562,39 @@ export function registerFileHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.UPSERT_RULE,
-    async (event, rule: unknown): Promise<{ ok: boolean; rules: ApprovalRule[] }> => {
+    async (
+      event,
+      rule: unknown
+    ): Promise<{ ok: boolean; rules: ApprovalRule[]; reason?: 'rejected' | 'cancelled' }> => {
       const r = (typeof rule === 'object' && rule !== null ? rule : {}) as {
         tool?: unknown
         action?: unknown
       }
-      if (typeof r.tool !== 'string' || !r.tool.trim()) return { ok: false, rules: listRules() }
-      if (r.action !== 'allow' && r.action !== 'deny') return { ok: false, rules: listRules() }
-      // deny 是收紧，直接落；allow 会跳过审批，必须过原生确认。
+      if (typeof r.tool !== 'string' || !r.tool.trim()) {
+        return { ok: false, reason: 'rejected', rules: listRules() }
+      }
+      if (r.action !== 'allow' && r.action !== 'deny') {
+        return { ok: false, reason: 'rejected', rules: listRules() }
+      }
+      const tool = r.tool.trim()
+      // 与 policy / 后端的限制保持一致，在**弹确认框之前**就拒掉：
+      // 让用户先点一次系统确认、再告诉他「这条规则不生效」是最差的顺序。
+      if (tool.length > MAX_RULE_TOOL_LEN) {
+        return { ok: false, reason: 'rejected', rules: listRules() }
+      }
+      if (r.action === 'allow' && (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))) {
+        return { ok: false, reason: 'rejected', rules: listRules() }
+      }
+      // allow 会跳过审批，必须过原生确认；deny 是收紧，直接落。
       if (r.action === 'allow') {
         const ok = await confirmElevation(
           event,
-          `· 以后调用 ${r.tool.trim()} 时不再逐次请求审批\n\n` +
+          `· 以后调用 ${tool} 时不再逐次请求审批\n\n` +
             `这条规则只减少打扰，不会扩大 AI 能访问的路径范围。`
         )
-        if (!ok) return { ok: false, rules: listRules() }
+        if (!ok) return { ok: false, reason: 'cancelled', rules: listRules() }
       }
-      return { ok: true, rules: upsertRule({ tool: r.tool.trim(), action: r.action }) }
+      return { ok: true, rules: upsertRule({ tool, action: r.action }) }
     }
   )
 

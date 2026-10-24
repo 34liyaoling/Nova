@@ -14,5 +14,7 @@ export interface AgentPolicySnapshot {
 }
 
 export function getAgentPolicy(): Promise<AgentPolicySnapshot> {
-  return apiGet<AgentPolicySnapshot>(`${API_BASE_URL}/agent/policy`)
+  // skipRefresh：这是一次**只读展示**，401（未登录/过期）不该触发续期与登出广播。
+  // 打开设置页看一眼权限就把用户踢下线，代价远大于「这一行显示成『由服务端配置』」。
+  return apiGet<AgentPolicySnapshot>(`${API_BASE_URL}/agent/policy`, { skipRefresh: true })
 }

@@ -12,13 +12,14 @@ import type { SandboxOpKind } from './policy'
  * 而且它是窗口模态：用户离开工位时，整轮任务永久挂住。</p>
  *
  * <p><b>现在的模型</b>：主进程把请求发给渲染层（`sandbox:confirm-request`），
- * 渲染层用应用主题画一个卡片（可倒计时、可关闭），用户点完回传
- * `sandbox:confirm-reply`。超时由**主进程**判（它才是授权状态的归属），判完同时
- * 发 `sandbox:confirm-close` 让卡片自己收起 —— 这个「能主动收起」正是原生方案
- * 永远做不到的那一步。</p>
+ * 渲染层用应用主题画卡片（可倒计时、可关闭），用户点完回传 `sandbox:confirm-reply`。
+ * 超时由**主进程**判（它才是授权状态的归属），判完同时发 `sandbox:confirm-close`
+ * 让卡片自己收起 —— 这个「能主动收起」正是原生方案永远做不到的那一步。</p>
  *
- * <p><b>为什么串行</b>：授权是全应用级的决策，同一时刻摆两个框，用户分不清
- * 哪个对应哪条命令。排队后每个框都拿到独立的倒计时，先来的先决定。</p>
+ * <p><b>为什么允许并存</b>：早期版本用全局串行队列（同一时刻只摆一个框）避免模态叠加，
+ * 代价是多会话并行时 —— A 会话的框没人管，B 会话的越界操作就得排队，最长等到 A 超时
+ * （几分钟），用户看到的是「另一个任务莫名其妙卡住」。现在每个请求独立计时、独立收敛，
+ * 渲染层把它们列在一起展示（各自有倒计时），互不阻塞。</p>
  */
 
 export interface ConfirmTarget {
@@ -29,14 +30,14 @@ export interface ConfirmTarget {
 /** 渲染层需要知道的一切：它不该再自己推导授权语义。 */
 export interface ConfirmPayload {
   id: string
-  /** escape = 确知越界；uncertain = 静态推不出来。两者文案与默认值不同。 */
+  /** escape = 确知越界；uncertain = 静态推不出来。两者文案不同。 */
   reason: 'escape' | 'uncertain'
   targets: ConfirmTarget[]
   /** 允许后将被记住的操作类型（按 root 记）。空数组 = 本次一次性放行。 */
   grantKinds: SandboxOpKind[]
   /** 超时毫秒数，由调用方从策略读取后传入（本模块不依赖策略，便于单测）。 */
   timeoutMs: number
-  /** 追加的风险说明（例如「完全访问」档位下的措辞差异）。 */
+  /** 追加的风险说明（例如「全部免确认」档位下的措辞差异）。 */
   note?: string
 }
 
@@ -53,16 +54,8 @@ interface PendingConfirm {
   settled: boolean
 }
 
-interface QueuedConfirm {
-  wc: WebContents
-  /** 轮到自己时真正发请求。 */
-  start: () => void
-  /** 排队期间被取消（窗口销毁）：直接以拒绝收尾，不能让它永远 dangling。 */
-  cancel: () => void
-}
-
-let current: PendingConfirm | null = null
-const queue: QueuedConfirm[] = []
+/** 在途确认：按 id 索引。允许并存，各自独立计时。 */
+const pending = new Map<string, PendingConfirm>()
 
 function safeSend(wc: WebContents, channel: string, payload: unknown): boolean {
   try {
@@ -74,16 +67,14 @@ function safeSend(wc: WebContents, channel: string, payload: unknown): boolean {
   }
 }
 
-function settle(pending: PendingConfirm, approved: boolean, expired: boolean): void {
-  if (pending.settled) return
-  pending.settled = true
-  clearTimeout(pending.timer)
-  if (current?.id === pending.id) current = null
+function settle(item: PendingConfirm, approved: boolean, expired: boolean): void {
+  if (item.settled) return
+  item.settled = true
+  clearTimeout(item.timer)
+  pending.delete(item.id)
   // 超时/外部取消：主动让卡片收起。用户主动回复时不用（卡片自己已在收尾）。
-  if (expired) safeSend(pending.wc, 'sandbox:confirm-close', { id: pending.id })
-  pending.resolve(approved)
-  const next = queue.shift()
-  if (next) next.start()
+  if (expired) safeSend(item.wc, 'sandbox:confirm-close', { id: item.id })
+  item.resolve(approved)
 }
 
 /**
@@ -98,73 +89,53 @@ export function askConfirm(
   if (!wc || wc.isDestroyed()) return Promise.resolve(false)
 
   return new Promise<boolean>((resolve) => {
-    let done = false
-    const finish = (approved: boolean): void => {
-      if (done) return
-      done = true
-      resolve(approved)
+    // 计时从「发出」开始：并存时每个请求都有完整的一段自己的时间，
+    // 不存在「排在别人后面、还没显示就已经过期」。
+    let item: PendingConfirm
+    const timer = setTimeout(() => settle(item, false, true), payload.timeoutMs)
+    item = { id: payload.id, wc, resolve, timer, settled: false }
+
+    const onGone = (): void => settle(item, false, true)
+    wc.once('destroyed', onGone)
+    wc.once('render-process-gone', onGone)
+
+    // 收敛时摘掉存活监听，避免长命 webContents 上累积 once 监听器。
+    const rawResolve = item.resolve
+    item.resolve = (approved: boolean): void => {
+      try {
+        wc.removeListener('destroyed', onGone)
+        wc.removeListener('render-process-gone', onGone)
+      } catch {
+        /* 已销毁 */
+      }
+      rawResolve(approved)
     }
 
-    const start = (): void => {
-      if (wc.isDestroyed()) {
-        finish(false)
-        return
-      }
-      const pending: PendingConfirm = {
-        id: payload.id,
-        wc,
-        resolve: finish,
-        timer: setTimeout(() => settle(pending, false, true), payload.timeoutMs),
-        settled: false
-      }
-      current = pending
-
-      const onGone = (): void => settle(pending, false, true)
-      wc.once('destroyed', onGone)
-      wc.once('render-process-gone', onGone)
-
-      const sent = safeSend(wc, 'sandbox:confirm-request', payload)
-      if (!sent) {
-        settle(pending, false, true)
-        return
-      }
-      // settle 之后摘掉存活监听，避免长命 wc 上累积 once 监听器。
-      const rawResolve = pending.resolve
-      pending.resolve = (approved: boolean): void => {
-        try {
-          wc.removeListener('destroyed', onGone)
-          wc.removeListener('render-process-gone', onGone)
-        } catch {
-          /* 已销毁 */
-        }
-        rawResolve(approved)
-      }
+    pending.set(item.id, item)
+    // 发送失败（渲染层已不可用）立刻按拒绝收敛，不能挂到超时。
+    if (!safeSend(wc, 'sandbox:confirm-request', payload)) {
+      settle(item, false, true)
     }
-
-    if (current) queue.push({ wc, start, cancel: () => finish(false) })
-    else start()
   })
 }
 
 /** 渲染层回传决定。id 不匹配（超时后迟到的点击）返回 ok:false，且不改变任何状态。 */
 export function resolveConfirm(reply: ConfirmReply): { ok: boolean; expired: boolean } {
-  if (!current || current.id !== reply.id) return { ok: false, expired: true }
-  const approved = reply.approved === true
-  settle(current, approved, false)
+  const item = pending.get(reply.id)
+  if (!item) return { ok: false, expired: true }
+  settle(item, reply.approved === true, false)
   return { ok: true, expired: false }
 }
 
 /**
- * 窗口关闭 / 渲染进程消失时收敛该窗口的待决请求：
- * 正在显示的直接判拒（并让卡片收起），还在排队的从队列移除并以拒绝收尾。
+ * 窗口关闭 / 渲染进程消失时收敛该窗口的全部待决请求。
+ *
+ * 并存模型下这里必须遍历：早期串行实现只有「一个 current + 一条队列」，
+ * 漏掉任何一个都会让那条工具调用一直挂到超时。
  */
 export function cancelConfirmsFor(wc: WebContents): void {
-  if (current && current.wc === wc) settle(current, false, true)
-  for (let i = queue.length - 1; i >= 0; i--) {
-    if (queue[i].wc === wc) {
-      const [item] = queue.splice(i, 1)
-      item.cancel()
-    }
+  for (const item of Array.from(pending.values())) {
+    if (item.wc === wc) settle(item, false, true)
   }
 }
 
@@ -175,7 +146,7 @@ export function newConfirmId(): string {
 /**
  * 注册渲染层回复通道。
  *
- * 放在本模块而不是 fileHandlers：reply 的生命周期完全由 current/queue 决定，
+ * 放在本模块而不是 fileHandlers：reply 的生命周期完全由 pending 表决定，
  * 拆到别处会让人以为它还能做别的判断（比如鉴权），实际上能做的只有「匹配 id」。
  */
 export function registerSandboxConfirmIpc(): void {

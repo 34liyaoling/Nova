@@ -190,7 +190,9 @@ const nova = {
     ipcRenderer.invoke('sandbox:revoke-all-grants'),
 
   /** 新增/覆盖一条自动批准规则。allow 会触发原生确认，取消时 ok:false。 */
-  upsertSandboxRule: (rule: SandboxRule): Promise<{ ok: boolean; rules: SandboxRule[] }> =>
+  upsertSandboxRule: (
+    rule: SandboxRule
+  ): Promise<{ ok: boolean; rules: SandboxRule[]; reason?: 'rejected' | 'cancelled' }> =>
     ipcRenderer.invoke('sandbox:upsert-rule', rule),
 
   removeSandboxRule: (tool: string): Promise<{ rules: SandboxRule[] }> =>

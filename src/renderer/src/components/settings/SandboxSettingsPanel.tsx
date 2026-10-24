@@ -75,8 +75,12 @@ const KIND_LABEL: Record<SandboxOpKind, string> = {
   command: '命令'
 }
 
-/** 快捷添加的常用规则：省得用户记工具名。必须是**真实存在**的工具名，否则加了永远不命中。 */
-const COMMON_RULES = ['run_command', 'write_file']
+/**
+ * 快捷添加的常用规则：省得用户记工具名。
+ * 刻意不放 run_command / delete_file —— 这两个不允许被 allow 规则放宽（后端会忽略），
+ * 放上去只会让用户点了之后发现「没生效」。
+ */
+const COMMON_RULES = ['write_file', 'edit_file']
 
 function formatTime(iso: string): string {
   const d = new Date(iso)
@@ -188,7 +192,12 @@ export function SandboxSettingsPanel(): JSX.Element {
       const res = await window.nova.upsertSandboxRule({ tool: name, action })
       setStatus((cur) => (cur ? { ...cur, rules: res.rules } : cur))
       if (!res.ok) {
-        showToast('info', '已取消，规则未添加')
+        showToast(
+          res.reason === 'rejected' ? 'error' : 'info',
+          res.reason === 'rejected'
+            ? '这条规则不会被采纳：命令 / 删除类工具只能通过切换档位放宽，也不支持单独的 *'
+            : '已取消，规则未添加'
+        )
         return
       }
       setRuleDraft('')
@@ -385,6 +394,10 @@ export function SandboxSettingsPanel(): JSX.Element {
               对单个工具的覆盖规则，用来减少重复确认。它只影响「问不问」，不改变 AI
               能访问哪些路径 —— 那由上面的「文件访问」和工作目录决定。支持尾部通配，如{' '}
               <code className="font-mono text-[11px]">mcp__github__*</code>。
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">
+              「执行命令」「删除文件」不能被规则放宽（要在上面切换档位，并经系统确认）；
+              单独的 <code className="font-mono">*</code> 会被忽略。
             </p>
 
             {status.rules.length === 0 ? (

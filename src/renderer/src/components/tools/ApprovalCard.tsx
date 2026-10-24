@@ -122,7 +122,18 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
       if (!pendingApproval?.toolCallId) return
       setSubmitting(true)
       try {
-        await submitApproval(conversationId, pendingApproval.toolCallId, approved, undefined, remember)
+        const ok = await submitApproval(
+          conversationId,
+          pendingApproval.toolCallId,
+          approved,
+          undefined,
+          remember
+        )
+        if (!ok) {
+          // 后端已判超时（409）：卡片已由 store 转成「已超时」，这里不能再报成功
+          showToast('info', '这次授权已超时，操作已按取消处理')
+          return
+        }
         showToast(
           approved ? 'success' : 'info',
           remember === 'always'

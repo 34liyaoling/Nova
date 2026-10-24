@@ -11,6 +11,7 @@ import {
 import { executeAndSubmitTool } from '@/services/tools'
 import { STORAGE_KEYS } from '@/utils/constants'
 import { toImagePayload } from '@/utils/image'
+import { ApiRequestError } from '@/services/api'
 import type {
   SSEEvent,
   SendMessageRequest,
@@ -394,7 +395,7 @@ export interface ChatState {
     data?: string,
     /** 'always' = 本轮内不再询问该工具（审批卡上的「本轮内允许」）。 */
     remember?: 'always'
-  ) => Promise<void>
+  ) => Promise<boolean>
 
   /** 重置某个会话的运行态（切分支 / 重发前用）。 */
   resetRun: (conversationId: number) => void
@@ -1503,7 +1504,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ...(remember ? { remember } : {}),
     }
 
-    await apiSubmitApproval(conversationId, req)
+    try {
+      await apiSubmitApproval(conversationId, req)
+    } catch (e) {
+      if (e instanceof ApiRequestError && e.status === 409) {
+        // 后端已按超时收敛（ConversationController 回 409）：这次点击**没有生效**。
+        // 必须清卡片并置 approvalExpired，让界面如实显示「已超时」；
+        // 同时返回 false，避免调用方继续弹「已允许」的假成功提示。
+        set((state) =>
+          withRun(state, conversationId, { pendingApproval: null, approvalExpired: true })
+        )
+        return false
+      }
+      throw e
+    }
+
     // 仅在提交成功后收起卡片：失败时保留入口让用户重试，
     // 否则后端仍在等待而前端已无任何可操作入口。
     // 状态写回同样受「回合存活」约束（详见 submitToolResult）。
@@ -1515,6 +1530,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ...(run.isStreaming ? { status: 'streaming' as const } : {}),
       })
     })
+    return true
   },
 
   // ──────────────────────────────────────────────────────────────────────
