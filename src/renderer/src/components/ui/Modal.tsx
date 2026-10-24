@@ -104,7 +104,14 @@ export function Modal({
         aria-labelledby={title ? titleId : undefined}
         tabIndex={-1}
         className={cn(
-          'relative w-full mx-4 rounded-xl border border-border bg-popover p-6 shadow-elevation-3',
+          // 面板自己限高并纵向排布：遮罩层是 items-center，内容一旦高于视口，
+          // 居中会让上下两端同时溢出、被直接切掉（且 overlay 不可滚）。
+          // 所以这里必须给面板一个视口相关的上限，把溢出交给内部的 children 区滚动。
+          //
+          // 注意 calc 里的下划线：Tailwind 任意值用 `_` 表示空格，而 calc 的减号
+          // **必须**两侧留空白，否则 `calc(100vh-2rem)` 是非法长度、整条规则被丢弃
+          // （静态检查看不出来，表现就是「限高没生效、内容还是被裁」）。
+          'relative flex max-h-[calc(100vh_-_2rem)] w-full mx-4 flex-col rounded-xl border border-border bg-popover p-6 shadow-elevation-3',
           'focus:outline-none',
           leaving ? 'motion-fade-out' : 'motion-pop-in',
           sizeClasses[size]
@@ -114,7 +121,7 @@ export function Modal({
         {title && (
           <h2
             id={titleId}
-            className="mb-4 pr-8 font-serif text-lg font-semibold text-foreground"
+            className="mb-4 shrink-0 pr-8 font-serif text-lg font-semibold text-foreground"
           >
             {title}
           </h2>
@@ -126,7 +133,9 @@ export function Modal({
         >
           <X className="h-5 w-5" />
         </button>
-        <div>{children}</div>
+        {/* min-h-0 是 flex 子项能真正收缩的前提（默认 min-height:auto 会让它拒绝
+            比内容更矮，滚动就永远不触发）。标题固定，只有这里滚。 */}
+        <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
       </div>
     </div>
   )

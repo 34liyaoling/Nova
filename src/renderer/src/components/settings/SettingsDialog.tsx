@@ -64,12 +64,11 @@ export function SettingsDialog({ isOpen, onClose, initialSection }: SettingsDial
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="3xl" title="设置">
       {/*
-        高度必须**自己有上限**，否则长设置页会被窗口底边裁掉且无从滚动：
-        Modal 面板是按内容撑高的（overlay 是 items-center，内容高于视口时上下都被切），
-        所以这里给一个视口相关的固定高度，让右侧内容区独立滚动、标题与左侧导航不动。
-        min-h 兜住极矮窗口：宁可整体变矮 + 内部滚动，也不要退化成「内容被裁」。
+        高度交给 Modal：它现在统一限高（max-h: 100vh-2rem）并让 children 区滚动。
+        这里只需 h-full 填满那块可用高度，好让**左导航固定、右栏自己滚**；
+        内容短时 h-full 退化成 auto，由 min-h 撑住最小观感。
       */}
-      <div className="flex h-[620px] max-h-[72vh] min-h-[320px] gap-8">
+      <div className="flex h-full min-h-[420px] gap-8">
         <nav
           aria-label="设置分类"
           className="flex w-48 shrink-0 flex-col gap-1 overflow-y-auto"
