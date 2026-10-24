@@ -99,6 +99,12 @@ let retryCount = 0
 let currentSource: CheckSource = 'auto'
 /** 防抖：checkForUpdates 进行中不重复触发。 */
 let checking = false
+/**
+ * 联调模式（NOVA_FAKE_UPDATE）：只注入「有新版本」状态，没有真实 feed。
+ * 此时任何下载/安装动作都必须显式失败，而不是让 electron-updater 在未配置的
+ * feed 上抛一个用户看不懂的错。
+ */
+let fakeUpdateMode = false
 
 function broadcast(next: UpdateStatus): void {
   status = next
@@ -333,7 +339,8 @@ function handleUpdateAvailable(version: string, notes?: string): void {
     return
   }
 
-  broadcast({ phase: 'available', version, mandatory, notes })
+  // 带 currentVersion：提示里要显示「1.0.4 → 1.0.5」，让用户知道自己在哪个版本上。
+  broadcast({ phase: 'available', version, mandatory, currentVersion: app.getVersion(), notes })
   if (mandatory) {
     // 强制：直接开始下载，不给「不更新」选项（§4.4）。
     // 不排下一次周期检查：下载链路自己会产出进度/完成/失败事件，失败由 error 分支续期，
@@ -349,6 +356,14 @@ function handleUpdateAvailable(version: string, notes?: string): void {
 let lastUpdateInfo: { files?: Array<{ size?: number }>; version: string } | null = null
 
 async function startDownload(): Promise<void> {
+  if (fakeUpdateMode) {
+    broadcast({
+      phase: 'error',
+      message: '联调模式（NOVA_FAKE_UPDATE）：不会真的下载更新。去掉该环境变量后重启即可恢复正常检查。',
+      retriable: false
+    })
+    return
+  }
   // 新一轮下载：校验状态先归零，校验通过前退出应用也不许自动装
   artifactVerified = false
   autoUpdater.autoInstallOnAppQuit = false
@@ -470,6 +485,28 @@ async function handleDownloaded(info: DownloadedInfo): Promise<void> {
  * 未打包环境默认 no-op；NOVA_DEV_UPDATE=1 时以 forceDevUpdateConfig 联调。
  */
 export function initUpdater(): void {
+  /**
+   * 联调开关：`NOVA_FAKE_UPDATE=1.0.5` 直接注入一个「有新版本」状态。
+   *
+   * <p>存在的理由：真实更新链路要求「打包态 + 静态更新源 + 已签名安装包」（见
+   * dev-app-update.yml 的说明），只想看看提示卡长什么样时成本太高。这里只造状态、
+   * 不触网、不下载、不安装；不设该变量时完全不存在这条路径。生产环境不会设置它。</p>
+   */
+  const fakeVersion = process.env['NOVA_FAKE_UPDATE']
+  if (fakeVersion && /^\d+\.\d+\.\d+/.test(fakeVersion)) {
+    console.info(`[updater] NOVA_FAKE_UPDATE=${fakeVersion}：注入联调用的假更新状态`)
+    fakeUpdateMode = true
+    loadPrefs()
+    broadcast({
+      phase: 'available',
+      version: fakeVersion,
+      mandatory: false,
+      currentVersion: app.getVersion(),
+      notes: '联调数据（NOVA_FAKE_UPDATE）：不会真的下载或安装。'
+    })
+    return
+  }
+
   if (!canUpdate()) {
     console.info('[updater] 未打包环境，自动更新未启用（dev 联调设 NOVA_DEV_UPDATE=1）')
     return

@@ -18,7 +18,19 @@ export type UpdateStatus =
   | { phase: 'idle' }
   | { phase: 'checking' }
   | { phase: 'up-to-date'; version: string }
-  | { phase: 'available'; version: string; mandatory: boolean; notes?: string }
+  | {
+      phase: 'available'
+      version: string
+      mandatory: boolean
+      notes?: string
+      /**
+       * 本地当前版本，用于在提示里展示「1.0.4 → 1.0.5」的对比。
+       *
+       * <p>由主进程填（`app.getVersion()`），渲染层不该自己再取一次 —— 两者取值时机
+       * 不同（打包态读 package.json / dev 读 asar 外），各取一次容易出现不一致。</p>
+       */
+      currentVersion?: string
+    }
   | {
       phase: 'downloading'
       /** 0-100，electron-updater 的 percent（差量下载时也按实际流量计）。 */

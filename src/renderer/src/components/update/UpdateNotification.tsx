@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Download, X } from 'lucide-react'
 import { useUpdateStore } from '@/stores/updateStore'
 import { useChatStore, type StreamingStatus } from '@/stores/chatStore'
 
@@ -47,6 +48,7 @@ export function UpdateNotification(): JSX.Element | null {
   const status = useUpdateStore((s) => s.status)
   const download = useUpdateStore((s) => s.download)
   const install = useUpdateStore((s) => s.install)
+  const dismiss = useUpdateStore((s) => s.dismiss)
   const hasActiveRun = useHasActiveRun()
 
   /**
@@ -87,6 +89,60 @@ export function UpdateNotification(): JSX.Element | null {
     status.phase === 'available' || status.phase === 'downloaded'
       ? status.version
       : rememberedVersion
+
+  /**
+   * 有可用更新：渲染成**卡片**而不是 12px 横条。
+   *
+   * <p>这是「整个生命周期只出现一次、且需要用户做决定」的提示，横条太轻 ——
+   * 侧栏底部本来就有用户菜单和会话列表，一条窄条很容易被当成装饰略过。
+   * 卡片带版本对比（当前 → 最新）与更新说明摘要，用户不必再去设置页确认。</p>
+   */
+  if (isAvailable && status.phase === 'available') {
+    const current = status.currentVersion
+    return (
+      <div className="mb-1.5 rounded-lg border border-primary/30 bg-primary/[0.06] p-2.5 shadow-elevation-1">
+        <div className="flex items-start gap-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+            <Download className="h-3.5 w-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium leading-tight text-foreground">
+              发现新版本 {version}
+            </div>
+            <div className="mt-0.5 text-[11px] leading-tight text-muted-foreground">
+              {current ? `当前 ${current} → 最新 ${version}` : '更新后获得最新功能与修复'}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="忽略此版本"
+            title="忽略此版本（可在设置 → 软件更新里重新检查）"
+            onClick={() => void dismiss(version)}
+            className="-mr-1 -mt-1 shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {status.notes ? (
+          <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+            {status.notes}
+          </p>
+        ) : null}
+
+        <button
+          type="button"
+          onClick={() => {
+            setUserInitiated(true)
+            void download()
+          }}
+          className="mt-2 w-full rounded-md bg-foreground py-1.5 text-[12px] font-medium text-background transition-opacity duration-fast ease-standard hover:opacity-90"
+        >
+          立即更新
+        </button>
+      </div>
+    )
+  }
 
   /** 主按钮的文案与行为（按相位切换，见文件头注释）。 */
   const action = ((): { label: string; onClick: () => void; disabled: boolean } => {
