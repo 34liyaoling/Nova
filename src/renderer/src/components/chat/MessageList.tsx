@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { ArrowDown, MessageSquare } from 'lucide-react'
 import { cn } from '@/utils/cn'
+import { groupRunsByTurn } from '@/utils/subAgentRuns'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
@@ -43,6 +44,8 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // 点卡片不弹浮层，而是把右侧展示栏切到该轮的 diff 视图（Trae / WorkBuddy 式）。
   const fileChanges = useConversationStore((s) => s.fileChanges)
   const fileChangesByTurn = useConversationStore((s) => s.fileChangesByTurn)
+  // 子代理骨架（回放用）：随会话加载，任务结束时刷新
+  const subAgentRuns = useConversationStore((s) => s.subAgentRuns)
   const openDiff = useChatStore((s) => s.openDiff)
   // 右栏是否正显示本次变更 —— 用于把汇总卡标成「已展开」。
   const previewOpen = useChatStore((s) => s.previewOpen)
@@ -140,14 +143,29 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
    *
    * 主进程的追踪轮号与之一一对应（每次发消息前递增），据此就能把每轮的变更卡片
    * 挂到那轮消息下面，而不是永远只在列表末尾放一张。
+   *
+   * `userMessageId` 同时是子代理骨架的归属键（后端 sub_agent_run.user_message_id），
+   * run 分组紧跟在自己的 user 消息之后，所以沿列表往下扫一遍即可拿到。
    */
   const itemsWithTurn = useMemo(() => {
     let turn = 0
+    let lastUserId: number | null = null
     return displayItems.map((item) => {
-      if (item.kind === 'user') turn += 1
-      return { item, turn }
+      if (item.kind === 'user') {
+        turn += 1
+        lastUserId = item.message.id
+      }
+      return { item, turn, userMessageId: lastUserId }
     })
   }, [displayItems])
+
+  /**
+   * 子代理骨架按回合分组。
+   *
+   * 在这里分组而不是每个气泡里 filter，是为了让每个气泡拿到的数组**引用稳定**：
+   * 否则每次渲染都是新数组，AgentRunBubble 的 useMemo 会全部失效、每次重算 agentMap。
+   */
+  const subAgentRunsByTurn = useMemo(() => groupRunsByTurn(subAgentRuns), [subAgentRuns])
 
   /** 列表最后一轮的轮号（用于判断末尾兜底卡是否还有必要）。 */
   const lastTurnNo =
@@ -382,7 +400,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4"
           style={{ maxWidth: 'var(--nova-content-max, 48rem)' }}
         >
-          {itemsWithTurn.map(({ item, turn }) => {
+          {itemsWithTurn.map(({ item, turn, userMessageId }) => {
             if (item.kind === 'user') {
               return (
                 <MessageBubble
@@ -402,6 +420,9 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
                   runKey={item.runKey}
                   messages={item.messages}
                   conversationId={conversationId}
+                  subAgentRuns={
+                    userMessageId != null ? subAgentRunsByTurn.get(userMessageId) : undefined
+                  }
                 />
                 {turnSummary && turnSummary.totalFiles > 0 ? (
                   <FileChangeCard

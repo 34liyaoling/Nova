@@ -12,7 +12,8 @@ import type {
   LatestRollbackResponse,
   MessageFeedback,
   FeedbackRating,
-  ConversationUsage
+  ConversationUsage,
+  SubAgentRun
 } from '@shared/types'
 import { apiGet, apiPost, apiDelete } from './api'
 import { streamSSE, type SSECallbacks } from './sse'
@@ -172,4 +173,29 @@ export async function submitFeedback(
  */
 export async function getConversationUsage(id: number): Promise<ConversationUsage> {
   return apiGet<ConversationUsage>(`${API_BASE_URL}/conversations/${id}/usage`)
+}
+
+/**
+ * GET /api/conversations/{id}/sub-agent-runs
+ *
+ * 子代理运行骨架：该会话全部子代理（按派发顺序）。用于**回放**已完成/已中断的回合 ——
+ * 流式期间的子代理活在内存里，落库之后才能在这里拿回来。
+ */
+export async function getSubAgentRuns(id: number): Promise<SubAgentRun[]> {
+  return apiGet<SubAgentRun[]>(`${API_BASE_URL}/conversations/${id}/sub-agent-runs`)
+}
+
+/**
+ * GET /api/conversations/{id}/sub-agent-artifacts/{handle}
+ *
+ * 子代理完整产出（按 artifact 句柄）。卡片上的「查看完整产出」用它 ——
+ * 骨架里的 summary 只是有界回执，真正的内容在这里。
+ */
+export async function getSubAgentArtifact(
+  id: number,
+  handle: string
+): Promise<{ handle: string; agentCode: string | null; content: string; createdAt: string | null }> {
+  return apiGet(
+    `${API_BASE_URL}/conversations/${id}/sub-agent-artifacts/${encodeURIComponent(handle)}`
+  )
 }

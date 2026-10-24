@@ -3,10 +3,11 @@ import { AlertTriangle, Check, ChevronRight, Copy, Cpu, Sparkles, Undo2 } from '
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse, showToast, Tooltip } from '@/components/ui'
 import { cn } from '@/utils/cn'
-import type { Message } from '@shared/types'
+import type { Message, SubAgentRun } from '@shared/types'
 import { useChatStore } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { findRollbackTargetByMessage, type RollbackTarget } from '@/utils/rollback'
+import { buildAgentMapFromRuns, buildToolCallIndex } from '@/utils/subAgentRuns'
 import { RollbackConfirmDialog } from '@/components/workspace/RollbackConfirmDialog'
 import { StepTimeline, buildRunSteps } from './StepTimeline'
 import { formatDuration, getRunDuration } from '@/utils/runDuration'
@@ -212,6 +213,13 @@ export interface AgentRunBubbleProps {
   isStreaming?: boolean
   /** 所属会话：赞/踩要提交到后端，复制/重新生成/转发也按回合归属。 */
   conversationId?: number
+  /**
+   * 本回合的子代理骨架（来自服务端，仅已完成/已中断的回合有）。
+   *
+   * <p>流式回合的子代理活在 chatStore 的 agentMap 里，不经过这里；一旦任务结束、
+   * 刷新或重新进入会话，agentMap 就没了 —— 这份落库数据是回放子代理卡片的唯一来源。</p>
+   */
+  subAgentRuns?: SubAgentRun[]
 }
 
 export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
@@ -219,8 +227,18 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   runKey,
   isStreaming,
   conversationId,
+  subAgentRuns,
 }) => {
-  const steps = useMemo(() => buildRunSteps(messages), [messages])
+  // 回放用的 agentMap 与 tool_call 索引：前者画卡片，后者把 sub_agent__* 的工具卡替换掉。
+  const replayAgentMap = useMemo(
+    () => buildAgentMapFromRuns(subAgentRuns ?? []),
+    [subAgentRuns]
+  )
+  const toolCallIndex = useMemo(() => buildToolCallIndex(subAgentRuns ?? []), [subAgentRuns])
+  const steps = useMemo(
+    () => buildRunSteps(messages, toolCallIndex),
+    [messages, toolCallIndex]
+  )
   const [expanded, setExpanded] = useState(false)
   const first = messages[0]
   const interrupted = messages.some((m) => m.status === 'interrupted')
@@ -448,6 +466,8 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
           highlightedIndex={highlightIndex}
           onInspectStep={inspectStep}
           isStreaming={isStreaming}
+          // 回放子代理：没有骨架时是空对象，行为与改动前完全一致
+          agentMap={replayAgentMap}
         />
       </div>
       <div className="flex items-center gap-2">

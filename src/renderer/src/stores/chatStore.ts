@@ -106,8 +106,20 @@ export interface AgentRuntimeNode {
   agentId: string
   agentName: string
   agentAvatar?: string
-  status: 'queued' | 'running' | 'done' | 'error'
+  /**
+   * `cancelled` 是「用户中断」的专属终态。
+   *
+   * <p>为什么不能复用 error：中断是用户的主动决定，不是故障；沿用 error 会让卡片
+   * 变红并显示「出错」，用户会以为任务崩了。也不能继续停在 running —— 中断后
+   * agent_end 永远不会再来，卡片会一直转圈，看起来像「卡住了」。</p>
+   */
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'
   summary?: string
+  /**
+   * 完整产出的 artifact 句柄（仅回放卡片有；流式期间后端要到结束时才落档）。
+   * 摘要是有界回执，真正的长文按需用它取回。
+   */
+  artifactHandle?: string
   steps: AgentViewStep[]
 }
 
@@ -227,6 +239,40 @@ export const EMPTY_RUN: ConversationRun = {
   pendingApproval: null,
   approvalExpired: false,
   abortController: null,
+}
+
+/**
+ * 在叙事序里确保「这个子代理有一条标记」。
+ *
+ * <p>顶层子代理挂主管 steps，嵌套子代理挂父节点的 steps；两处都按 instanceId 判重。
+ * 抽成一个函数是因为 `agent_queued` 与 `agent_start` 都要插（前者保证排队的子代理
+ * 也有卡片，后者兜住没有排队事件的情形），而两处各写一份判重迟早会写成两张卡。</p>
+ */
+function ensureAgentMarker(
+  run: ConversationRun,
+  agentMap: Record<string, AgentRuntimeNode>,
+  instanceId: string,
+  parentId: string | null
+): { agentMap: Record<string, AgentRuntimeNode>; steps: ConversationRun['steps'] } {
+  const hasMarker = (list: readonly { kind: string; instanceId?: string }[]): boolean =>
+    list.some((s) => s.kind === 'agent' && s.instanceId === instanceId)
+
+  if (!parentId) {
+    return {
+      agentMap,
+      steps: hasMarker(run.steps) ? run.steps : [...run.steps, { kind: 'agent', instanceId }],
+    }
+  }
+  const parent = agentMap[parentId]
+  // 父节点不存在（乱序/丢失）时不硬插：挂不上去的标记渲染时会被丢弃，插了也只是垃圾数据。
+  if (!parent || hasMarker(parent.steps)) return { agentMap, steps: run.steps }
+  return {
+    agentMap: {
+      ...agentMap,
+      [parentId]: { ...parent, steps: [...parent.steps, { kind: 'agent', instanceId }] },
+    },
+    steps: run.steps,
+  }
 }
 
 /**
@@ -786,19 +832,24 @@ function createStreamCallbacks(
     /**
      * 子代理已派发、但仍在等待并发槽位（后端在 acquire 之前发出）。
      *
-     * 这里只登记「这个子代理存在」及其排队状态，**不**往叙事序里插标记 ——
-     * 它在时间线上的位置由随后的 agent_start 决定，两处都插会产生重复标记。
-     * 拿到槽位后 agent_start 会把状态改成 running。
+     * <p><b>这里必须插叙事序</b>。旧实现刻意不插（「位置由随后的 agent_start 决定」），
+     * 后果是：并发槽被占满时，排队中的子代理在对话里**完全不存在** —— 用户明明让模型
+     * 派了 5 个子代理，界面上只有 1 张卡在跑，另外 4 个只出现在顶部那条总览 chip 里，
+     * 任务一结束 chip 就消失，看起来就像「只调度了一个」。</p>
+     *
+     * <p>幂等：插标记走 {@link ensureAgentMarker}，与 agent_start 共用同一套判重，
+     * 因此两处都插也不会出现两张卡。</p>
      */
     onAgentQueued: (event: SSEEvent) => {
       const instanceId = event.agentInstanceId
       if (!instanceId) return
       set((state) => {
         const run = state.runs[conversationId] ?? EMPTY_RUN
-        if (run.agentMap[instanceId]) return state
-        const node: AgentRuntimeNode = {
+        const parentId = event.agentParentId ?? null
+        const existed = run.agentMap[instanceId]
+        const node: AgentRuntimeNode = existed ?? {
           instanceId,
-          parentId: event.agentParentId ?? null,
+          parentId,
           path: event.agentPath ?? instanceId,
           agentId: event.agentId ?? instanceId,
           agentName: event.agentName ?? event.agentId ?? instanceId,
@@ -806,9 +857,11 @@ function createStreamCallbacks(
           status: 'queued',
           steps: [],
         }
-        return withRun(state, conversationId, {
-          agentMap: { ...run.agentMap, [instanceId]: node },
-        })
+        const agentMap = existed
+          ? run.agentMap
+          : { ...run.agentMap, [instanceId]: node }
+        const marked = ensureAgentMarker(run, agentMap, instanceId, parentId)
+        return withRun(state, conversationId, { agentMap: marked.agentMap, steps: marked.steps })
       })
     },
 
@@ -816,37 +869,24 @@ function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       if (!instanceId) return
       const parentId = event.agentParentId ?? null
-      const node: AgentRuntimeNode = {
-        instanceId,
-        parentId,
-        path: event.agentPath ?? instanceId,
-        agentId: event.agentId ?? instanceId,
-        agentName: event.agentName ?? event.agentId ?? instanceId,
-        agentAvatar: event.agentAvatar,
-        status: 'running',
-        steps: [],
-      }
       set((state) => {
         const run = state.runs[conversationId] ?? EMPTY_RUN
-        let agentMap = { ...run.agentMap, [instanceId]: node }
-        let steps = run.steps
-        if (parentId) {
-          // 内嵌子代理：把标记挂到父级节点的步进里，由父卡片递归渲染
-          const parentNode = agentMap[parentId]
-          if (parentNode) {
-            agentMap = {
-              ...agentMap,
-              [parentId]: {
-                ...parentNode,
-                steps: [...parentNode.steps, { kind: 'agent', instanceId }],
-              },
-            }
-          }
-        } else {
-          // 顶层子代理：标记出现在主管（全局）叙事序中
-          steps = [...run.steps, { kind: 'agent', instanceId }]
+        const prev = run.agentMap[instanceId]
+        // 已有节点（排队中）就**原地转 running**，保留它已经收到的内容；
+        // 重建节点会把 queued 阶段的 steps 一并抹掉，还会让 insert 判重失效。
+        const node: AgentRuntimeNode = {
+          instanceId,
+          parentId,
+          path: event.agentPath ?? prev?.path ?? instanceId,
+          agentId: event.agentId ?? prev?.agentId ?? instanceId,
+          agentName: event.agentName ?? prev?.agentName ?? instanceId,
+          agentAvatar: event.agentAvatar ?? prev?.agentAvatar,
+          status: 'running',
+          steps: prev?.steps ?? [],
         }
-        return withRun(state, conversationId, { agentMap, steps })
+        const agentMap = { ...run.agentMap, [instanceId]: node }
+        const marked = ensureAgentMarker(run, agentMap, instanceId, parentId)
+        return withRun(state, conversationId, { agentMap: marked.agentMap, steps: marked.steps })
       })
     },
 
@@ -1418,16 +1458,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 归 idle 会把 liveTurnActive 变 false、气泡整体消失；而后端虽已把半成品以
     // interrupted 落库，前端此刻尚未刷新，于是整轮内容在界面上凭空消失。
     // 刻意不清 steps / toolResults / agentMap：中断前的执行过程必须留在界面上。
-    set((state) =>
-      withRun(state, conversationId, {
+    set((state) => {
+      const current = state.runs[conversationId] ?? EMPTY_RUN
+      // 未收尾的子代理必须在这里收敛：中断之后 agent_end 永远不会再来，
+      // 停在 running 的卡片会一直转圈（用户以为还活着），停在 queued 的永远在「排队中」。
+      // steps 为空的补一句说明 —— 刚 start 就被停的子代理否则是一张什么都没有的空壳。
+      const agentMap: Record<string, AgentRuntimeNode> = {}
+      for (const [key, node] of Object.entries(current.agentMap)) {
+        if (node.status === 'running' || node.status === 'queued') {
+          agentMap[key] = {
+            ...node,
+            status: 'cancelled',
+            steps:
+              node.steps.length > 0
+                ? node.steps
+                : [{ kind: 'text', content: '已中断：这个子代理还没产出内容就被停止了。' }],
+          }
+        } else {
+          agentMap[key] = node
+        }
+      }
+      return withRun(state, conversationId, {
         isStreaming: false,
         status: 'cancelled',
         abortController: null,
         pendingApproval: null,
         runStartedAt: null,
         pendingRunDurationMs: runStartedAt ? Date.now() - runStartedAt : null,
+        agentMap,
       })
-    )
+    })
 
     // 拉取已落库的 interrupted 消息、检查点与文件变更，并记录本轮耗时。
     notifyMessageComplete(conversationId)

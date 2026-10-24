@@ -103,6 +103,34 @@ export interface MessageFeedback {
   rating: FeedbackRating
 }
 
+// ==================== 子代理运行骨架（回放用） ====================
+
+/**
+ * 一次子代理派发的持久化骨架（后端 GET /conversations/{id}/sub-agent-runs）。
+ *
+ * <p>为什么需要它：流式期间的子代理只存在于内存 `run.agentMap`，一旦暂停、刷新、
+ * 切换会话或重进历史，卡片就全部消失 —— 用户只能看到主管的正文，「谁做了什么、
+ * 产出在哪」完全丢失。这里只带回画卡片所需的最小集合，不含每步流水
+ * （那部分是过程信息，回放时按需从 artifact 取正文）。</p>
+ */
+export interface SubAgentRun {
+  id: number
+  /** 回合键：该子代理所属回合起始的用户消息 id。 */
+  userMessageId: number | null
+  /** 主管消息里那次 sub_agent__* 调用的 id（前端据此把工具卡替换成子代理卡）。 */
+  toolCallId: string | null
+  instanceId: string
+  parentInstanceId: string | null
+  agentCode: string | null
+  agentName: string | null
+  agentAvatar: string | null
+  status: 'running' | 'done' | 'error' | 'cancelled'
+  summary: string | null
+  artifactHandle: string | null
+  startedAt: string | null
+  endedAt: string | null
+}
+
 // ==================== 任务计费（会话用量） ====================
 
 /**

@@ -10,6 +10,7 @@ import {
   getFeedbacks as apiGetFeedbacks,
   submitFeedback as apiSubmitFeedback,
   getConversationUsage as apiGetConversationUsage,
+  getSubAgentRuns,
 } from '@/services/conversation'
 import type {
   Conversation,
@@ -23,6 +24,7 @@ import type {
   Message,
   FileChangeSummary,
   MessageUsage,
+  SubAgentRun,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
 import { saveRunDuration } from '@/utils/runDuration'
@@ -123,6 +125,17 @@ export interface ConversationState {
   usageByMessage: Record<number, MessageUsage>
   loadUsage: (conversationId: number) => Promise<void>
 
+  // ── 子代理运行骨架（回放已完成回合的卡片） ──────────────────────────
+  /**
+   * 当前会话全部子代理运行记录（按派发顺序）。
+   *
+   * <p>流式期间的子代理活在 chatStore 的 agentMap 里；一旦暂停、刷新、切会话或
+   * 重进历史，那份内存就没有了 —— 这里是从服务端取回的可回放版本。没有它，
+   * 用户看到的「过程」会在任务结束的一瞬间蒸发。</p>
+   */
+  subAgentRuns: SubAgentRun[]
+  loadSubAgentRuns: (conversationId: number) => Promise<void>
+
   // ── Refresh messages after streaming completes ───────────────────────
   refreshCurrentMessages: () => Promise<void>
 
@@ -202,6 +215,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   checkpointsError: null,
   feedbacks: {},
   usageByMessage: {},
+  subAgentRuns: [],
   fileChanges: null,
   fileChangesByTurn: {},
 
@@ -326,6 +340,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       feedbacks: {},
       // 用量同理：按消息 id 索引，换会话必须清空
       usageByMessage: {},
+      // 子代理骨架属于具体会话：换会话先清空，避免上一会话的卡片短暂串到新会话里
+      subAgentRuns: [],
       lastDetailId: id,
     })
     try {
@@ -345,6 +361,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       })
       // 任务计费随会话异步补齐：失败静默，不影响对话主流程。
       void get().loadUsage(id)
+      // 子代理骨架同理：历史会话的子代理卡片靠它回放。
+      void get().loadSubAgentRuns(id)
       // 恢复该会话的工作目录：历史会话在 DB 里记着它当时选定的 project_path。
       // 有真实目录就同步给 workspaceStore 与主进程沙箱根（重进会话仍能读写原目录）；
       // 为空、或是自动分配的会话目录（<userData>/work-mode-projects/<id>）则清空全局根，
@@ -593,6 +611,20 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     }
   },
 
+  loadSubAgentRuns: async (conversationId) => {
+    const gen = selectGeneration
+    try {
+      const runs = await getSubAgentRuns(conversationId)
+      if (gen !== selectGeneration) return
+      set({ subAgentRuns: runs })
+    } catch {
+      // 与计费同理：这是过程回放的增强信息，拉不到就退化为「只有主管正文」，
+      // 不能因此把对话主流程标成错误态。
+      if (gen !== selectGeneration) return
+      set({ subAgentRuns: [] })
+    }
+  },
+
   setFeedback: async (conversationId, messageId, rating) => {
     const previous = get().feedbacks
     const optimistic = { ...previous }
@@ -801,6 +833,9 @@ if (typeof window !== 'undefined') {
       void store.loadFileChangesByTurn(conversationId)
       // 任务结束：刷新用量，回答末尾的费用要等落库回填 message_id 后才查得到
       void store.loadUsage(conversationId)
+      // 任务结束：子代理骨架此刻才完整（结束态与摘要都是收尾时写的）。
+      // 不刷新的话，用户在这之后点「继续」或切换分支，就再也拿不到这一轮的子代理了。
+      void store.loadSubAgentRuns(conversationId)
     } else {
       // 后台会话结束：列表里的标题 / 排序可能已变，刷新列表即可。
       void store.loadConversations()

@@ -1,8 +1,10 @@
-import { type FC } from 'react'
-import { Bot, Brain, Loader2 } from 'lucide-react'
+import { useState, type FC } from 'react'
+import { Bot, Brain, ChevronDown, Loader2 } from 'lucide-react'
 import { IconStatusSuccess, IconStatusError, IconToolGeneric } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import type { AgentRuntimeNode, AgentViewStep } from '@/stores/chatStore'
+import { useConversationStore } from '@/stores/conversationStore'
+import { getSubAgentArtifact } from '@/services/conversation'
 import MarkdownRenderer from './MarkdownRenderer'
 import { ReasoningPanel } from './ReasoningPanel'
 
@@ -23,6 +25,12 @@ const STATUS_META = {
   running: { label: '执行中', cls: 'text-primary', dot: 'animate-pulse bg-primary' },
   done: { label: '完成', cls: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' },
   error: { label: '出错', cls: 'text-red-500', dot: 'bg-red-500' },
+  // 中断单独一档：用户主动停止不是故障，用红色会让人以为任务崩了。
+  cancelled: {
+    label: '已中断',
+    cls: 'text-yellow-600 dark:text-yellow-500',
+    dot: 'bg-yellow-500',
+  },
 } as const
 
 /** 渲染单个子代理内部的一条执行记录。 */
@@ -105,8 +113,64 @@ function AgentStepRow({
   )
 }
 
-function Avatar({ node }: { node: AgentRuntimeNode }) {
-  // agentAvatar 可能是 emoji 或远程图片地址；其余用 Bot 图标兜底
+/**
+ * 完整产出（按需取回）。
+ *
+ * <p>为什么懒加载而不是列表里预取：一份子代理产出可能有几万字，一次拉全会让
+ * 打开历史会话变成一个巨大的请求；而绝大多数时候用户并不点开它。</p>
+ */
+function ArtifactBlock({ node }: { node: AgentRuntimeNode }) {
+  const conversationId = useConversationStore((s) => s.currentConversation?.id ?? 0)
+  const handle = node.artifactHandle
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [content, setContent] = useState('')
+
+  const load = async (): Promise<void> => {
+    if (!handle || !conversationId) return
+    setPhase('loading')
+    try {
+      const res = await getSubAgentArtifact(conversationId, handle)
+      setContent(res.content ?? '')
+      setPhase('done')
+    } catch {
+      setPhase('error')
+    }
+  }
+
+  if (phase === 'idle' || phase === 'error') {
+    return (
+      <div className="mx-3 mb-2 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-foreground transition-colors hover:bg-muted"
+        >
+          {phase === 'error' ? '重试加载完整产出' : '查看完整产出'}
+        </button>
+        {phase === 'error' ? (
+          <span className="text-[11px] text-muted-foreground">取回失败，产出可能已被回退</span>
+        ) : null}
+      </div>
+    )
+  }
+
+  return (
+    <div className="mx-3 mb-2 rounded-lg bg-muted/50 px-3 py-2">
+      {phase === 'loading' ? (
+        <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          正在取回完整产出…
+        </span>
+      ) : (
+        <div className="max-h-96 overflow-y-auto text-xs">
+          <MarkdownRenderer content={content} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Avatar({ node }: { node: AgentRuntimeNode }) {  // agentAvatar 可能是 emoji 或远程图片地址；其余用 Bot 图标兜底
   const avatar = node.agentAvatar?.trim()
   if (avatar && /^(https?:|\/)/.test(avatar)) {
     return (
@@ -131,11 +195,42 @@ function Avatar({ node }: { node: AgentRuntimeNode }) {
 export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
   const status = STATUS_META[node.status] ?? STATUS_META.done
   const hasSteps = node.steps.length > 0
+  const hasSummary = Boolean(node.summary?.trim())
+
+  /**
+   * 折叠状态：`null` = 跟随运行状态（未手动干预）。
+   *
+   * <p>默认策略是「跑的时候展开、结束了收起」—— 执行中用户要看到进展，
+   * 结束后的卡片只留身份与结论，否则一个跑了十几步的子代理会把整段对话撑爆。
+   * 一旦用户点过表头，就以用户的选择为准（不再随状态自动变化）。</p>
+   *
+   * <p>回放的卡片没有每步流水（后端按设计不存），但摘要全文仍值得一读，
+   * 所以「有摘要」也算可展开 —— 否则固化后的卡片就只剩一行截断的结论。</p>
+   */
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const autoOpen = node.status === 'running' || node.status === 'queued'
+  const open = manualOpen ?? autoOpen
+  const expandable = hasSteps || hasSummary
+
+  // 摘要只取首行：完整摘要可能有几百字，折叠态下放一行提示「它做出了什么」即可。
+  const summaryLine = node.summary?.split('\n').find((line) => line.trim()) ?? ''
 
   return (
     <div className="mb-2 rounded-xl border border-border bg-card shadow-elevation-1">
-      {/* ── 卡片头部：身份 + 状态 ─────────────────────────────────────── */}
-      <div className="flex items-center gap-2 px-3 py-2">
+      {/* ── 卡片头部：身份 + 状态 + 折叠开关 ─────────────────────────────
+          整行可点（而不是只有箭头可点）：卡片宽度有限，让大半个头部都能命中，
+          比要求用户精确点中 14px 的图标友好得多。没有可展开内容时不显示箭头也不可点。 */}
+      <button
+        type="button"
+        onClick={() => expandable && setManualOpen(!open)}
+        disabled={!expandable}
+        aria-expanded={expandable ? open : undefined}
+        className={cn(
+          'flex w-full items-center gap-2 px-3 py-2 text-left',
+          expandable && 'cursor-pointer transition-colors hover:bg-muted/40',
+          !expandable && 'cursor-default'
+        )}
+      >
         <Avatar node={node} />
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
           {node.agentName}
@@ -156,10 +251,25 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
           />
           {status.label}
         </span>
-      </div>
+        {expandable ? (
+          <ChevronDown
+            className={cn(
+              'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard',
+              open && 'rotate-180'
+            )}
+          />
+        ) : null}
+      </button>
+
+      {/* ── 折叠态的一行结论 ───────────────────────────────────────────── */}
+      {!open && summaryLine ? (
+        <p className="line-clamp-1 px-3 pb-2 text-[11px] leading-relaxed text-muted-foreground">
+          {summaryLine}
+        </p>
+      ) : null}
 
       {/* ── 分隔线 + 内部步进 ────────────────────────────────────────── */}
-      {hasSteps ? (
+      {hasSteps && open ? (
         <>
           <div className="mx-3 border-t border-border/60" />
           <div className="flex flex-col gap-2 px-4 py-2.5">
@@ -174,6 +284,19 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
           </div>
         </>
       ) : null}
+
+      {/* 展开但无流水（回放卡片）：直接把摘要全文铺开 */}
+      {!hasSteps && open && hasSummary ? (
+        <>
+          <div className="mx-3 border-t border-border/60" />
+          <div className="whitespace-pre-wrap px-4 py-2.5 text-xs leading-relaxed text-muted-foreground">
+            {node.summary}
+          </div>
+        </>
+      ) : null}
+
+      {/* 完整产出：摘要只是有界回执，真正的内容在 artifact 里，按需取回 */}
+      {open && node.artifactHandle ? <ArtifactBlock node={node} /> : null}
     </div>
   )
 }

@@ -65,8 +65,15 @@ function buildToolStep(
  * timeline instead of being split into per-message segments.
  *
  * Tool results are matched to their tool calls by `toolCallId` across the run.
+ *
+ * @param toolCallToAgent 子代理落库骨架的 `tool_call_id → instanceId` 索引。
+ *   命中时把那条 `sub_agent__*` 工具卡**替换**成子代理卡片（顺序天然正确，
+ *   因为工具调用在消息里的顺序就是派发顺序）。没有它，回放会看到两张卡描述同一件事。
  */
-export function buildRunSteps(messages: Message[]): TimelineStepData[] {
+export function buildRunSteps(
+  messages: Message[],
+  toolCallToAgent?: Map<string, string>
+): TimelineStepData[] {
   const steps: TimelineStepData[] = []
 
   // Collect every tool result keyed by its tool-call id.
@@ -94,6 +101,12 @@ export function buildRunSteps(messages: Message[]): TimelineStepData[] {
 
     if (m.toolCalls) {
       for (const call of parseToolCalls(m.toolCalls)) {
+        // 子代理派发：有骨架就渲染成子代理卡片，不再重复显示工具卡
+        const replayInstanceId = call.id ? toolCallToAgent?.get(call.id) : undefined
+        if (replayInstanceId) {
+          steps.push({ kind: 'agent', instanceId: replayInstanceId })
+          continue
+        }
         const result = call.id ? resultsByCallId.get(call.id) : undefined
         steps.push(buildToolStep(call, result))
       }
