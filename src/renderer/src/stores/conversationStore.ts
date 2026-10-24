@@ -379,7 +379,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       // 后续归属交给最新一次选择。（IPC 保序保证本次路径同步先于新选择的同步发出。）
       if (gen !== selectGeneration) return
       // 若该会话有后台跑完、尚未落存储的耗时，这里拿到落库消息后补写。
-      void persistRunDuration(id, detail.messages)
+      // 落库消息已接管界面 → 顺带解除流式气泡定格，让持久化回合带上复制/消耗操作条。
+      void persistRunDuration(id, detail.messages).then(() =>
+        settleCompletedTurn(id, detail.messages)
+      )
       // 顺带拉取该会话已有的文件变更：当前轮（末尾卡片/右栏）+ 全部轮次（按消息挂卡）
       void get().loadFileChanges(id)
       void get().loadFileChangesByTurn(id)
@@ -825,7 +828,11 @@ if (typeof window !== 'undefined') {
           conv.currentConversation?.id === conversationId
             ? conv.currentConversation.messages
             : null
-        void persistRunDuration(conversationId, messages)
+        // 落库内容已到位：解除流式气泡定格，改由持久化回合渲染，
+        // 末尾的复制 / 消耗明细 / 由 AI 生成操作条才会立刻出现（原先要再发一轮才出现）。
+        void persistRunDuration(conversationId, messages).then(() =>
+          settleCompletedTurn(conversationId, messages)
+        )
       })
       void store.loadCheckpoints(conversationId)
       // 任务结束：拉取该会话的文件变更（末尾汇总卡 + 按轮挂到对应消息的明细卡）
@@ -864,4 +871,37 @@ async function persistRunDuration(
       break
     }
   }
+}
+
+/**
+ * 正常完成的回合已落库 → 解除流式气泡的「定格」，交给持久化消息渲染。
+ *
+ * <p>流式气泡是「暂时接管」：完成后若一直留着，它不会渲染复制 / 消耗明细 / 由 AI 生成
+ * 这些操作条（那些只挂在持久化助手上），必须等下一轮或重启才出现。这里在落库刷新完成后
+ * 把运行态收成 idle，让消息列表重新接管当前回合。</p>
+ *
+ * <p>落库判据见 {@link hasPersistedAnswer}；中断 / 出错不解除（流式气泡还要承载「继续」）。</p>
+ */
+async function settleCompletedTurn(
+  conversationId: number,
+  messages: Message[] | null
+): Promise<void> {
+  if (!messages || !hasPersistedAnswer(messages)) return
+  const { useChatStore } = await import('@/stores/chatStore')
+  useChatStore.getState().settleCompletedRun(conversationId)
+}
+
+/**
+ * 本轮回答是否已落库：最后一条 user 消息拿到真实 id（乐观消息 id 为负数），且其后已有
+ * assistant / tool 消息。刷新失败或落库未完成时返回 false，保留流式内容，避免正文凭空消失。
+ */
+function hasPersistedAnswer(messages: Message[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role !== 'user') continue
+    if (messages[i].id <= 0) return false
+    return messages
+      .slice(i + 1)
+      .some((m) => m.role === 'assistant' || m.role === 'tool')
+  }
+  return false
 }

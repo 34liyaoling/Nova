@@ -446,6 +446,13 @@ export interface ChatState {
   /** 重置某个会话的运行态（切分支 / 重发前用）。 */
   resetRun: (conversationId: number) => void
 
+  /**
+   * 正常完成后解除流式气泡的「定格」：落库消息已接管界面，交给持久化回合渲染
+   * （末尾才会出现复制 / 消耗明细 / 由 AI 生成操作条）。
+   * 只对 status==='done' 生效；中断 / 出错仍保留流式气泡承载「继续」入口。
+   */
+  settleCompletedRun: (conversationId: number) => void
+
   /** 清空全部会话运行态（登出 / 会话过期）。 */
   resetAllRuns: () => void
 
@@ -1602,6 +1609,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const runs = { ...state.runs }
       delete runs[conversationId]
       return { runs }
+    }),
+
+  settleCompletedRun: (conversationId) =>
+    set((state) => {
+      const run = state.runs[conversationId]
+      // 只收正常完成的回合：中断/出错要留着气泡给「继续」；仍在跑则不能动。
+      if (!run || run.isStreaming || run.status !== 'done') return state
+      return withRun(state, conversationId, {
+        status: 'idle',
+        steps: [],
+        toolResults: {},
+        agentMap: {},
+        pendingApproval: null,
+        approvalExpired: false,
+        error: null,
+        errorStatus: null,
+      })
     }),
 
   resetAllRuns: () => {
