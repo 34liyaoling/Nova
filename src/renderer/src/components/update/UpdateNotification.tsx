@@ -145,7 +145,7 @@ export function UpdateNotification(): JSX.Element | null {
     )
   }
 
-  /** 失败提示的出口：清本地「主动更新」标记 + 把主进程的 error 收敛回 idle。 */
+  /** 失败提示的关闭出口（右侧 ×）：清本地「主动更新」标记 + 把主进程的 error 收敛回 idle。 */
   const closeFailed = (): void => {
     setUserInitiated(false)
     void clearError()
@@ -164,11 +164,18 @@ export function UpdateNotification(): JSX.Element | null {
       return { label: '重启更新', disabled: false, onClick: () => void install() }
     }
     if (status.phase === 'error') {
-      // 不可重试（验签失败 / 磁盘不足 / 联调模式）：唯一出口是「关闭」。
-      // 此前这里给的是一个 disabled 的「重试」、又没有关闭按钮，卡片会永久钉在侧栏。
-      return status.retriable
-        ? { label: '重试', disabled: false, onClick: () => void download() }
-        : { label: '关闭', disabled: false, onClick: closeFailed }
+      // 失败态主按钮恒为「重试」：`manualDownload` 接受 error 相位，会重新走一遍
+      // 下载 + 验签，所以即使是 retriable:false 也有实际意义（磁盘不足预检、
+      // 重新拉包重验签都可能成功）。关闭走右侧的 ×，不占用主按钮。
+      // retriable 只用于文案提示「这次可能得手动下载」，不再决定有没有出口。
+      return {
+        label: '重试',
+        disabled: false,
+        onClick: () => {
+          setUserInitiated(true)
+          void download()
+        }
+      }
     }
     return { label: '重试', disabled: true, onClick: () => {} }
   })()
@@ -181,10 +188,21 @@ export function UpdateNotification(): JSX.Element | null {
 
   /**
    * 横条放不下更新说明（notes），挂到悬停提示里，信息不丢。
-   * 想看完整说明仍可去设置 → 软件更新。
+   * 失败态同理附上主进程给的 message —— 用户至少要知道为什么失败，
+   * 不可重试时再补一句该往哪走；完整说明仍可去设置 → 软件更新。
    */
   const tooltip =
-    status.phase === 'available' && status.notes ? `${caption}\n\n${status.notes}` : caption
+    status.phase === 'error'
+      ? [
+          caption,
+          status.message,
+          status.retriable ? '' : '这次失败可能无法自动恢复，可到官网手动下载，或稍后在设置 → 软件更新里重查。'
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : status.phase === 'available' && status.notes
+        ? `${caption}\n\n${status.notes}`
+        : caption
 
   return (
     <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-2 shadow-elevation-1">
@@ -200,8 +218,9 @@ export function UpdateNotification(): JSX.Element | null {
         >
           {action.label}
         </button>
-        {/* 失败态给一个显式关闭：error 是终态，不可重试时若再没有关闭入口，
-            这条提示就会永久占据侧栏底部（用户既修不好也关不掉）。 */}
+        {/* 失败态才需要显式关闭：error 是终态，若没有任何关闭入口，
+            这条提示就会永久占据侧栏底部（用户既修不好也关不掉）。
+            关闭只走这里，主按钮始终留给「重试」。 */}
         {isFailed ? (
           <button
             type="button"
