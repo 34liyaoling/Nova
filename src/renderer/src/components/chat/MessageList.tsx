@@ -18,7 +18,6 @@ import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
 import { MessageNavigator, type NavigatorItem } from './MessageNavigator'
 import { FileChangeCard } from './FileChangeCard'
-import { ApprovalCard } from '@/components/tools/ApprovalCard'
 import { splitRuns } from './StepTimeline'
 
 export interface MessageListProps {
@@ -515,8 +514,10 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
             <StreamingMessage conversationId={conversationId} />
           ) : null}
 
-          {/* 工具授权卡片：内联在对话流末尾（Trae 式），仅在等待授权时出现 */}
-          <ApprovalCard conversationId={conversationId} />
+          {/*
+            工具授权卡片已移到 ChatView 的浮层（贴在输入框上方）。
+            放这儿会随消息一起滚走 —— 而授权是"必须马上处理"的东西，不能滚出视口。
+          */}
 
           {/* 末尾兜底卡：本轮 run 还没进列表（定格气泡），或按轮数据尚未到位时，
               先在本轮用户消息下面补一张。常规情况下每轮的卡片已经挂在对应 run 下方，

@@ -6,6 +6,8 @@ import { Spinner } from '@/components/ui'
 import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
+import { SandboxConfirmDialog } from '@/components/sandbox/SandboxConfirmDialog'
+import { ApprovalCard } from '@/components/tools/ApprovalCard'
 import { EmptyState } from './EmptyState'
 import { TurnHistoryPanel } from '@/components/workspace/TurnHistoryPanel'
 
@@ -193,7 +195,25 @@ export const ChatView: FC = () => {
       <div className="min-h-0 flex-1">
         <MessageList conversationId={conversationId} />
       </div>
-      <ChatInput conversationId={conversationId} />
+      {/*
+        审批 / 越界确认做成**浮层**，从输入框上沿向上展开：
+        - 它们都是"必须马上处理"的东西，放消息流里会随滚动跑出视口；
+        - 浮层不占正文高度，出现/消失不会把对话顶来颠去；
+        - 外层 pointer-events-none 只让卡片本身吃点击，其余区域仍可操作正文。
+        顺序：越界确认在上、工具授权在下（先解决路径边界，再谈动作本身）。
+      */}
+      <div className="relative shrink-0">
+        {/* 锚点 bottom-full（卡片底边 = 输入框上沿）+ mb-2.5 留出空隙。
+            **不能压在输入框上**：审批期间用户通常还想看着草稿、或点「停止」中断，
+            遮住输入框等于在这几十秒里把控制权收走。卡片靠阴影浮起来，不靠遮挡。 */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-2 px-6">
+          <div className="motion-pop-in pointer-events-auto mx-auto max-h-[min(72vh,560px)] w-full max-w-[var(--nova-content-max,860px)] space-y-2 overflow-y-auto overscroll-contain rounded-xl">
+            <SandboxConfirmDialog />
+            <ApprovalCard conversationId={conversationId} />
+          </div>
+        </div>
+        <ChatInput conversationId={conversationId} />
+      </div>
     </div>
   )
 }

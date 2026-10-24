@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Clock, ShieldAlert } from 'lucide-react'
-import { Modal, Button, Badge, showToast } from '@/components/ui'
+import { Button, Badge, showToast } from '@/components/ui'
+import { IconStatusSuccess, IconStatusError } from '@/components/icons/NovaIcons'
 import type { SandboxConfirmRequest, SandboxOpKind } from '@shared/types'
 
 /**
@@ -61,7 +62,7 @@ function ConfirmCard({
   }
 
   return (
-    <div className="rounded-lg border border-border p-3.5">
+    <div className="rounded-lg border border-border bg-card p-3.5 shadow-elevation-3">
       <div className="flex items-start gap-2.5">
         <span
           className={
@@ -153,6 +154,15 @@ export function SandboxConfirmDialog(): JSX.Element | null {
   const [items, setItems] = useState<PendingItem[]>([])
   const [now, setNow] = useState(() => Date.now())
   const [busyId, setBusyId] = useState<string | null>(null)
+  // 决定后的原地反馈：卡片一消失就什么都不剩的话，用户只是看到"它没了"。
+  // 这条和审批卡一样留在原位，不走右上角 toast —— 视线还在刚才点的地方。
+  const [settled, setSettled] = useState<null | { approved: boolean; label: string }>(null)
+
+  useEffect(() => {
+    if (!settled) return
+    const timer = setTimeout(() => setSettled(null), 1600)
+    return () => clearTimeout(timer)
+  }, [settled])
 
   useEffect(() => {
     const api = window.nova
@@ -188,6 +198,11 @@ export function SandboxConfirmDialog(): JSX.Element | null {
       if (res && res.expired) {
         // 主进程已按超时判拒：不能显示「已允许」，否则用户以为授权生效了
         showToast('info', '这次确认已超时，操作已按取消处理')
+      } else {
+        setSettled({
+          approved,
+          label: item.req.reason === 'escape' ? '越界访问' : '命令执行'
+        })
       }
     } catch {
       showToast('error', '提交确认失败，请重试')
@@ -202,28 +217,61 @@ export function SandboxConfirmDialog(): JSX.Element | null {
     for (const item of items) void decide(item, false)
   }, [items, decide])
 
-  if (items.length === 0) return null
+  if (items.length === 0 && !settled) return null
 
+  // 内联渲染，不再是居中弹窗。
+  //
+  // 为什么改：越界确认是"某条命令要越界"的附属物，它天然属于对话流——
+  // 弹窗会遮住上下文（用户要确认的正是"这条命令要碰哪个文件"），而且和聊天区里
+  // 已有的审批卡是两套视觉语言。现在它跟审批卡一样贴着输入框上方出现，一行一卡，
+  // 不影响其他操作，也不需要额外的"关掉窗口"动作。
+  // 定位与宽度交给外层浮层容器（ChatView 里那层 absolute），这里只管内容。
   return (
-    <Modal
-      isOpen
-      onClose={rejectAll}
-      title={items.length > 1 ? `需要你确认（${items.length} 项）` : undefined}
-      size="md"
-      closeOnOverlayClick={false}
-    >
-      <div className="space-y-3">
-        {items.map((item) => (
-          <ConfirmCard
-            key={item.req.id}
-            item={item}
-            now={now}
-            busy={busyId === item.req.id}
-            onDecide={decide}
-          />
-        ))}
-      </div>
-    </Modal>
+    <div className="space-y-2">
+      {items.length > 1 ? (
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] text-muted-foreground">需要你确认（{items.length} 项）</span>
+          <Button variant="ghost" size="sm" onClick={rejectAll}>
+            全部拒绝
+          </Button>
+        </div>
+      ) : null}
+      {items.map((item) => (
+        <ConfirmCard
+          key={item.req.id}
+          item={item}
+          now={now}
+          busy={busyId === item.req.id}
+          onDecide={decide}
+        />
+      ))}
+      {settled ? (
+        <div className="motion-pop-in flex items-center gap-2.5 rounded-lg border border-border bg-card px-3.5 py-2.5 shadow-elevation-3">
+          <span
+            className={
+              settled.approved
+                ? 'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-emerald-600 dark:text-emerald-400'
+                : 'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted-foreground'
+            }
+          >
+            {settled.approved ? (
+              <IconStatusSuccess className="h-3.5 w-3.5" />
+            ) : (
+              <IconStatusError className="h-3.5 w-3.5" />
+            )}
+          </span>
+          <span
+            className={
+              settled.approved
+                ? 'text-[13px] text-emerald-600 dark:text-emerald-400'
+                : 'text-[13px] text-muted-foreground'
+            }
+          >
+            {settled.label}已{settled.approved ? '允许' : '拒绝'}
+          </span>
+        </div>
+      ) : null}
+    </div>
   )
 }
 

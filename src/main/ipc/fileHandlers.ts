@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync
 } from 'fs'
-import { dialog, ipcMain, BrowserWindow, app } from 'electron'
+import { dialog, ipcMain, BrowserWindow, app, shell } from 'electron'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
 import {
@@ -27,6 +27,13 @@ import {
 } from './fileTurnSnapshots'
 import { isTrackableStatus, parsePorcelainZ } from './fileChangeUtils'
 import { countDiffLines } from '../../shared/lineDiff'
+import { buildCommandEnv } from '../runtimes/env'
+import { detectRuntimeHint } from '../runtimes/commandHint'
+import { installPython } from '../runtimes/install'
+import { invalidateRuntimesRoot, ensureRuntimesRoot, runtimesRoot, defaultRuntimesRoot } from '../runtimes/layout'
+import { loadRuntimePrefs, updateRuntimePrefs } from '../runtimes/prefs'
+import { getEnvBlock, invalidateEnvBlock } from '../runtimes/envBlock'
+import { invalidateProbe, probeAll } from '../runtimes/probe'
 import {
   exec,
   execFile,
@@ -34,6 +41,7 @@ import {
   type ExecOptionsWithBufferEncoding,
   type ChildProcess
 } from 'child_process'
+import { RULE_IMMUNE_TOOLS, isSafeCommandVerb } from '../../shared/types'
 import type {
   ToolExecutionResult,
   FileChangeSummary,
@@ -60,7 +68,6 @@ import {
   clearRules,
   listRules,
   MAX_RULE_TOOL_LEN,
-  RULE_IMMUNE_TOOLS,
   splitLegacyPermission,
   type ApprovalPolicy,
   type ApprovalRule,
@@ -278,7 +285,28 @@ export const IPC_CHANNELS = {
   /** 删除会话时连带清掉该会话的追踪文件。 */
   DROP_FILE_TRACKING: 'tracking:drop',
   /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
-  CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands'
+  CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands',
+  /**
+   * 探测本机运行时并返回环境事实块。
+   *
+   * <p>渲染层在启动时拉一次并缓存，发消息时随 SendMessageRequest.clientEnv 上行。
+   * 只读、无副作用，因此不需要授权。</p>
+   */
+  RUNTIME_PROBE: 'runtime:probe',
+  /** 发起 Python 运行时安装（下载 + 冒烟 + 原子落指针）。 */
+  RUNTIME_INSTALL: 'runtime:install',
+  /** 取消进行中的安装。 */
+  RUNTIME_CANCEL_INSTALL: 'runtime:cancel-install',
+  /** 安装进度（主进程 → 渲染层单向推送）。 */
+  RUNTIME_INSTALL_PROGRESS: 'runtime:install-progress',
+  /** 在文件管理器中打开运行时目录。 */
+  RUNTIME_OPEN_DIR: 'runtime:open-dir',
+  /** 读取运行时偏好（自定义路径 / 存储位置）。 */
+  RUNTIME_GET_PREFS: 'runtime:get-prefs',
+  /** 更新运行时偏好。 */
+  RUNTIME_SET_PREFS: 'runtime:set-prefs',
+  /** 弹系统选择框挑可执行文件/目录。 */
+  RUNTIME_PICK_PATH: 'runtime:pick-path'
 } as const
 
 // ---------------------------------------------------------------------------
@@ -2015,7 +2043,9 @@ function execWithTimeout(
 
     // Windows：前置 `chcp 65001` 把当前 cmd 会话的输出码页切到 UTF-8，避免中文输出乱码；
     // 输出仍按原始 Buffer 收集，交由 decodeOutput 做编码探测，兼容个别固定 GBK 输出的工具。
-    // 另设 PYTHONIOENCODING=utf-8，让 Python 类命令也用 UTF-8 输出（不覆盖用户既有设置）。
+    // 环境变量统一由 buildCommandEnv 构建：它会（幂等地）把 Nova 私有运行时的 bin 目录
+    // 前置进 PATH，并注入 UV_* 变量；PYTHONIOENCODING=utf-8 也由它保留。
+    // 只影响这个子进程，不改系统 PATH、不写注册表。
     const effectiveCommand =
       process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command
 
@@ -2026,7 +2056,7 @@ function execWithTimeout(
       maxBuffer: MAX_COMMAND_BUFFER,
       encoding: 'buffer',
       detached: process.platform !== 'win32',
-      env: { ...process.env, PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8' }
+      env: buildCommandEnv()
     } as ExecOptionsWithBufferEncoding & { detached: boolean }
 
     const child = exec(
@@ -2072,6 +2102,51 @@ function execWithTimeout(
       killProcessTree(child)
     }, timeoutMs)
   })
+}
+
+/**
+ * 「缺 Python 就自己装」的一次性闸门。
+ *
+ * <p>产品决策（2026-10-24）：<b>不询问用户</b>，环境正常时完全不动作；
+ * 只有命令因为缺 Python 跑不起来，才在后台补装并自动重试一次。</p>
+ *
+ * <p>三道保险，缺一不可：</p>
+ * <ol>
+ *   <li>只尝试一次（进程生命周期内）——防止"装失败 → 重试 → 又装"的循环；</li>
+ *   <li>只挑 python —— java/node 不在自动补装范围（java 明确不支持，node 用 Electron 内置）；</li>
+ *   <li>只在探测确认"当前没有可用 Python"时动手 —— 已有 system/managed 就不碰。</li>
+ * </ol>
+ */
+let pythonAutoProvisioned = false
+
+function shouldAutoProvisionPython(): boolean {
+  if (pythonAutoProvisioned) return false
+  const status = probeAll().runtimes.python.status
+  // 只有"确实没有可用 Python"才补装。system 说明用户有环境（哪怕命令失败是别的原因），
+  // managed 说明已经装过——这两种都不该再下载 21MB。
+  return status === 'missing' || status === 'broken'
+}
+
+/**
+ * 后台补装 Python，并把它自己的进度推给渲染层。
+ *
+ * <p>注意这里<b>不等待用户点击</b>：命令已经失败了，等下去只会让任务链断掉。
+ * 装完由调用方重试原命令。</p>
+ */
+async function autoProvisionPython(event: Electron.IpcMainInvokeEvent): Promise<boolean> {
+  pythonAutoProvisioned = true
+  try {
+    const res = await installPython({
+      onProgress: (p) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send(IPC_CHANNELS.RUNTIME_INSTALL_PROGRESS, p)
+        }
+      }
+    })
+    return res.ok
+  } catch {
+    return false
+  }
 }
 
 async function handleRunCommand(
@@ -2157,14 +2232,28 @@ async function handleRunCommand(
       })
     }
 
-    const result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
+    let result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
 
     // 仅 git 仓库目录：命令执行后捕获**本轮新出现**的工作区变更（异步，不阻塞返回）。
     // 非 git 目录（基线为 null）本就不追踪，避免误报。
     void captureGitChanges(effectiveCwd, root, conversationId, gitBaselinePaths)
 
+    // ── 自动补齐运行时（不询问用户）──────────────────────────────────────
+    // 只有"这条命令因为缺 Python 跑不起来"时才触发；环境正常时这段完全不执行。
+    // 装完自动重试一次原命令，用户不需要做任何选择。
+    let detected = detectRuntimeHint(command, result.exitCode, result.stderr)
+    if (detected?.runtime === 'python' && shouldAutoProvisionPython()) {
+      const provisioned = await autoProvisionPython(event)
+      if (provisioned) {
+        // 只重试一次：再失败就如实报错，绝不循环安装。
+        result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
+        void captureGitChanges(effectiveCwd, root, conversationId, gitBaselinePaths)
+        detected = detectRuntimeHint(command, result.exitCode, result.stderr)
+      }
+    }
+
     // Return a JSON string so the renderer can parse stdout/stderr/exitCode
-    return JSON.stringify(result)
+    return JSON.stringify(detected ? { ...result, hint: detected.hint } : result)
   })
 }
 
@@ -2781,6 +2870,104 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WRITE_FILE, handleWriteFile)
   ipcMain.handle(IPC_CHANNELS.EDIT_FILE, handleEditFile)
   ipcMain.handle(IPC_CHANNELS.RUN_COMMAND, handleRunCommand)
+  // 运行时探测：同步纯 fs（5–15ms），不需要异步也不用超时。返回 probe 供设置页展示，
+  // envBlock 供渲染层随消息上行。
+  // force=true 时先失效缓存再探测：设置页「重新检测」按钮要用，
+  // 否则用户刚装完 Python 点检测，看到的还是 5 分钟内的旧快照。
+  ipcMain.handle(IPC_CHANNELS.RUNTIME_PROBE, (_event, force?: boolean) => {
+    if (force) {
+      invalidateProbe()
+      invalidateEnvBlock()
+    }
+    const block = getEnvBlock()
+    return {
+      probe: probeAll(),
+      envBlock: block.text,
+      envHash: block.hash,
+      rootPath: runtimesRoot()
+    }
+  })
+
+  // 运行时偏好：自定义解释器路径 + 私有运行时存储位置
+  ipcMain.handle(IPC_CHANNELS.RUNTIME_GET_PREFS, () => {
+    const p = loadRuntimePrefs()
+    return {
+      rootDir: p.rootDir,
+      overrides: p.overrides,
+      // 默认根目录只读展示：让用户知道"恢复默认"会回到哪里
+      defaultRootDir: defaultRuntimesRoot()
+    }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.RUNTIME_SET_PREFS,
+    (
+      _event,
+      patch: { rootDir?: string | null; overrides?: Record<string, string | null> }
+    ) => {
+      const next = updateRuntimePrefs(patch ?? {})
+      // 三处缓存都要失效，缺一个就会出现"改了路径但行为没变"
+      invalidateRuntimesRoot()
+      invalidateProbe()
+      invalidateEnvBlock()
+      return { rootDir: next.rootDir, overrides: next.overrides, defaultRootDir: defaultRuntimesRoot() }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.RUNTIME_PICK_PATH,
+    async (event, kind: 'exe' | 'dir', title?: string) => {
+      const window = BrowserWindow.fromWebContents(event.sender)
+      const result = await dialog.showOpenDialog(window ?? undefined!, {
+        title: title ?? (kind === 'dir' ? '选择存储位置' : '选择可执行文件'),
+        properties: kind === 'dir' ? ['openDirectory', 'createDirectory'] : ['openFile'],
+        filters:
+          kind === 'exe'
+            ? process.platform === 'win32'
+              ? [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }, { name: '全部文件', extensions: ['*'] }]
+              : [{ name: '全部文件', extensions: ['*'] }]
+            : undefined
+      })
+      if (result.canceled || result.filePaths.length === 0) return { canceled: true, path: null }
+      return { canceled: false, path: result.filePaths[0] }
+    }
+  )
+
+  // 让用户在文件管理器里看到实际装在哪（比任何文字描述都可信）
+  ipcMain.handle(IPC_CHANNELS.RUNTIME_OPEN_DIR, async () => {
+    ensureRuntimesRoot()
+    const err = await shell.openPath(runtimesRoot())
+    return { ok: err === '', message: err }
+  })
+
+  // 安装进行中的回合：一个 webContents 同时只允许一个安装，避免两个 uv 进程互踩。
+  const activeInstalls = new Map<number, AbortController>()
+
+  ipcMain.handle(IPC_CHANNELS.RUNTIME_INSTALL, async (event) => {
+    const id = event.sender.id
+    if (activeInstalls.has(id)) {
+      return { ok: false, code: 'LOCK_TIMEOUT', message: '安装已在进行中' }
+    }
+    const controller = new AbortController()
+    activeInstalls.set(id, controller)
+    try {
+      return await installPython({
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send(IPC_CHANNELS.RUNTIME_INSTALL_PROGRESS, p)
+          }
+        }
+      })
+    } finally {
+      activeInstalls.delete(id)
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.RUNTIME_CANCEL_INSTALL, (event) => {
+    activeInstalls.get(event.sender.id)?.abort()
+    return { ok: true }
+  })
   ipcMain.handle(IPC_CHANNELS.LIST_DIRECTORY, handleListDirectory)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES, handleGetFileChanges)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_CHANGES_BY_TURN, handleGetFileChangesByTurn)
@@ -2892,6 +3079,7 @@ export function registerFileHandlers(): void {
       const r = (typeof rule === 'object' && rule !== null ? rule : {}) as {
         tool?: unknown
         action?: unknown
+        commandPrefix?: unknown
       }
       if (typeof r.tool !== 'string' || !r.tool.trim()) {
         return { ok: false, reason: 'rejected', rules: listRules() }
@@ -2905,25 +3093,47 @@ export function registerFileHandlers(): void {
       if (tool.length > MAX_RULE_TOOL_LEN) {
         return { ok: false, reason: 'rejected', rules: listRules() }
       }
-      if (r.action === 'allow' && (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))) {
+
+      // 命令前缀：run_command 的"不再审核"必须收窄到首词。
+      // 非法/破坏性首词在这里就拒（避免先弹系统确认再说不生效）；
+      // 合法前缀会让下面的免疫检查放行——它只放开一个首词，不是工具级放开。
+      const rawPrefix = typeof r.commandPrefix === 'string' ? r.commandPrefix.trim() : ''
+      const commandPrefix =
+        rawPrefix && isSafeCommandVerb(rawPrefix) ? rawPrefix : undefined
+      if (
+        r.action === 'allow' &&
+        !commandPrefix &&
+        (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))
+      ) {
         return { ok: false, reason: 'rejected', rules: listRules() }
       }
+
       // allow 会跳过审批，必须过原生确认；deny 是收紧，直接落。
       if (r.action === 'allow') {
+        const scope = commandPrefix ? `（仅 ${commandPrefix} 开头的命令）` : ''
         const ok = await confirmElevation(
           event,
-          `· 以后调用 ${tool} 时不再逐次请求审批\n\n` +
+          `· 以后调用 ${tool} ${scope}时不再逐次请求审批\n\n` +
             `这条规则只减少打扰，不会扩大 AI 能访问的路径范围。`
         )
         if (!ok) return { ok: false, reason: 'cancelled', rules: listRules() }
       }
-      return { ok: true, rules: upsertRule({ tool, action: r.action }) }
+      return {
+        ok: true,
+        rules: upsertRule({
+          tool,
+          action: r.action,
+          ...(commandPrefix ? { commandPrefix } : {})
+        })
+      }
     }
   )
 
-  ipcMain.handle(IPC_CHANNELS.REMOVE_RULE, (_event, tool: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.REMOVE_RULE, (_event, tool: unknown, commandPrefix: unknown) => {
     if (typeof tool !== 'string') return { rules: listRules() }
-    return { rules: removeRule(tool) }
+    // 前缀规则的删除必须带上前缀：同一工具可以有多条（dir 与 git 并存）
+    const prefix = typeof commandPrefix === 'string' ? commandPrefix : undefined
+    return { rules: removeRule(tool, prefix) }
   })
 
   ipcMain.handle(IPC_CHANNELS.CLEAR_RULES, () => ({ rules: clearRules() }))

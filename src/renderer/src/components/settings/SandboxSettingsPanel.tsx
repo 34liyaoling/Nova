@@ -10,7 +10,6 @@ import {
 } from 'lucide-react'
 import { Badge, Button, Input, SectionLabel, Spinner, showToast } from '@/components/ui'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { getAgentPolicy } from '@/services/policy'
 import type {
   SandboxApprovalPolicy,
   SandboxFileAccess,
@@ -75,13 +74,6 @@ const KIND_LABEL: Record<SandboxOpKind, string> = {
   command: '命令'
 }
 
-/**
- * 快捷添加的常用规则：省得用户记工具名。
- * 刻意不放 run_command / delete_file —— 这两个不允许被 allow 规则放宽（后端会忽略），
- * 放上去只会让用户点了之后发现「没生效」。
- */
-const COMMON_RULES = ['write_file', 'edit_file']
-
 function formatTime(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
@@ -99,14 +91,6 @@ export function SandboxSettingsPanel(): JSX.Element {
   const [savingMode, setSavingMode] = useState(false)
   const [savingTimeout, setSavingTimeout] = useState(false)
   const [timeoutDraft, setTimeoutDraft] = useState('')
-  const [ruleDraft, setRuleDraft] = useState('')
-  const [ruleAction, setRuleAction] = useState<'allow' | 'deny'>('allow')
-  /**
-   * 后端审批超时：来自服务端 `agent.approval.timeout-seconds`，必须真去拿。
-   * null = 拉取失败（或未登录），界面显示「由服务端配置」而不是编一个数字。
-   */
-  const [backendTimeoutSec, setBackendTimeoutSec] = useState<number | null>(null)
-
   const load = useCallback(async (): Promise<void> => {
     setLoading(true)
     setLoadError(null)
@@ -129,11 +113,6 @@ export function SandboxSettingsPanel(): JSX.Element {
 
   useEffect(() => {
     void load()
-    // 后端审批超时走 HTTP（服务端配置），与本地 IPC 分开拉：失败不影响本地设置可用，
-    // 只是这一行显示成「由服务端配置」。
-    void getAgentPolicy()
-      .then((p) => setBackendTimeoutSec(p.approvalTimeoutSeconds))
-      .catch(() => setBackendTimeoutSec(null))
   }, [load])
 
   const applyMode = async (patch: {
@@ -182,34 +161,9 @@ export function SandboxSettingsPanel(): JSX.Element {
   /** 恢复默认要**立即落盘**：只把输入框改成 120 而不保存，用户会以为已经生效。 */
   const restoreDefaultTimeout = (): Promise<void> => persistTimeout(120)
 
-  const addRule = async (tool: string, action: 'allow' | 'deny'): Promise<void> => {
-    const name = tool.trim()
-    if (!name) {
-      showToast('error', '请填写工具名')
-      return
-    }
+  const removeRule = async (tool: string, commandPrefix?: string): Promise<void> => {
     try {
-      const res = await window.nova.upsertSandboxRule({ tool: name, action })
-      setStatus((cur) => (cur ? { ...cur, rules: res.rules } : cur))
-      if (!res.ok) {
-        showToast(
-          res.reason === 'rejected' ? 'error' : 'info',
-          res.reason === 'rejected'
-            ? '这条规则不会被采纳：命令 / 删除类工具只能通过切换档位放宽，也不支持单独的 *'
-            : '已取消，规则未添加'
-        )
-        return
-      }
-      setRuleDraft('')
-      showToast('success', `已添加规则：${name}`)
-    } catch {
-      showToast('error', '添加规则失败，请重试')
-    }
-  }
-
-  const removeRule = async (tool: string): Promise<void> => {
-    try {
-      const res = await window.nova.removeSandboxRule(tool)
+      const res = await window.nova.removeSandboxRule(tool, commandPrefix)
       setStatus((cur) => (cur ? { ...cur, rules: res.rules } : cur))
     } catch {
       showToast('error', '删除规则失败，请重试')
@@ -377,95 +331,50 @@ export function SandboxSettingsPanel(): JSX.Element {
         </div>
       </div>
 
-      {/* ── 自动批准规则 ───────────────────────────────────────────────── */}
-      <div className="rounded-lg border border-border p-4">
-        <div className="flex items-start gap-2.5">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-foreground" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
+      {/* ── 自动批准规则 ─────────────────────────────────────────────────
+          规则只从授权卡上的「不再审核」产生，所以没有规则时这里**什么都不渲染**。
+          一块永远空白、只有两段说明的卡片，放再多文字也没有信息量——
+          空状态直接消失，比"告诉用户这里为什么是空的"更干净。 */}
+      {status.rules.length > 0 ? (
+        <div className="rounded-lg border border-border p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-foreground" />
               <div className="text-[13px] font-medium text-foreground">自动批准规则</div>
-              {status.rules.length > 0 ? (
-                <Button size="sm" variant="ghost" onClick={() => void clearRules()}>
-                  清空
-                </Button>
-              ) : null}
             </div>
-            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-              对单个工具的覆盖规则，用来减少重复确认。它只影响「问不问」，不改变 AI
-              能访问哪些路径 —— 那由上面的「文件访问」和工作目录决定。支持尾部通配，如{' '}
-              <code className="font-mono text-[11px]">mcp__github__*</code>。
-            </p>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">
-              「执行命令」「删除文件」不能被规则放宽（要在上面切换档位，并经系统确认）；
-              单独的 <code className="font-mono">*</code> 会被忽略。
-            </p>
-
-            {status.rules.length === 0 ? (
-              <p className="mt-3 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-                还没有规则。所有工具按上面的「工具审批」策略执行。
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-1.5">
-                {status.rules.map((r) => (
-                  <li
-                    key={r.tool}
-                    className="flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground">
-                      {r.tool}
-                    </span>
-                    <Badge variant={r.action === 'allow' ? 'default' : 'error'}>
-                      {r.action === 'allow' ? '免审批' : '始终询问'}
-                    </Badge>
-                    <button
-                      type="button"
-                      onClick={() => void removeRule(r.tool)}
-                      aria-label={`删除规则 ${r.tool}`}
-                      className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Input
-                value={ruleDraft}
-                onChange={(e) => setRuleDraft(e.target.value)}
-                placeholder="工具名，如 run_command"
-                className="w-48"
-                aria-label="规则工具名"
-              />
-              <select
-                value={ruleAction}
-                onChange={(e) => setRuleAction(e.target.value as 'allow' | 'deny')}
-                className="h-9 rounded-md border border-border bg-card px-2 text-[12px] text-foreground"
-                aria-label="规则动作"
-              >
-                <option value="allow">免审批</option>
-                <option value="deny">始终询问</option>
-              </select>
-              <Button size="sm" onClick={() => void addRule(ruleDraft, ruleAction)}>
-                <Plus className="mr-1 h-3.5 w-3.5" />
-                添加
-              </Button>
-              <span className="text-[11px] text-muted-foreground">常用：</span>
-              {COMMON_RULES.map((tool) => (
-                <button
-                  key={tool}
-                  type="button"
-                  onClick={() => void addRule(tool, 'allow')}
-                  className="rounded border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  {tool}
-                </button>
-              ))}
-            </div>
+            <Button size="sm" variant="ghost" onClick={() => void clearRules()}>
+              清空
+            </Button>
           </div>
+          <ul className="mt-3 space-y-1.5">
+            {status.rules.map((r) => (
+              <li
+                key={`${r.tool}|${r.commandPrefix ?? ''}`}
+                className="flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2"
+              >
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground">
+                  {r.commandPrefix ? `${r.tool}（${r.commandPrefix}）` : r.tool}
+                </span>
+                <Badge variant={r.action === 'allow' ? 'default' : 'error'}>
+                  {r.action === 'allow'
+                    ? r.commandPrefix
+                      ? '免审批 · 命令前缀'
+                      : '免审批'
+                    : '始终询问'}
+                </Badge>
+                <button
+                  type="button"
+                  onClick={() => void removeRule(r.tool, r.commandPrefix)}
+                  aria-label={`删除规则 ${r.tool}${r.commandPrefix ? `（${r.commandPrefix}）` : ''}`}
+                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
-      </div>
+      ) : null}
 
       {/* ── 已记住的授权 ───────────────────────────────────────────────── */}
       <div className="rounded-lg border border-border p-4">
@@ -566,18 +475,6 @@ export function SandboxSettingsPanel(): JSX.Element {
                   恢复默认
                 </Button>
               </div>
-            </div>
-
-            <div className="border-t border-border/70 pt-3">
-              <div className="text-[13px] font-medium text-foreground">后端审批等待时间</div>
-              <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-                审批卡（命令 / 删除 / MCP 调用的「需要你的授权」）在对话里最多等待{' '}
-                <span className="font-medium text-foreground">
-                  {backendTimeoutSec != null ? `${backendTimeoutSec} 秒` : '由服务端配置'}
-                </span>
-                ，超时由服务端自动拒绝。这个值由服务端下发（不是客户端写死的），只能显示、
-                不能修改 —— 上面那个秒数管不到它。
-              </p>
             </div>
           </div>
         </div>

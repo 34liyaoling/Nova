@@ -14,6 +14,11 @@ import type {
   McpStatusInfo,
   SelectFilesResult,
   SelectImagesResult,
+  RuntimeProbeResult,
+  RuntimePrefsView,
+  ConfigurableRuntime,
+  RuntimeInstallProgress,
+  RuntimeInstallResult,
   SandboxStatus,
   SandboxFileAccess,
   SandboxApprovalPolicy,
@@ -77,6 +82,57 @@ const nova = {
     conversationId?: number
   ): Promise<ToolExecutionResult> =>
     ipcRenderer.invoke('tool:run-command', command, cwd, conversationId),
+
+  /**
+   * 探测本机运行时（Python / Node / Java / Git），同时拿到可直接上行的环境事实块。
+   *
+   * <p>只读、无副作用，不走授权流程。渲染层在启动时拉一次并缓存，
+   * 发消息时把它作为 SendMessageRequest.clientEnv 上行。</p>
+   */
+  /** @param force 跳过 5 分钟缓存，强制重新探测（设置页「重新检测」用）。 */
+  probeRuntime: (force?: boolean): Promise<RuntimeProbeResult> =>
+    ipcRenderer.invoke('runtime:probe', force),
+
+  /**
+   * 安装 Nova 私有 Python（约 21MB 下载）。
+   *
+   * <p>进度经 `onRuntimeInstallProgress` 推回来；返回结果里 ok=false 时带 code，
+   * 渲染层按码表出文案（不要自己拼错误信息）。</p>
+   */
+  installPython: (): Promise<RuntimeInstallResult> => ipcRenderer.invoke('runtime:install'),
+
+  /** 取消进行中的安装（用户点"取消"或关窗）。 */
+  cancelPythonInstall: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('runtime:cancel-install'),
+
+  /** 在文件管理器中打开运行时目录。 */
+  openRuntimeDir: (): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke('runtime:open-dir'),
+
+  /** 读取运行时偏好（自定义解释器路径 / 存储位置）。 */
+  getRuntimePrefs: (): Promise<RuntimePrefsView> => ipcRenderer.invoke('runtime:get-prefs'),
+
+  /** 更新运行时偏好；传 null 表示清除该项、回到自动探测/默认目录。 */
+  setRuntimePrefs: (patch: {
+    rootDir?: string | null
+    overrides?: Partial<Record<ConfigurableRuntime, string | null>>
+  }): Promise<RuntimePrefsView> => ipcRenderer.invoke('runtime:set-prefs', patch),
+
+  /** 弹系统选择框。kind='exe' 选文件，'dir' 选目录。 */
+  pickPath: (
+    kind: 'exe' | 'dir',
+    title?: string
+  ): Promise<{ canceled: boolean; path: string | null }> =>
+    ipcRenderer.invoke('runtime:pick-path', kind, title),
+
+  /** 订阅安装进度，返回取消订阅函数。 */
+  onRuntimeInstallProgress: (
+    cb: (p: RuntimeInstallProgress) => void
+  ): (() => void) => {
+    const listener = (_e: IpcRendererEvent, payload: RuntimeInstallProgress): void => cb(payload)
+    ipcRenderer.on('runtime:install-progress', listener)
+    return () => ipcRenderer.removeListener('runtime:install-progress', listener)
+  },
 
   // 取消链路：杀掉该会话全部在跑的 run_command（kill 进程树）。
   // 返回击杀数量：0 = 当前没有在跑的命令（回合可能卡在 LLM 流或审批上）。
@@ -196,8 +252,9 @@ const nova = {
   ): Promise<{ ok: boolean; rules: SandboxRule[]; reason?: 'rejected' | 'cancelled' }> =>
     ipcRenderer.invoke('sandbox:upsert-rule', rule),
 
-  removeSandboxRule: (tool: string): Promise<{ rules: SandboxRule[] }> =>
-    ipcRenderer.invoke('sandbox:remove-rule', tool),
+  /** @param commandPrefix 命令前缀规则的删除需要带上（同一工具可有多条前缀规则）。 */
+  removeSandboxRule: (tool: string, commandPrefix?: string): Promise<{ rules: SandboxRule[] }> =>
+    ipcRenderer.invoke('sandbox:remove-rule', tool, commandPrefix),
 
   clearSandboxRules: (): Promise<{ rules: SandboxRule[] }> =>
     ipcRenderer.invoke('sandbox:clear-rules'),

@@ -11,6 +11,7 @@ import {
 import { executeAndSubmitTool } from '@/services/tools'
 import { STORAGE_KEYS } from '@/utils/constants'
 import { toImagePayload } from '@/utils/image'
+import { getClientEnv } from '@/services/runtimeEnv'
 import { ApiRequestError } from '@/services/api'
 import type {
   SSEEvent,
@@ -1378,6 +1379,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       images: options?.images?.map(toImagePayload),
       skills: useSkillStore.getState().enabledSkills(),
       forcedSkill: options?.forcedSkill,
+      // 本机环境事实块：启动时已预取，这里通常命中缓存（≈0ms）。
+      // 取不到就传 undefined —— 环境块是加分项，不能因为探测失败让消息发不出去。
+      clientEnv: (await getClientEnv()) ?? undefined,
     }
 
     // 3. Build SSE callbacks via the shared factory

@@ -167,15 +167,25 @@ function buildResultSummary(
   if (!raw || raw.trim().length === 0) return {}
   const text = raw.trim()
 
-  // run_command returns JSON { stdout, stderr, exitCode }.
+  // run_command returns JSON { stdout, stderr, exitCode, hint? }.
   try {
     const obj = JSON.parse(text)
     if (obj && typeof obj === 'object') {
       const exitKey = 'exitCode' in obj ? String(obj.exitCode) : undefined
       const stdoutLen =
         typeof obj.stdout === 'string' ? obj.stdout.trim().length : 0
+      // hint：主进程判定「缺运行时」后给的可执行建议。折叠行只放第一句
+      // （完整建议在展开的原始结果里），否则一行塞不下。
+      const hint =
+        typeof (obj as { hint?: unknown }).hint === 'string'
+          ? (obj as { hint: string }).hint.trim()
+          : ''
       if (exitKey !== undefined) {
         const ok = Number(exitKey) === 0
+        if (!ok && hint) {
+          const firstClause = hint.split('。')[0]
+          return { short: `已失败 · ${firstClause}`, long: text }
+        }
         const short = ok
           ? stdoutLen > 0
             ? `已完成 · 输出 ${stdoutLen} 字符`

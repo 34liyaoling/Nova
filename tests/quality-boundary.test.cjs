@@ -80,6 +80,28 @@ test('background conversation tools must retain their own selected project', asy
       newConfirmId: () => 'test-confirm',
       registerSandboxConfirmIpc: () => {},
       cancelConfirmsFor: () => {}
+    },
+    // 运行时探测/注入是纯本地读取与 env 拼装，不参与会话绑定自己的项目根这条断言，
+    // 因此给最小空实现（真实逻辑由 Electron 侧集成验证，不在本用例范围）。
+    '../runtimes/env': { buildCommandEnv: () => ({}) },
+    '../runtimes/envBlock': { getEnvBlock: () => ({ text: '', hash: '' }) },
+    '../runtimes/probe': { probeAll: () => ({}) },
+    '../runtimes/commandHint': { detectRuntimeHint: () => null },
+    '../runtimes/install': { installPython: async () => ({ ok: false, code: 'INSTALL_FAILED', message: 'test' }) },
+    '../runtimes/layout': {
+      runtimesRoot: () => 'D:\\mock-runtimes',
+      defaultRuntimesRoot: () => 'D:\\mock-runtimes',
+      invalidateRuntimesRoot: () => {},
+      ensureRuntimesRoot: () => {}
+    },
+    '../runtimes/prefs': {
+      loadRuntimePrefs: () => ({ rootDir: null, overrides: {} }),
+      updateRuntimePrefs: () => ({ rootDir: null, overrides: {} })
+    },
+    // 免疫清单从 shared 收口后成为运行时值导入，测试加载器需要一份 mock
+    '../../shared/types': {
+      RULE_IMMUNE_TOOLS: ['run_command', 'delete_file'],
+      isSafeCommandVerb: () => true
     }
   }
   const mod = { exports: {} }

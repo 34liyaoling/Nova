@@ -48,7 +48,16 @@
     "publish": {
       "provider": "generic",
       "url": "https://dl.thenova.fun/updates/win/stable/"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "resources/vendor",
+        "to": "vendor",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "clsx": "^2.1.1",

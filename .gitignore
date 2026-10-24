@@ -47,3 +47,7 @@ _update_pwd.sql
 
 # 更新清单签名私钥（严禁提交——泄露可推送恶意更新）
 scripts/.update-keys/
+
+# 运行时自带的第三方二进制（uv.exe 约 31M），打包前用 scripts/fetch-uv.mjs 获取
+# 入仓会让仓库体积随版本升级持续膨胀，故只存获取脚本
+resources/vendor/

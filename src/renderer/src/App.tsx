@@ -6,7 +6,6 @@ import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
 import { Modal, ToastContainer } from '@/components/ui'
 import { MandatoryUpdateOverlay } from '@/components/update/MandatoryUpdateOverlay'
-import { SandboxConfirmDialog } from '@/components/sandbox/SandboxConfirmDialog'
 import { useUpdateStore } from '@/stores/updateStore'
 import { cn } from '@/utils/cn'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -15,6 +14,8 @@ import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
 import { useChatStore } from '@/stores/chatStore'
 import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
+import { primeRuntimeEnv } from '@/services/runtimeEnv'
+import { registerRuntimeProgressToasts } from '@/services/runtimeProgress'
 
 function MainApp(): JSX.Element {
   const loadSystems = useWorkspaceStore((s) => s.loadSystems)
@@ -27,6 +28,14 @@ function MainApp(): JSX.Element {
 
   // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
   // 会话/模型数据 —— 现在未登录也停在主界面，不清空就会把它们暴露在界面上。
+  // 启动即预取本机环境事实块：主进程是纯 fs 探测（5–15ms），提前做掉，
+  // 首条消息就不用现探。失败/超时静默，只是本次不带环境块。
+  useEffect(() => {
+    primeRuntimeEnv()
+    // 自动补装运行时时的进度提示（不询问用户，只告知进度）。
+    registerRuntimeProgressToasts()
+  }, [])
+
   // 已登录：拉取工作区系统、模型与会话列表。
   // checkSession 是异步的：首帧尚未登录，拿到用户后本效应会因 isAuthenticated
   // 变化再跑一次，那时才真正发请求。
@@ -245,7 +254,6 @@ function MainApp(): JSX.Element {
       {/* 越界 / 不可校验操作的确认框（替代主进程原生 MessageBox）：
           挂在这里而不是某个页面内，因为它可能在任意页面（含登录页）被触发，
           且必须是全局唯一实例 —— 主进程侧也是串行发请求的。 */}
-      <SandboxConfirmDialog />
 
       {/* 关窗确认：有任务在跑时拦截退出（见 onConfirmQuit 订阅） */}
       <Modal

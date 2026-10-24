@@ -402,6 +402,13 @@ export interface SandboxRule {
   /** 工具名，支持尾部 `*` 通配（如 `mcp__github__*`）。 */
   tool: string
   action: 'allow' | 'deny'
+  /**
+   * 仅 `run_command` 使用：命令**首词**（如 `dir`、`git`）。
+   *
+   * <p>整个工具级的 allow 对命令等于全面放开，所以命令的"不再审核"必须收窄到前缀。
+   * 只允许安全字符（字母数字点横线），且破坏性首词（del / format 等）在入口就被拒绝。</p>
+   */
+  commandPrefix?: string
 }
 
 /** 权限中心的聚合快照（设置页一次拉全）。 */
@@ -455,6 +462,13 @@ export interface SendMessageRequest {
   skills?: SkillMeta[]
   /** 用户显式 /name 调用时指定的技能名，可空。 */
   forcedSkill?: string
+  /**
+   * 本机环境事实块（客户端探测后上行）。
+   *
+   * <p>后端只把它追加到**最后一条 user 消息尾部**，不落库、不进 checkpoint、不参与记忆抽取。
+   * 放尾部而不是 system：环境一变不会连累历史缓存（前缀缓存的失效边界是第一处字节差异）。</p>
+   */
+  clientEnv?: string
 }
 
 // ==================== Agent Skills Types ====================
@@ -841,6 +855,118 @@ export interface ToolExecutionResult {
   error?: string
   durationMs?: number
 }
+
+// ==================== 运行时探测 ====================
+
+/**
+ * 运行时状态。
+ *
+ * <p>`managed` = Nova 私有安装；`system` = 用户自己装的；`electron` = Electron 自带（无 npm）；</p>
+ * <p>`broken` = 指针指向残缺目录（要报 broken 而不是 missing，否则用户会反复"重装也没用"）。</p>
+ */
+/**
+ * `custom` = 用户在「环境配置」里显式指定的可执行文件。
+ *
+ * <p>优先级最高：用户明确选了某个解释器，再让他看到"装完不生效"是最糟的体验。
+ * 但只在文件确实存在时才成立，路径失效会自动回落到自动探测。</p>
+ */
+export type RuntimeStatus = 'custom' | 'system' | 'managed' | 'electron' | 'missing' | 'broken'
+
+/**
+ * 不能被 allow 规则放宽的工具。
+ *
+ * <p>它们能在本地执行任意操作，放宽只能走「工具审批」档位（主进程原生确认），
+ * 不能靠一条随请求上行的规则 —— 否则客户端自报的规则就成了绕过确认的侧门。
+ * 客户端 UI、主进程 policy.ts、后端 `RULE_IMMUNE_TOOLS` 三处必须一致。
+ * 例外：`run_command` 允许携带 `commandPrefix` 的**前缀级** allow ——
+ * 那是"允许 dir 这类命令"而不是"允许执行任何命令"，颗粒度收窄到首词。</p>
+ */
+export const RULE_IMMUNE_TOOLS: readonly string[] = ['run_command', 'delete_file']
+
+/** 命令前缀规则的破坏性动词黑名单：这些首词不允许"不再审核"。 */
+export const DESTRUCTIVE_COMMAND_VERBS: readonly string[] = [
+  'del', 'erase', 'rd', 'rmdir', 'rm', 'remove-item', 'ri',
+  'format', 'diskpart', 'shutdown', 'reg', 'regedit', 'bcdedit',
+  'dd', 'mkfs', 'truncate', 'sudo', 'taskkill'
+]
+
+/** 首词必须同时满足「安全字符」与「不在黑名单」。 */
+export function isSafeCommandVerb(verb: string): boolean {
+  return /^[a-zA-Z0-9._-]{1,32}$/.test(verb) && !DESTRUCTIVE_COMMAND_VERBS.includes(verb.toLowerCase())
+}
+
+export interface RuntimeInfo {
+  status: RuntimeStatus
+  version: string | null
+  path: string | null
+  source: 'system' | 'nova' | 'electron' | 'user' | null
+  /** 给模型看的一句话补充（如"仅脚本，无 npm"）。 */
+  note?: string
+}
+
+/** 一次环境探测的快照。probedAt 只用于缓存判定，不得写入上下文。 */
+export interface ProbeResult {
+  os: { platform: string; release: string; arch: string; label: string }
+  shell: { default: string; powershell: string | null }
+  runtimes: {
+    python: RuntimeInfo
+    node: RuntimeInfo
+    java: RuntimeInfo
+    git: RuntimeInfo
+  }
+  probedAt: number
+}
+
+/** `runtime:probe` 的返回：探测快照 + 可直接上行的环境事实块。 */
+export interface RuntimeProbeResult {
+  probe: ProbeResult
+  /** 环境事实块正文（追加到末条用户消息尾部的那段）。 */
+  envBlock: string
+  /** 正文的短哈希：内容不变时可复用，避免格式抖动。 */
+  envHash: string
+  /** 运行时根目录（设置页展示与「打开目录」用）。 */
+  rootPath: string
+}
+
+// ==================== 运行时安装 ====================
+
+export type RuntimeInstallPhase =
+  | 'preparing'
+  | 'downloading'
+  | 'verifying'
+  | 'activating'
+  | 'done'
+
+/** 失败码：UI 文案的唯一来源，见设计文档 §11。 */
+export type RuntimeInstallErrorCode =
+  | 'UV_NOT_FOUND'
+  | 'DISK_FULL'
+  | 'DOWNLOAD_FAILED'
+  | 'INSTALL_FAILED'
+  | 'TIMEOUT'
+  | 'CANCELLED'
+  | 'LOCK_TIMEOUT'
+
+export interface RuntimeInstallProgress {
+  phase: RuntimeInstallPhase
+  message: string
+}
+
+export type ConfigurableRuntime = 'python' | 'node' | 'java' | 'git'
+
+/** 运行时偏好（设置页读写）。 */
+export interface RuntimePrefsView {
+  /** 用户自定义的私有运行时根目录；null 表示用默认值。 */
+  rootDir: string | null
+  /** 每个运行时显式指定的可执行文件；缺省表示交给自动探测。 */
+  overrides: Partial<Record<ConfigurableRuntime, string>>
+  /** 平台默认根目录（展示"恢复默认"的去向）。 */
+  defaultRootDir: string
+}
+
+export type RuntimeInstallResult =
+  | { ok: true; version: string; pythonPath: string }
+  | { ok: false; code: RuntimeInstallErrorCode; message: string }
 
 // ==================== Streaming Message State ====================
 

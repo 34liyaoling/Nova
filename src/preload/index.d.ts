@@ -13,6 +13,11 @@ import {
   McpStatusInfo,
   SelectFilesResult,
   SelectImagesResult,
+  RuntimeProbeResult,
+  RuntimePrefsView,
+  ConfigurableRuntime,
+  RuntimeInstallProgress,
+  RuntimeInstallResult,
   SandboxStatus,
   SandboxFileAccess,
   SandboxApprovalPolicy,
@@ -45,6 +50,25 @@ interface NovaAPI {
     cwd?: string,
     conversationId?: number
   ): Promise<ToolExecutionResult>
+  /**
+   * 探测本机运行时（Python / Node / Java / Git），同时返回可直接上行的环境事实块。
+   * 只读、无副作用，不走授权流程。
+   */
+  probeRuntime(force?: boolean): Promise<RuntimeProbeResult>
+  /** 安装 Nova 私有 Python（约 21MB 下载）。 */
+  installPython(): Promise<RuntimeInstallResult>
+  /** 取消进行中的安装。 */
+  cancelPythonInstall(): Promise<{ ok: boolean }>
+  /** 在文件管理器中打开运行时目录。 */
+  openRuntimeDir(): Promise<{ ok: boolean; message?: string }>
+  getRuntimePrefs(): Promise<RuntimePrefsView>
+  setRuntimePrefs(patch: {
+    rootDir?: string | null
+    overrides?: Partial<Record<ConfigurableRuntime, string | null>>
+  }): Promise<RuntimePrefsView>
+  pickPath(kind: 'exe' | 'dir', title?: string): Promise<{ canceled: boolean; path: string | null }>
+  /** 订阅安装进度，返回取消订阅函数。 */
+  onRuntimeInstallProgress(cb: (p: RuntimeInstallProgress) => void): () => void
   /**
    * 取消链路：杀掉该会话全部在跑的 run_command（kill 进程树）。
    * killed=0 表示当前没有在跑的命令。
@@ -122,7 +146,7 @@ interface NovaAPI {
     /** rejected = 写法不被接受（危险工具/裸通配/超长）；cancelled = 用户在系统确认里取消。 */
     reason?: 'rejected' | 'cancelled'
   }>
-  removeSandboxRule(tool: string): Promise<{ rules: SandboxRule[] }>
+  removeSandboxRule(tool: string, commandPrefix?: string): Promise<{ rules: SandboxRule[] }>
   clearSandboxRules(): Promise<{ rules: SandboxRule[] }>
   /** 订阅 app 内确认请求；返回取消订阅函数（卸载时必须调用）。 */
   onSandboxConfirm(cb: (req: SandboxConfirmRequest) => void): () => void
