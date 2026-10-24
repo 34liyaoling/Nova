@@ -22,6 +22,16 @@ export interface ModalProps {
   children: ReactNode
   size?: keyof typeof sizeClasses
   closeOnOverlayClick?: boolean
+  /**
+   * 追加到面板上的类名，用于逐弹窗定制**尺寸策略**（合并顺序在 sizeClasses 之后）。
+   *
+   * <p>典型用法是给内容长度差异大的多标签弹窗固定高度（如设置页 `h-[620px]`）：
+   * 面板高度确定后，内部 `h-full` 才能真正填满、内容区才会稳定地自己滚动；
+   * 否则面板按内容撑高，切换标签时整块弹窗会跟着内容忽高忽低。</p>
+   *
+   * <p>不传则保持「按内容自适应、上限视口」的默认行为。</p>
+   */
+  panelClassName?: string
 }
 
 export function Modal({
@@ -30,7 +40,8 @@ export function Modal({
   title,
   children,
   size = 'md',
-  closeOnOverlayClick = true
+  closeOnOverlayClick = true,
+  panelClassName
 }: ModalProps) {
   const [mounted, setMounted] = useState(isOpen)
   const [leaving, setLeaving] = useState(false)
@@ -114,7 +125,8 @@ export function Modal({
           'relative flex max-h-[calc(100vh_-_2rem)] w-full mx-4 flex-col rounded-xl border border-border bg-popover p-6 shadow-elevation-3',
           'focus:outline-none',
           leaving ? 'motion-fade-out' : 'motion-pop-in',
-          sizeClasses[size]
+          sizeClasses[size],
+          panelClassName
         )}
         onClick={(e) => e.stopPropagation()}
       >

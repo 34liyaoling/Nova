@@ -62,13 +62,25 @@ export function SettingsDialog({ isOpen, onClose, initialSection }: SettingsDial
   const section = SECTIONS.find((s) => s.id === active) ?? SECTIONS[0]
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="3xl" title="设置">
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      size="3xl"
+      title="设置"
+      // 固定高度：四个设置页内容长度差很多（技能页只有两行、权限页五个区块），
+      // 面板若按内容撑高，切标签时整块弹窗会忽高忽低。定高后面板尺寸只由窗口决定，
+      // 内容再多也只是内部滚动。
+      //
+      // `h-[620px] max-h-[72vh]` 等价 min(72vh, 620px)：大窗口下恒定 620（不显得空），
+      // 矮窗口下被 72vh 压住（不溢出视口）。刻意不用 `h-[min(72vh,620px)]` ——
+      // Tailwind 任意值里的函数式写法容易在逗号/空格上踩坑，两个普通类更稳。
+      panelClassName="h-[620px] max-h-[72vh]"
+    >
       {/*
-        高度交给 Modal：它现在统一限高（max-h: 100vh-2rem）并让 children 区滚动。
-        这里只需 h-full 填满那块可用高度，好让**左导航固定、右栏自己滚**；
-        内容短时 h-full 退化成 auto，由 min-h 撑住最小观感。
+        面板高度已由 Modal 定住（h-[620px]），这里 h-full 填满它：
+        左导航固定、右栏自己滚，切换设置页时弹窗尺寸不再变化。
       */}
-      <div className="flex h-full min-h-[420px] gap-8">
+      <div className="flex h-full gap-8">
         <nav
           aria-label="设置分类"
           className="flex w-48 shrink-0 flex-col gap-1 overflow-y-auto"
