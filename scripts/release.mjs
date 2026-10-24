@@ -26,7 +26,13 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const OUT_DIR = join(root, 'release3') // 独立输出目录：release/ 常被运行中的客户端锁住
+// 默认 release3：release/ 常被运行中的客户端锁住。
+// 若上一份产物的 app.asar 被 Defender / 索引服务扫描占住（表现为
+// "The process cannot access the file because it is being used by another process"，
+// 此时连重命名目录都会被拒），用 NOVA_OUT_DIR 换一个新目录即可绕开。
+const OUT_DIR = process.env.NOVA_OUT_DIR
+  ? join(root, process.env.NOVA_OUT_DIR)
+  : join(root, 'release3')
 const SSH_KEY = process.env.NOVA_SSH_KEY ?? 'C:/Users/LiKang/Downloads/_Nova.pem'
 const SSH_HOST = process.env.NOVA_SSH_HOST ?? 'root@112.124.32.185'
 const UPDATE_BASE = 'https://dl.thenova.fun/updates/win/stable'
