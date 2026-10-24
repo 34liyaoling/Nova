@@ -63,8 +63,17 @@ export function SettingsDialog({ isOpen, onClose, initialSection }: SettingsDial
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="3xl" title="设置">
-      <div className="flex min-h-[420px] gap-8">
-        <nav aria-label="设置分类" className="flex w-48 shrink-0 flex-col gap-1">
+      {/*
+        高度必须**自己有上限**，否则长设置页会被窗口底边裁掉且无从滚动：
+        Modal 面板是按内容撑高的（overlay 是 items-center，内容高于视口时上下都被切），
+        所以这里给一个视口相关的固定高度，让右侧内容区独立滚动、标题与左侧导航不动。
+        min-h 兜住极矮窗口：宁可整体变矮 + 内部滚动，也不要退化成「内容被裁」。
+      */}
+      <div className="flex h-[620px] max-h-[72vh] min-h-[320px] gap-8">
+        <nav
+          aria-label="设置分类"
+          className="flex w-48 shrink-0 flex-col gap-1 overflow-y-auto"
+        >
           {SECTIONS.map((s) => {
             const Icon = s.icon
             const selected = s.id === active
@@ -88,7 +97,9 @@ export function SettingsDialog({ isOpen, onClose, initialSection }: SettingsDial
             )
           })}
         </nav>
-        <div className="min-w-0 flex-1">{section.render()}</div>
+        {/* 右侧独立滚动：权限页有 5 个区块，必然超过一屏。pr-1 给滚动条留位，
+            避免滚动条压在卡片边框上。 */}
+        <div className="min-w-0 flex-1 overflow-y-auto pr-1">{section.render()}</div>
       </div>
     </Modal>
   )
