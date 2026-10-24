@@ -447,7 +447,6 @@ export interface SendMessageRequest {
   content?: string
   toolCallId?: string
   tools?: ToolDefinition[]
-  toolChoice?: string
   projectPath?: string
   mode?: string
   model?: string
@@ -459,11 +458,6 @@ export interface SendMessageRequest {
   approvalPolicy?: SandboxApprovalPolicy
   /** 自动批准规则，deny 优先于 allow。 */
   approvalRules?: SandboxRule[]
-  toolResults?: Array<{
-    name: string
-    content: string
-    toolCallId: string
-  }>
   activeFiles?: ActiveFile[]
   /** 本轮随消息上行的图片（已压缩；base64 内联）。后端会按魔数复核格式。 */
   images?: ImagePayload[]
