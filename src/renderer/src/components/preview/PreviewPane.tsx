@@ -34,6 +34,7 @@ import {
 } from '@/components/tools/ToolCallCard'
 import { Spinner } from '@/components/ui'
 import { AgentCard } from '@/components/chat/AgentCard'
+import { COMMAND_DENIED_PREFIX } from '@shared/types'
 import { FileDiffView } from '@/components/chat/FileDiffView'
 import MarkdownRenderer from '@/components/chat/MarkdownRenderer'
 import {
@@ -291,6 +292,8 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
   const Icon = toolActionIcon(tool.name)
   const { status } = tool
   const result = tool.result?.trim()
+  // 与主时间线同一口径：策略拦截用中性色（可操作），红色只给真正的执行失败。
+  const policyDenied = status === 'error' && Boolean(result?.includes(COMMAND_DENIED_PREFIX))
 
   return (
     <div className="space-y-4">
@@ -299,7 +302,7 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
         <span
           className={cn(
             'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
-            status === 'error'
+            status === 'error' && !policyDenied
               ? 'text-red-500'
               : 'text-muted-foreground'
           )}
@@ -310,12 +313,15 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
           {getToolLabel(tool.name)}
         </span>
         <span
-          className={cn('flex shrink-0 items-center gap-1 text-xs', STATUS_DOT[status])}
+          className={cn(
+            'flex shrink-0 items-center gap-1 text-xs',
+            policyDenied ? 'text-muted-foreground' : STATUS_DOT[status]
+          )}
         >
           {status === 'executing' ? <Spinner size="sm" /> : null}
           {status === 'success' ? <IconStatusSuccess className="h-3.5 w-3.5" /> : null}
           {status === 'error' ? <IconStatusError className="h-3.5 w-3.5" /> : null}
-          {STATUS_VERB[status]}
+          {policyDenied ? '已拦截' : STATUS_VERB[status]}
         </span>
       </div>
 
@@ -352,9 +358,11 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
           <pre
             className={cn(
               'max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed',
-              status === 'error'
-                ? 'text-red-600 dark:text-red-400'
-                : 'text-foreground'
+              policyDenied
+                ? 'text-muted-foreground'
+                : status === 'error'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-foreground'
             )}
           >
             {result}

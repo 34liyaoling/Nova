@@ -171,6 +171,30 @@ test('numstatChanges 原样给出中文/空格路径与行数（created/modified
   fs.rmSync(tmp, { recursive: true, force: true })
 })
 
+test('numstatChanges 不丢二进制：删除/新增都给出文件事实，行数记 0', async () => {
+  const { tmp, project, store } = workspace()
+  const gif = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00, 0xff])
+  fs.writeFileSync(path.join(project, 'old.gif'), gif)
+  const first = await store.commit(project, 'turn 1')
+
+  fs.rmSync(path.join(project, 'old.gif'))
+  fs.writeFileSync(path.join(project, 'new.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]))
+  const second = await store.commit(project, 'turn 2')
+
+  const changes = await store.numstatChanges(project, first.sha, second.sha)
+  const byPath = Object.fromEntries(changes.map((c) => [c.path, c]))
+
+  assert.ok(byPath['old.gif'], '二进制删除不能被跳过，否则整类文件的变更会凭空消失')
+  assert.equal(byPath['old.gif'].kind, 'deleted')
+  assert.equal(byPath['old.gif'].additions, 0)
+  assert.equal(byPath['old.gif'].deletions, 0)
+
+  assert.ok(byPath['new.png'], '二进制新增同样要出现（只是没有行数）')
+  assert.equal(byPath['new.png'].kind, 'created')
+
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
 test('排除规则生效；二进制文件按字节还原', async () => {
   const { tmp, project, store } = workspace()
   fs.mkdirSync(path.join(project, 'node_modules', 'pkg'), { recursive: true })

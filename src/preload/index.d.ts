@@ -156,6 +156,8 @@ interface NovaAPI {
   ): Promise<{ ok: boolean; removed: number }>
   /** 删除会话时连带清掉追踪文件。 */
   dropFileTracking(conversationId: number): Promise<{ ok: boolean }>
+  /** 轮末收尾：按磁盘对账当前轮记录（「建了又删」的临时文件不留痕迹）。 */
+  finalizeFileTurn(conversationId: number): Promise<{ ok: boolean }>
 
   /** 按轮的文件快照（只在本机，不上传）。 */
   fileTurns: {

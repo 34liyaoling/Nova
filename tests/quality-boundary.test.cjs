@@ -80,7 +80,9 @@ test('background conversation tools must retain their own selected project', asy
       newConfirmId: () => 'test-confirm',
       registerSandboxConfirmIpc: () => {},
       cancelConfirmsFor: () => {}
-    }
+    },
+    // 值是真实常量（与 src/shared/types.ts 保持一致）；这里只替身模块，不替身语义。
+    '../../shared/types': { COMMAND_DENIED_PREFIX: '命令被拒绝' }
   }
   const mod = { exports: {} }
   new Function('require', 'module', 'exports', compiled)(name => {

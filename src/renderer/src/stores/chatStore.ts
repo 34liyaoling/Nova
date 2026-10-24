@@ -85,7 +85,16 @@ export type StreamStep =
  */
 export type AgentViewStep =
   | { kind: 'thinking'; content: string }
-  | { kind: 'tool'; name: string; success: boolean; summary?: string }
+  | {
+      kind: 'tool'
+      name: string
+      success: boolean
+      summary?: string
+      /** 对应后端 toolCallId：结果到达时用它把占位行改写掉，而不是再追加一行。 */
+      toolCallId?: string
+      /** 只落了调用、结果还没回来：界面显示「执行中」，不是失败。 */
+      pending?: boolean
+    }
   | { kind: 'text'; content: string }
   | { kind: 'agent'; instanceId: string }
 
@@ -585,6 +594,28 @@ function notifyFileChanges(conversationId: number): void {
   )
 }
 
+/**
+ * 轮末收尾：等 git 快照落地 → 让主进程按磁盘对账当前轮 → 再刷新卡片。
+ *
+ * <p>对账**不依赖 git**：智能体「建了测试脚本、收尾又删掉」时，本轮净效果为零，
+ * 卡片不该留任何痕迹。打包版没有影子仓库，这条清理也必须照常生效。</p>
+ */
+async function finalizeTurn(
+  conversationId: number,
+  snapshot: Promise<unknown> | null
+): Promise<void> {
+  try {
+    if (snapshot) await snapshot
+  } catch {
+    // 快照失败不影响收尾：对账只看磁盘现状
+  }
+  try {
+    await window.nova?.finalizeFileTurn?.(conversationId)
+  } catch {
+    // 收尾失败不影响对话
+  }
+}
+
 // ── Git 轮次快照的接线（仅主进程实现，渲染层只负责「什么时候提交」）──────
 //
 // 一次回合结束 = 一个工作区快照点。这里记住该轮的用户消息 id 与工作目录，
@@ -970,6 +1001,40 @@ function createStreamCallbacks(
       })
     },
 
+    /**
+     * 子代理调用了一次前端工具（结果尚未返回）。
+     *
+     * 先落一条 pending 行：用户能看到「它正在读哪个文件」，而不是等几百毫秒后
+     * 结果回来才凭空冒出一行。结果到达时由 toolCallId 改写这一行。
+     */
+    onAgentToolCall: (event: SSEEvent) => {
+      const instanceId = event.agentInstanceId
+      if (!instanceId) return
+      set((state) => {
+        const run = state.runs[conversationId] ?? EMPTY_RUN
+        const node = run.agentMap[instanceId]
+        if (!node) return state
+        return withRun(state, conversationId, {
+          agentMap: {
+            ...run.agentMap,
+            [instanceId]: {
+              ...node,
+              steps: [
+                ...node.steps,
+                {
+                  kind: 'tool' as const,
+                  name: event.toolName ?? 'tool',
+                  success: false,
+                  pending: true,
+                  toolCallId: event.toolCallId,
+                },
+              ],
+            },
+          },
+        })
+      })
+    },
+
     onAgentToolResult: (event: SSEEvent) => {
       const instanceId = event.agentInstanceId
       if (!instanceId) return
@@ -977,15 +1042,23 @@ function createStreamCallbacks(
         const run = state.runs[conversationId] ?? EMPTY_RUN
         const node = run.agentMap[instanceId]
         if (!node) return state
-        const steps: AgentViewStep[] = [
-          ...node.steps,
-          {
-            kind: 'tool',
-            name: event.toolName ?? 'tool',
-            success: Boolean(event.success),
-            summary: event.summary,
-          },
-        ]
+        const steps: AgentViewStep[] = [...node.steps]
+        // 同一个 toolCallId 的占位行就地改写：一次调用永远只有一行，
+        // 状态从「执行中」变成成功/失败，而不是追加出第二条。
+        const idx = event.toolCallId
+          ? steps.findIndex(
+              (s) => s.kind === 'tool' && s.toolCallId === event.toolCallId && s.pending
+            )
+          : -1
+        const resultStep: AgentViewStep = {
+          kind: 'tool',
+          name: event.toolName ?? (idx >= 0 ? (steps[idx] as { name: string }).name : 'tool'),
+          success: Boolean(event.success),
+          summary: event.summary,
+          toolCallId: event.toolCallId,
+        }
+        if (idx >= 0) steps[idx] = resultStep
+        else steps.push(resultStep)
         return withRun(state, conversationId, {
           agentMap: {
             ...run.agentMap,
@@ -1106,12 +1179,11 @@ function createStreamCallbacks(
       // 本轮写入都已落盘：提交工作区快照（切走会话也要提交，文件已经改了）
       const snapshot = commitGitTurn(conversationId)
       if (live()) notifyMessageComplete(conversationId)
-      // 快照落地后主进程才补齐命令行/MCP 改动：再刷新一次文件变更，卡片才不会缺文件
-      if (snapshot) {
-        void snapshot.finally(() => {
-          if (live()) notifyFileChanges(conversationId)
-        })
-      }
+      // 快照落地后主进程才补齐命令行/MCP 改动，再按磁盘对账本轮；最后才刷新卡片，
+      // 否则拉到的仍是收尾前的数据（临时脚本的创建痕迹还在）。
+      void finalizeTurn(conversationId, snapshot).then(() => {
+        if (live()) notifyFileChanges(conversationId)
+      })
     },
 
     onError: (message: string, status?: number) => {
@@ -1121,11 +1193,9 @@ function createStreamCallbacks(
       // 出错前也可能已经写过文件，同样留快照
       const snapshot = commitGitTurn(conversationId)
       if (live()) notifyMessageComplete(conversationId)
-      if (snapshot) {
-        void snapshot.finally(() => {
-          if (live()) notifyFileChanges(conversationId)
-        })
-      }
+      void finalizeTurn(conversationId, snapshot).then(() => {
+        if (live()) notifyFileChanges(conversationId)
+      })
     },
   }
 }

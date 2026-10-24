@@ -243,6 +243,19 @@
   ::-webkit-scrollbar-thumb:hover {
     background: rgb(var(--muted-foreground) / 0.5);
   }
+
+  /*
+   * 只藏滚动条、保留滚动能力。
+   * 用在「滚动条本身不是信息」的区域（如侧栏任务列表）：6px 的轨道常驻会让
+   * 列表右侧多出一条灰边，视觉上像被裁掉一截内容。
+   */
+  .scrollbar-hidden {
+    scrollbar-width: none; /* Firefox */
+    -ms-overflow-style: none; /* 旧 Edge */
+  }
+  .scrollbar-hidden::-webkit-scrollbar {
+    display: none; /* Chromium / Electron */
+  }
 }
 
 @layer components {

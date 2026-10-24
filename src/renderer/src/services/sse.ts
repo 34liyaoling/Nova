@@ -36,6 +36,8 @@ export interface SSECallbacks {
   onAgentContent?: (event: SSEEvent) => void
   /** 子代理内流式思考（scoped reasoning）。 */
   onAgentReasoning?: (event: SSEEvent) => void
+  /** 子代理内的一次工具调用（scoped tool_calls，尚无结果）。 */
+  onAgentToolCall?: (event: SSEEvent) => void
   /** 子代理执行的工具结果（agent_tool_result）。 */
   onAgentToolResult?: (event: SSEEvent) => void
   /**
@@ -85,8 +87,13 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
     case 'tool_calls':
     case 'tool_call':
       if (event.agentPath) {
-        // 子代理前端工具：渲染卡片 + 真实执行并提交（阶段2）。
-        callbacks.onAgentToolResult?.(event)
+        // 子代理前端工具：先落一条「执行中」占位行，再真实执行并提交（阶段2）。
+        //
+        // 这里**不能**调 onAgentToolResult：那会用一个还没有 success 字段的
+        // tool_calls 事件去生成结果行（Boolean(undefined)=false），渲染成一条
+        // 「失败」红行；等真正的 agent_tool_result 到达后又会追加一条绿行 ——
+        // 同一个 read_file 变成「一红一绿」两行，看起来像反复失败。
+        callbacks.onAgentToolCall?.(event)
         callbacks.onAgentToolExecute?.(event)
       } else {
         callbacks.onToolCalls?.(event)

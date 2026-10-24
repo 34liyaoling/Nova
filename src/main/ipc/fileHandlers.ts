@@ -16,7 +16,7 @@ import {
   writeFileSync
 } from 'fs'
 import { dialog, ipcMain, BrowserWindow, app } from 'electron'
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir } from 'os'
 import {
   recordTurnSnapshot,
@@ -40,6 +40,7 @@ import type {
   AttachmentFile,
   SelectFilesResult
 } from '../../shared/types'
+import { COMMAND_DENIED_PREFIX } from '../../shared/types'
 import {
   getFileAccess,
   getApprovalPolicy,
@@ -169,8 +170,15 @@ function assertCommandSafe(command: string): void {
   // 注册表/卷影副本删除。
   const regDelete = /(^|[\s;&|"'`])reg(?:\.exe)?\s+delete\b/i
   const vssDelete = /(^|[\s;&|"'`])vssadmin(?:\.exe)?\s+delete\b/i
-  // Windows 递归强制删除目录。
-  const delRd = /(^|[\s;&|"'`])(?:del|rd|rmdir)(?:\.exe)?\s+\/[sqf]/i
+  /**
+   * 整盘 / 系统盘根级别的删除：`del /q C:\`、`rd /s /q C:\*` 这类才是硬拒对象。
+   *
+   * <p>此前规则是「只要带 /q 或 /s 就拒」，连项目目录里清自己的临时文件也一并拒掉 ——
+   * 智能体只能绕道 python `shutil` 去删，用户还得看一条刺眼的红字。项目内删除本就是
+   * 正常开发操作，是否越界由 `authorize` 统一判定（越界会弹一次确认），不该一刀切。</p>
+   */
+  const driveRootDelete =
+    /(^|[\s;&|"'`])(?:del|rd|rmdir)(?:\.exe)?\b[^\n]*\s(?:["']?[a-z]:[\\/](?:\*[^\s"']*)?["']?)\s*(?:$|[;&|])/i
   if (
     shutdownCmd.test(command) ||
     psShutdown.test(command) ||
@@ -178,23 +186,23 @@ function assertCommandSafe(command: string): void {
     formatCmd.test(command) ||
     regDelete.test(command) ||
     vssDelete.test(command) ||
-    delRd.test(command)
+    driveRootDelete.test(command)
   ) {
-    throw new Error('命令被拒绝：不允许执行高危系统命令（关机/分区/格式化/磁盘操作等）')
+    throw new Error(`${COMMAND_DENIED_PREFIX}：不允许执行高危系统命令（关机/分区/格式化/整盘删除等）`)
   }
 
   // 根目录破坏性操作或原始磁盘写入（容忍引号包裹的 `/`、`/*`）。
   const rootFs =
     /(?:\brm\s+(?:-[^\s;]*[rf][^\s;]*\s+)+(?:["']?(?:\/|\/\*)["']?\s*$)|\bchmod\s+-R\s+777\s+["']?\/|dd\s+if=[^\s]+\s+of=\/dev\/|:\(\)\{)/i
   if (rootFs.test(command)) {
-    throw new Error('命令被拒绝：不允许根目录/原始磁盘等破坏性操作')
+    throw new Error(`${COMMAND_DENIED_PREFIX}：不允许根目录/原始磁盘等破坏性操作`)
   }
 
   // 下载并直接管道执行远程脚本（bash/sh/zsh/dash、iex）。
   const remoteScript =
     /\b(?:curl|wget|iwr|invoke-webrequest)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:iwr|invoke-webrequest)\b[^\n]*\|\s*(?:iex|invoke-expression)\b|\b(?:curl|wget|iwr)\b[^\n]*\.(?:sh|ps1)\b[^\n]*(?:;|&&|\|\|)\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|powershell|pwsh|iex)\b/i
   if (remoteScript.test(command)) {
-    throw new Error('命令被拒绝：不允许直接执行网络下载的脚本')
+    throw new Error(`${COMMAND_DENIED_PREFIX}：不允许直接执行网络下载的脚本`)
   }
 }
 
@@ -275,6 +283,8 @@ export const IPC_CHANNELS = {
   RESET_FILE_CHANGES: 'tracking:reset-file-changes',
   /** 回退后剪掉该轮及之后的追踪记录。 */
   PRUNE_FILE_CHANGES: 'tracking:prune',
+  /** 轮末收尾：按磁盘对账当前轮（「建了又删」的临时文件不留痕迹）。 */
+  FINALIZE_FILE_TURN: 'tracking:finalize-turn',
   /** 删除会话时连带清掉该会话的追踪文件。 */
   DROP_FILE_TRACKING: 'tracking:drop',
   /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
@@ -704,6 +714,9 @@ function trackFileChange(
   newContent: string
 ): void {
   if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) return
+  // 只记项目根内的文件：智能体经常把探针脚本写到 %TEMP%（或仓库外的临时目录），
+  // 它们不是本项目的改动，出现在「文件已更改」里纯属噪音 —— 而且多半随后就被删掉。
+  if (!isInsideRoot(absPath, root)) return
   // 文本且体积合规才记：二进制/超大内容不进卡片、也不落盘
   if (!isTrackableText(newContent)) return
   if (oldContent !== null && !isTrackableText(oldContent)) return
@@ -713,8 +726,14 @@ function trackFileChange(
     const recs = activeRecords(tracking)
     // 同一文件被多次写入时保留首次记录的 oldContent（diff 对轮起点），
     // 但增删行按最新内容重算，避免每次查询重复跑 LCS。
+    //
+    // 这里必须用「有没有记录」判断，**不能用 `??`**：oldContent === null 是一个
+    // 有意义的取值（本轮之前文件不存在），`??` 会把它当成「未设置」，于是第二次写入
+    // 就把「本轮新建」的出身覆盖成磁盘上的中间内容，kind 也从 created 变成 modified。
+    // 后果：智能体先建测试脚本、再改、最后删掉时，对账会把它当成「删除了一个原有文件」
+    // 留在卡片里 —— 而这轮它本该没有任何痕迹。
     const existing = recs.get(absPath)
-    const baseline = existing?.oldContent ?? oldContent
+    const baseline = existing ? existing.oldContent : oldContent
     // 与轮起点完全一致 = 这轮写了个寂寞（读后原样写回），不占卡片也不占磁盘
     if (baseline === newContent) {
       if (existing) {
@@ -1633,7 +1652,16 @@ async function handleReadFile(
       BrowserWindow.fromWebContents(event.sender)
     )
 
-    return await readFile(safePath, 'utf-8')
+    // 按字节读再解码：GBK 工程直接按 UTF-8 解会整篇变成替换符
+    const buf = await readFile(safePath)
+    // 二进制按文本读只会得到满屏乱码，明确拒绝比丢一堆 `�` 给模型更有用
+    if (isLikelyBinary(buf)) {
+      throw new Error(
+        `read_file 只能读取文本文件：${basename(safePath)} 看起来是二进制（含 NUL 或不可打印字节）。` +
+          `请改用命令行查看（如 certutil/type 预览），或读取对应的源文件。`
+      )
+    }
+    return decodeFileText(buf)
   })
 }
 
@@ -1665,7 +1693,7 @@ async function handleWriteFile(
     // 记录旧内容（用于 diff）
     let oldContent: string | null = null
     try {
-      oldContent = await readFile(safePath, 'utf-8')
+      oldContent = decodeFileText(await readFile(safePath))
     } catch {
       oldContent = null // 文件不存在 = 新增文件
     }
@@ -1804,7 +1832,7 @@ async function handleEditFile(
       BrowserWindow.fromWebContents(event.sender)
     )
 
-    const oldContent = await readFile(safePath, 'utf-8')
+    const oldContent = decodeFileText(await readFile(safePath))
 
     // 三级降级匹配（精确 → 行尾归一 → 字面转义还原），全部未命中会带可操作
     // 提示抛错，模型可据此重新 read_file 自纠，而不是盲目重试。
@@ -1972,6 +2000,55 @@ function clampOutput(text: string): string {
   )
 }
 
+/**
+ * 看起来是不是二进制：含 NUL，或不可打印控制字符占比过高。
+ *
+ * <p>为什么要拦：把 .class / .jar / 图片按文本读出来就是满屏 `�` 与方框，
+ * 智能体会拿这堆乱码当源码去分析，用户也看不到任何有用信息。宁可明确报错，
+ * 让它换 read_file 文本文件或用命令行工具。</p>
+ */
+function isLikelyBinary(buf: Buffer): boolean {
+  const n = Math.min(buf.length, 8192)
+  if (n === 0) return false
+  let control = 0
+  for (let i = 0; i < n; i++) {
+    const b = buf[i]
+    if (b === 0) return true
+    // 允许 \t(9) \n(10) \r(13) 与换页/退格等常见文本控制符，其余算可疑
+    if (b < 7 || (b > 13 && b < 32)) control += 1
+  }
+  return control / n > 0.3
+}
+
+/**
+ * 文本文件解码：严格 UTF-8 失败后退回 GBK/GB18030。
+ *
+ * <p>Windows 上的老工程（Java / C# / Delphi，以及大量中文注释的源码）常是 GBK；
+ * 直接按 UTF-8 解会把每个汉字解成 `�`，智能体照着乱码分析，用户也看不懂。</p>
+ *
+ * <p>与命令输出的 {@link decodeOutput} 同一口径：先严格解码（能过就说明确实是 UTF-8），
+ * 失败才退回 GBK，而不是反过来猜 —— 否则会把正常 UTF-8 文件误判成 GBK。</p>
+ */
+function decodeFileText(buf: Buffer): string {
+  if (buf.length === 0) return ''
+  // BOM 快速通道：按 BOM 指明的编码读，别让替换符干扰判断
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.subarray(3).toString('utf-8')
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(buf.subarray(2))
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(buf)
+    } catch {
+      return buf.toString('utf-8')
+    }
+  }
+}
+
 function decodeOutput(buf: Buffer | undefined, truncated = false): string {
   if (!buf || buf.length === 0) return ''
   try {
@@ -2114,7 +2191,7 @@ async function handleRunCommand(
                 target: f.target,
                 kind: 'command',
                 denyMessage:
-                  `命令被拒绝：包含沙箱范围外的路径「${f.target}」。` +
+                  `${COMMAND_DENIED_PREFIX}：包含沙箱范围外的路径「${f.target}」。` +
                   `只能访问当前工作目录内的文件，请改用目录内的相对路径；` +
                   `读文件也可改用 read_file 工具并传相对路径。`
               }
@@ -2287,7 +2364,7 @@ async function captureGitChanges(
       //  - HEAD 也没有（异常态，如未跟踪文件被命令清掉）→ 无可靠对比基线，跳过。
       let newContent: string | null = null
       try {
-        newContent = await readFile(absPath, 'utf-8')
+        newContent = decodeFileText(await readFile(absPath))
       } catch {
         newContent = null
       }
@@ -2566,6 +2643,30 @@ function reconcileRecordsWithDisk(recs: Map<string, FileChangeRecord>): number {
 }
 
 /**
+ * 轮末收尾：按磁盘现状对账**当前轮**。
+ *
+ * <p>为什么不复用轮末 git 补账那条路：补账依赖影子仓库（打包版默认关闭），
+ * 而「智能体建了测试脚本、收尾又删掉，卡片不该留痕」与 git 是否可用无关。
+ * 渲染层在 done / error 时调一次，拿到的就是本轮净效果。</p>
+ */
+async function handleFinalizeFileTurn(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number
+): Promise<{ ok: boolean }> {
+  if (!Number.isInteger(conversationId)) return { ok: false }
+  const tracking = trackingForRead(conversationId)
+  if (!tracking) return { ok: true }
+  const recs =
+    tracking.currentMessageId !== null
+      ? tracking.turns.get(tracking.currentMessageId)
+      : tracking.pending
+  if (!recs || recs.size === 0) return { ok: true }
+  const changed = reconcileRecordsWithDisk(recs)
+  if (changed > 0) scheduleTrackingFlush(conversationId)
+  return { ok: true }
+}
+
+/**
  * 把某一轮的记录表转成对外结构。
  *
  * `withContent=false` 时只回元数据（路径 + 行数 + 性质）：by-turn 列表要给每一轮
@@ -2788,6 +2889,7 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.BEGIN_FILE_TURN, handleBeginFileTurn)
   ipcMain.handle(IPC_CHANNELS.RESET_FILE_CHANGES, handleResetFileChanges)
   ipcMain.handle(IPC_CHANNELS.PRUNE_FILE_CHANGES, handlePruneFileChanges)
+  ipcMain.handle(IPC_CHANNELS.FINALIZE_FILE_TURN, handleFinalizeFileTurn)
   ipcMain.handle(IPC_CHANNELS.DROP_FILE_TRACKING, handleDropFileTracking)
   ipcMain.handle(IPC_CHANNELS.SELECT_FOLDER, handleSelectFolder)
   ipcMain.handle(IPC_CHANNELS.SELECT_FILES, handleSelectFiles)

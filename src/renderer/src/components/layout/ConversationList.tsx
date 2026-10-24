@@ -131,7 +131,7 @@ export function ConversationList() {
   if (isLoadingList && conversations.length === 0) {
     return (
       <div
-        className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+        className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-2"
         aria-busy="true"
         aria-label="加载会话列表"
       >
@@ -187,7 +187,7 @@ export function ConversationList() {
 
   // ── Grouped list ─────────────────────────────────────────────────────
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+    <div className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto px-2 py-2">
       {/* 刷新失败但仍有旧列表：紧凑重试条，旧数据继续可用 */}
       {listError && (
         <button

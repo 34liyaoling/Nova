@@ -8,6 +8,7 @@ import {
   IconStatusError
 } from '@/components/icons/NovaIcons'
 import type { SSEEvent } from '@shared/types'
+import { COMMAND_DENIED_PREFIX } from '@shared/types'
 
 // ──────────────────────────────────────────────────────────────────────────
 // Types
@@ -194,7 +195,14 @@ function buildResultSummary(
 // Role dot (lightweight status marker, no heavy badge)
 // ──────────────────────────────────────────────────────────────────────────
 
-function RoleChiclet({ status }: { status: ToolCallStatus }) {
+function RoleChiclet({
+  status,
+  denied = false
+}: {
+  status: ToolCallStatus
+  /** 被安全策略拦下：不是故障，用中性色 +「已拦截」，不吓人。 */
+  denied?: boolean
+}) {
   const Icon =
     status === 'error'
       ? IconStatusError
@@ -206,14 +214,14 @@ function RoleChiclet({ status }: { status: ToolCallStatus }) {
       {status === 'executing' && (
         <Spinner size="sm" />
       )}
-      {Icon ? <Icon className="h-3.5 w-3.5" /> : null}
+      {Icon ? <Icon className={cn('h-3.5 w-3.5', denied && 'text-muted-foreground')} /> : null}
       <span
         className={cn(
           'text-xs font-medium transition-colors duration-base ease-standard',
-          STATUS_DOT[status]
+          denied ? 'text-muted-foreground' : STATUS_DOT[status]
         )}
       >
-        {STATUS_VERB[status]}
+        {denied ? '已拦截' : STATUS_VERB[status]}
       </span>
     </span>
   )
@@ -236,6 +244,15 @@ export function ToolCallCard({
   showStatus = true
 }: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false)
+
+  /**
+   * 安全策略拒绝 ≠ 执行失败。
+   *
+   * 前者是**可操作**的（换命令 / 调权限 / 手动放行），用中性色内联提示即可；
+   * 红色只留给真的跑挂的命令。完全隐藏也不行：用户会不知道命令被拦过，
+   * 模型也会原样重试同一条。业界（Claude Code / Cursor）都是「显示 + 中性色 + 可展开」。
+   */
+  const policyDenied = status === 'error' && Boolean(result?.includes(COMMAND_DENIED_PREFIX))
 
   const Icon = toolActionIcon(event.toolName)
   const label = getToolLabel(event.toolName)
@@ -274,7 +291,7 @@ export function ToolCallCard({
         <span
           className={cn(
             'flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors duration-base ease-standard',
-            status === 'error'
+            status === 'error' && !policyDenied
               ? 'text-red-500'
               : 'text-muted-foreground'
           )}
@@ -289,7 +306,7 @@ export function ToolCallCard({
             <span
               className={cn(
                 'ml-1.5 font-mono text-xs',
-                status === 'error'
+                status === 'error' && !policyDenied
                   ? 'text-red-500'
                   : 'text-muted-foreground'
               )}
@@ -306,7 +323,7 @@ export function ToolCallCard({
               <span
                 className={cn(
                   'flex items-center gap-1 text-xs transition-colors duration-base ease-standard',
-                  status === 'error'
+                  status === 'error' && !policyDenied
                     ? 'text-red-500'
                     : status === 'success'
                       ? 'text-emerald-600 dark:text-emerald-400'
@@ -316,7 +333,7 @@ export function ToolCallCard({
                 {resultSummary.short}
               </span>
             ) : (
-              <RoleChiclet status={status} />
+              <RoleChiclet status={status} denied={policyDenied} />
             )}
           </span>
         ) : null}
@@ -365,9 +382,11 @@ export function ToolCallCard({
               <pre
                 className={cn(
                   'max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed',
-                  status === 'error'
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-foreground'
+                  policyDenied
+                    ? 'text-muted-foreground'
+                    : status === 'error'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-foreground'
                 )}
               >
                 {resultSummary.long}

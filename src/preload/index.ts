@@ -273,6 +273,13 @@ const nova = {
     ipcRenderer.invoke('tracking:drop', conversationId),
 
   /**
+   * 轮末收尾：让主进程按磁盘对账当前轮记录。
+   * 智能体「建了测试脚本、收尾又删掉」的临时文件不该在卡片里留痕。
+   */
+  finalizeFileTurn: (conversationId: number): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('tracking:finalize-turn', conversationId),
+
+  /**
    * 按轮的文件快照（只在本机）：键是该轮用户消息 id。
    * 回退到某一轮之前时用它还原文件；路径与内容不离开本机、不上传服务器。
    */

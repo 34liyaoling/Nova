@@ -69,12 +69,18 @@ function AgentStepRow({
           className={cn(
             'mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full',
             'transition-colors duration-base ease-standard',
-            step.success
-              ? 'text-emerald-600 dark:text-emerald-400'
-              : 'text-red-600 dark:text-red-400'
+            // 只有「调用已发出、结果还没回来」才是执行中；绝不能用失败红 ——
+            // 那会让用户以为工具在反复报错，而实际上只是结果还没到。
+            step.pending
+              ? 'text-muted-foreground'
+              : step.success
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
           )}
         >
-          {step.success ? (
+          {step.pending ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : step.success ? (
             <IconStatusSuccess className="h-3 w-3" />
           ) : (
             <IconStatusError className="h-3 w-3" />
@@ -86,7 +92,11 @@ function AgentStepRow({
             {step.name}
           </span>
           {step.summary ? (
-            <div className="mt-0.5 text-xs text-muted-foreground">{step.summary}</div>
+            // 子代理工具摘要常是长 JSON / 绝对路径（没有空格可断），必须允许任意断行，
+            // 否则会横向溢出卡片容器。
+            <div className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+              {step.summary}
+            </div>
           ) : null}
         </div>
       </div>
@@ -213,13 +223,15 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
   const expandable = hasSteps || hasSummary
 
   // 摘要只取首行：完整摘要可能有几百字，折叠态下放一行提示「它做出了什么」即可。
-  const summaryLine = node.summary?.split('\n').find((line) => line.trim()) ?? ''
+  // 顺手剥掉行首的 Markdown 标记：一行纯文本里出现 `## ` 或 `- ` 反而更乱。
+  const summaryLine = (node.summary?.split('\n').find((line) => line.trim()) ?? '')
+    .replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+)/, '')
+    .trim()
 
   return (
-    // 无外框容器：子代理卡不再画自己的圆角描边盒子，而是作为主管叙事序里的一段
-    // 普通内容参与排版（与思考/工具步骤同一层级）。四张并排的描边卡片会把对话
-    // 切成四个「盒子」，读起来像四个互不相干的 App 窗口。
-    <div className="mb-2">
+    // 浅灰容器：子代理卡与主管叙事序同层，但用一层灰色底把「这段话来自哪个子代理」
+    // 显式框出来；不再画描边线条，四张卡并排时也不会把对话切成四个「盒子」。
+    <div className="mb-2 rounded-lg bg-muted px-1 py-1">
       {/* ── 卡片头部：身份 + 状态 + 折叠开关 ─────────────────────────────
           整行可点（而不是只有箭头可点）：卡片宽度有限，让大半个头部都能命中，
           比要求用户精确点中 14px 的图标友好得多。没有可展开内容时不显示箭头也不可点。 */}
@@ -230,7 +242,7 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
         aria-expanded={expandable ? open : undefined}
         className={cn(
           'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left',
-          expandable && 'cursor-pointer transition-colors hover:bg-muted/40',
+          expandable && 'cursor-pointer transition-colors hover:bg-muted-foreground/10',
           !expandable && 'cursor-default'
         )}
       >
@@ -288,12 +300,14 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
         </>
       ) : null}
 
-      {/* 展开但无流水（回放卡片）：直接把摘要全文铺开 */}
+      {/* 展开但无流水（回放卡片）：摘要本身是 Markdown（标题/列表/表格/行内代码），
+          必须走与正文同一个渲染器 —— 用 whitespace-pre-wrap 会把 `## 结论`、
+          `| 表格 |`、反引号原样吐出来，整块内容看起来是「没排版」的原始文本。 */}
       {!hasSteps && open && hasSummary ? (
         <>
           <div className="mx-2 border-t border-border/60" />
-          <div className="whitespace-pre-wrap px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-            {node.summary}
+          <div className="px-3 py-2.5">
+            <MarkdownRenderer content={node.summary ?? ''} />
           </div>
         </>
       ) : null}
@@ -310,7 +324,7 @@ export const AgentCard: FC<AgentCardProps> = ({ node, agentMap }) => {
           type="button"
           onClick={() => setManualOpen(!open)}
           aria-expanded={open}
-          className="mt-1 flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted/40 hover:text-foreground"
+          className="mt-1 flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted-foreground/10 hover:text-foreground"
         >
           {open ? (
             <ChevronUp className="h-3.5 w-3.5 shrink-0" />

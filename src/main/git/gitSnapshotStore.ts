@@ -520,7 +520,9 @@ export class GitSnapshotStore {
    * 包管理器改文件 —— 这些改动只有 git 看得见。回合结束时用一次 numstat 补齐，
    * 「明明改了文件却不出卡」才不会发生。</p>
    *
-   * <p>二进制文件（numstat 为 `-`）直接跳过：既没有可展示的行数，也没有可预览的正文。</p>
+   * <p>二进制文件（numstat 为 `-`）不跳过：它没有可展示的行数，但有明确的增/删/改事实。
+   * 跳过会让整类文件在变更清单里消失 —— 删除一批 png/gif 时就会出现「明明删了十几个文件，
+   * 末尾却没有变更卡片」。行数按 0 记，正文标记为不可用即可。</p>
    */
   async numstatChanges(root: string, from: string, to: string): Promise<GitNumstatChange[]> {
     const workTree = resolve(root)
@@ -550,12 +552,14 @@ export class GitSnapshotStore {
       if (parts.length < 3) continue
       const [addRaw, delRaw] = parts
       const path = parts.slice(2).join('\t')
-      if (!path || addRaw === '-' || delRaw === '-') continue
+      if (!path) continue
+      // 二进制：git numstat 给 `-`，行数记 0，但文件变更事实必须保留（否则整类文件凭空消失）
+      const binary = addRaw === '-' || delRaw === '-'
       out.push({
         path,
         kind: kinds.get(path) ?? 'modified',
-        additions: Number(addRaw) || 0,
-        deletions: Number(delRaw) || 0
+        additions: binary ? 0 : Number(addRaw) || 0,
+        deletions: binary ? 0 : Number(delRaw) || 0
       })
     }
     return out
