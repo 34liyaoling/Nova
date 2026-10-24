@@ -971,13 +971,36 @@ async function validateUserRoot(
 }
 
 /**
+ * 一次越界放行的**作用域**：文件记它所在的目录，目录记它自己。
+ *
+ * <p>为什么不记工作目录（改造前的做法）：那等于「允许过一次越界命令，之后这个
+ * 工作目录下任何越界命令都不再问」—— 用户为了读一眼日志点的允许，把全盘的写和
+ * 命令一起放开了。本文件另一处的原则是"授权不该被放大成整棵树"，那条原则同样
+ * 适用于这里。</p>
+ *
+ * <p>为什么不记具体文件：目录里的日志/构建产物天天换名字，逐文件记只会让用户
+ * 反复点允许。目录是"用户心里的一个地方"，也是最接近浏览器「允许此站点」的粒度。</p>
+ */
+async function grantScopeOf(target: string): Promise<string> {
+  try {
+    const st = await stat(target)
+    // 越界的是目录本身（如 list_directory）：授权这个目录，而不是它的父目录 ——
+    // 否则「允许看 D:\logs」会变成「允许看 D:\」，那是另一回事。
+    if (st.isDirectory()) return target
+  } catch {
+    // 目标还不存在（写一个新文件）：退到父目录。
+  }
+  return dirname(target)
+}
+
+/**
  * 唯一的授权决策入口：所有文件 / 命令操作都必须经此判定。
  * 传入一组待检路径（单文件操作 1 条；run_command 为 cwd + 命令串里的越界路径），
  * 返回与输入同序、已完成符号链接解析的安全路径，调用方以它为准做实际读写。
  * 越界时按档位处理：
  *  - readonly：范围内读放行；读之外的任何操作、或越界读，一律抛错。
  *  - standard：范围内读写/命令照常；越界（含命令串里的越界路径）**弹一次确认**，
- *              同意后本会话记住该根，拒绝则抛错。
+ *              同意后按「目标所在目录 + 操作类型」记住（见 grantScopeOf），拒绝则抛错。
  *  - full：越界处理与 standard 相同；区别只在文案——这是用户主动选的「完全访问」，
  *          对话框会明确说明。保留两档是为了让用户清楚自己处在哪种状态。
  */
@@ -1029,16 +1052,23 @@ async function authorize(
     // 实际工作中访问工作目录外是常态（看日志、读全局配置、跨项目引用），
     // 一律硬拒会把用户卡死；改为把目标和风险摆出来，由用户决定。
     //
-    // 关键改动：**按操作类型授权**。旧实现按 root 记一个布尔值——用户为了
-    // 「读一眼目录外的日志」点一次允许，该目录下的写与命令也一起被放行，
-    // 粒度粗到弹框文案都不敢写清楚。现在只授予本次真的出现过的类型。
-    const neededKinds = Array.from(new Set(hard.map((v) => v.check.kind as SandboxOpKind)))
-    const missingKinds = neededKinds.filter((k) => !hasGrant(root, k))
-    if (missingKinds.length > 0) {
-      const pendingHard = hard.filter((v) => missingKinds.includes(v.check.kind as SandboxOpKind))
+    // 授权的粒度是**越界目标所在目录 + 操作类型**（见 grantScopeOf）：
+    //  - 旧实现按工作目录记，等于「允许过一次越界命令，之后该工作目录下任何越界命令
+    //    都不再问」—— 一次放行被放大成整棵树，弹框文案都不敢写清楚；
+    //  - 也不能按具体文件记：同一个目录下的日志天天换名字，用户会被反复问。
+    const scoped = await Promise.all(
+      hard.map(async (v) => ({
+        v,
+        kind: v.check.kind as SandboxOpKind,
+        scope: await grantScopeOf(v.check.target)
+      }))
+    )
+    const missing = scoped.filter((s) => !hasGrant(s.scope, s.kind))
+    if (missing.length > 0) {
+      const missingKinds = Array.from(new Set(missing.map((s) => s.kind)))
       const confirmed = await confirmEscape(
         window,
-        pendingHard.map((v) => ({ kind: v.check.kind, target: v.check.target })),
+        missing.map((s) => ({ kind: s.kind, target: s.v.check.target })),
         getApprovalPolicy(),
         missingKinds
       )
@@ -1049,7 +1079,14 @@ async function authorize(
             `或请用户把工作目录切换到该路径后重试。`
         )
       }
-      addGrant(root, missingKinds)
+      // 同一目录下的多个目标合并成一次写入：addGrant 每次都落盘，别为同一个目录写多遍。
+      const byScope = new Map<string, SandboxOpKind[]>()
+      for (const s of missing) {
+        const kinds = byScope.get(s.scope) ?? []
+        if (!kinds.includes(s.kind)) kinds.push(s.kind)
+        byScope.set(s.scope, kinds)
+      }
+      for (const [scope, kinds] of Array.from(byScope.entries())) addGrant(scope, kinds)
     }
   }
 

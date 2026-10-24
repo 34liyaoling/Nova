@@ -390,8 +390,8 @@ export function SandboxSettingsPanel(): JSX.Element {
               ) : null}
             </div>
             <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-              你在越界确认里点过「允许」的路径。授权按操作类型记录：允许过读取，不代表也能写入。
-              切换到「只读」或更换工作目录会清空这里的记录。
+              你在越界确认里点过「允许」的<strong className="font-medium text-foreground">目录</strong>。
+              授权按操作类型记录：允许过读取，不代表也能写入。切换到「只读」或更换工作目录会清空这里的记录。
             </p>
 
             {status.grants.length === 0 ? (

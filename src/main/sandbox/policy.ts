@@ -95,11 +95,14 @@ export const MAX_CONFIRM_TIMEOUT_SEC = 300
  * - v1：只有档位（独立文件 sandbox-permission.json）
  * - v2：档位 + 超时 + grants（本模块第一版）
  * - v3：fileAccess + approvalPolicy + 超时 + grants + rules（两维模型）
+ * - v4：grants 的键从「工作目录」改成「越界目标所在目录」。旧键语义是
+ *       「一次放行 = 该工作目录的越界全免」，与 UI 承诺的"对这些路径不再询问"
+ *       不一致，也不该被继承 —— v3 的 grants 在迁移时直接丢弃（见 loadSandboxPolicy）。
  *
  * v1/v2 都能无损迁移：`readonly → (readonly, danger-only)`、
  * `standard → (write, danger-only)`、`full → (write, never)`。
  */
-const POLICY_VERSION = 3
+const POLICY_VERSION = 4
 
 interface PolicyFile {
   version: number
@@ -274,6 +277,10 @@ export function loadSandboxPolicy(): void {
       const fromLegacy = isLegacyPermission(parsed?.permission)
         ? splitLegacyPermission(parsed.permission)
         : null
+      // v3 的 grants 键是工作目录、v4 起是越界目标所在目录。语义不同，不继承：
+      // 把"整棵树放行"悄悄读成"某个目录放行"会得到一个用户从没同意过的授权。
+      // 代价只是重新点一次允许 —— 比静默扩大权限便宜得多。
+      const grantsVersion = typeof parsed?.version === 'number' ? parsed.version : 0
       state = {
         version: POLICY_VERSION,
         fileAccess: isFileAccess(parsed?.fileAccess)
@@ -283,7 +290,7 @@ export function loadSandboxPolicy(): void {
           ? parsed.approvalPolicy
           : (fromLegacy?.approvalPolicy ?? DEFAULT_STATE.approvalPolicy),
         confirmTimeoutSec: clampConfirmTimeout(parsed?.confirmTimeoutSec),
-        grants: sanitizeGrants(parsed?.grants),
+        grants: grantsVersion >= 4 ? sanitizeGrants(parsed?.grants) : [],
         rules: sanitizeRules(parsed?.rules)
       }
       // v2 → v3 升级后立刻落盘，避免每次启动都重新推导。
