@@ -256,6 +256,8 @@ interface UpdaterApi {
   install(): Promise<void>
   /** 「忽略此版本」（仅可选更新生效，主进程持久化）。 */
   dismiss(version: string): Promise<void>
+  /** 关闭失败提示（error → idle）；不改偏好，下次检查照常。 */
+  clearError(): Promise<void>
   /** 公告已展示（按 id 去重）。 */
   seenAnnouncement(id: string): Promise<void>
   /** 取当前状态快照（挂载时对齐，不依赖事件回放）。 */

@@ -391,6 +391,8 @@ const nova = {
     install: (): Promise<void> => ipcRenderer.invoke('updater:install'),
     /** 「忽略此版本」（仅可选更新生效，主进程持久化）。 */
     dismiss: (version: string): Promise<void> => ipcRenderer.invoke('updater:dismiss', version),
+    /** 关闭失败提示（把 error 收敛回 idle）；不改任何偏好，下次检查照常。 */
+    clearError: (): Promise<void> => ipcRenderer.invoke('updater:clear-error'),
     /** 公告已展示（按 id 去重）。 */
     seenAnnouncement: (id: string): Promise<void> =>
       ipcRenderer.invoke('updater:seen-announcement', id),

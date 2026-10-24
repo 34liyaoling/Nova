@@ -627,6 +627,19 @@ export function dismissVersion(version: string): void {
   broadcast({ phase: 'up-to-date', version: app.getVersion() })
 }
 
+/**
+ * 清除失败态（用户主动关闭提示）。
+ *
+ * <p>error 是终态：自动检查路径有退避重试，但 `retriable:false`（验签失败、磁盘不足、
+ * 联调模式…）不会自愈。没有这个出口，那条「更新失败」就会永久钉在侧栏底部 ——
+ * 用户既修不好它，也关不掉它。</p>
+ *
+ * <p>只清显示，不改任何偏好：下次周期检查（或手动重查）仍会照常进行。</p>
+ */
+export function clearError(): void {
+  if (status.phase === 'error') broadcast({ phase: 'idle' })
+}
+
 export function markAnnouncementSeen(id: string): void {
   prefs.seenAnnouncementId = id
   savePrefs()

@@ -49,6 +49,7 @@ export function UpdateNotification(): JSX.Element | null {
   const download = useUpdateStore((s) => s.download)
   const install = useUpdateStore((s) => s.install)
   const dismiss = useUpdateStore((s) => s.dismiss)
+  const clearError = useUpdateStore((s) => s.clearError)
   const hasActiveRun = useHasActiveRun()
 
   /**
@@ -144,39 +145,32 @@ export function UpdateNotification(): JSX.Element | null {
     )
   }
 
-  /** 主按钮的文案与行为（按相位切换，见文件头注释）。 */
+  /** 失败提示的出口：清本地「主动更新」标记 + 把主进程的 error 收敛回 idle。 */
+  const closeFailed = (): void => {
+    setUserInitiated(false)
+    void clearError()
+  }
+
+  /**
+   * 主按钮的文案与行为（按相位切换，见文件头注释）。
+   *
+   * `available` 已在上面单独渲染成卡片，这里只处理下载中 / 已下载 / 失败。
+   */
   const action = ((): { label: string; onClick: () => void; disabled: boolean } => {
-    if (isAvailable) {
-      return {
-        label: '更新',
-        disabled: false,
-        onClick: () => {
-          setUserInitiated(true)
-          void download()
-        }
-      }
-    }
     if (isDownloading) {
-      return {
-        label: `${Math.round(status.percent)}%`,
-        disabled: true,
-        onClick: () => {}
-      }
+      return { label: `${Math.round(status.percent)}%`, disabled: true, onClick: () => {} }
     }
     if (isDownloaded) {
       return { label: '重启更新', disabled: false, onClick: () => void install() }
     }
-    // 失败：可重试就再下，不可重试只能去官网（错误详情在设置页看）
-    return status.phase === 'error' && status.retriable
-      ? {
-          label: '重试',
-          disabled: false,
-          onClick: () => {
-            setUserInitiated(false)
-            void download()
-          }
-        }
-      : { label: '重试', disabled: true, onClick: () => {} }
+    if (status.phase === 'error') {
+      // 不可重试（验签失败 / 磁盘不足 / 联调模式）：唯一出口是「关闭」。
+      // 此前这里给的是一个 disabled 的「重试」、又没有关闭按钮，卡片会永久钉在侧栏。
+      return status.retriable
+        ? { label: '重试', disabled: false, onClick: () => void download() }
+        : { label: '关闭', disabled: false, onClick: closeFailed }
+    }
+    return { label: '重试', disabled: true, onClick: () => {} }
   })()
 
   const caption = isDownloading
@@ -197,14 +191,29 @@ export function UpdateNotification(): JSX.Element | null {
       <span className="min-w-0 truncate text-[12px] font-medium text-foreground" title={tooltip}>
         {caption}
       </span>
-      <button
-        type="button"
-        onClick={action.onClick}
-        disabled={action.disabled}
-        className="shrink-0 rounded-md bg-foreground px-2.5 py-1 text-[12px] font-medium text-background transition-opacity duration-fast ease-standard hover:opacity-90 disabled:cursor-default disabled:opacity-50"
-      >
-        {action.label}
-      </button>
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={action.onClick}
+          disabled={action.disabled}
+          className="shrink-0 rounded-md bg-foreground px-2.5 py-1 text-[12px] font-medium text-background transition-opacity duration-fast ease-standard hover:opacity-90 disabled:cursor-default disabled:opacity-50"
+        >
+          {action.label}
+        </button>
+        {/* 失败态给一个显式关闭：error 是终态，不可重试时若再没有关闭入口，
+            这条提示就会永久占据侧栏底部（用户既修不好也关不掉）。 */}
+        {isFailed ? (
+          <button
+            type="button"
+            onClick={closeFailed}
+            aria-label="关闭更新提示"
+            title="关闭提示"
+            className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
     </div>
   )
 }
