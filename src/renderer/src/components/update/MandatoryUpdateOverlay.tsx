@@ -33,6 +33,7 @@ function fmtMB(n: number): string {
 export function MandatoryUpdateOverlay(): JSX.Element | null {
   const status = useUpdateStore((s) => s.status)
   const install = useUpdateStore((s) => s.install)
+  const download = useUpdateStore((s) => s.download)
   // mandatory 只在 available/downloaded 相位的类型里存在；一旦判定为强制，
   // 后续 downloading/error 相位也要保持遮罩 —— 在 available 时锁定标志。
   const [mandatoryLocked, setMandatoryLocked] = useState(false)
@@ -147,9 +148,17 @@ export function MandatoryUpdateOverlay(): JSX.Element | null {
         {status.phase === 'error' && (
           <div className="space-y-3">
             <p className="text-[13px] text-red-600 dark:text-red-400">
-              {status.retriable ? `下载出错：${status.message}（将自动重试）` : `更新无法继续：${status.message}`}
+              {status.retriable ? `下载出错：${status.message}` : `更新无法继续：${status.message}`}
             </p>
-            {!status.retriable && (
+            {status.retriable ? (
+              // 可重试的失败必须给重试入口。这层遮罩不可关闭，而「自动重试」
+              // 只存在于自动检查路径 —— 手动触发的下载失败并不会重试。
+              // 只写一句「将自动重试」却没有按钮，用户会永久卡在全屏遮罩里
+              // （与侧栏失败提示曾经的问题同源：终端态没有出口）。
+              <Button size="sm" onClick={() => void download()}>
+                重试下载
+              </Button>
+            ) : (
               <Button size="sm" onClick={() => setBypass(true)}>
                 继续使用当前版本
               </Button>

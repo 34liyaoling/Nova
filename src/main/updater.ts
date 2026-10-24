@@ -576,11 +576,20 @@ export function initUpdater(): void {
     if (currentSource === 'auto') {
       broadcast({ phase: 'error', message, retriable: true })
       scheduleRetry()
-    } else {
-      // 手动检查失败：只报错，不自动重试（用户自己决定何时再查）
-      broadcast({ phase: 'error', message, retriable: false })
-      broadcast({ phase: 'idle' })
+      return
     }
+    // 手动触发（用户在设置页点「检查更新」或「立即更新」）：不自动重试，
+    // 由用户决定何时再试。
+    //
+    // 这里**不能**紧跟一条 `broadcast({ phase: 'idle' })`。原先写了，结果是错误
+    // 提示永远看不见：两次同步 broadcast 在 React 18 下被批处理合并，UI 只会收到
+    // 最终的 idle；而侧栏横条也不会兜底显示（它的显示条件是 userInitiated，
+    // 手动检查不会置该标记）。于是用户点了检查、失败了，界面上什么都没发生。
+    //
+    // 保留 error 相位是安全的：设置页 error 分支自带「重试」按钮，下一次检查
+    // 开始时会广播 checking 把它顶掉，不会卡死。
+    const duringDownload = status.phase === 'downloading'
+    broadcast({ phase: 'error', message, retriable: duringDownload })
   })
 
   // ready 后 5s 首查（不拖慢启动感知）

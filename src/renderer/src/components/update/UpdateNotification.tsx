@@ -196,7 +196,7 @@ export function UpdateNotification(): JSX.Element | null {
       ? [
           caption,
           status.message,
-          status.retriable ? '' : '这次失败可能无法自动恢复，可到官网手动下载，或稍后在设置 → 软件更新里重查。'
+          status.retriable ? '' : '这次不会自动重试。可点「重试」再试一次；若持续失败，请到官网手动下载。'
         ]
           .filter(Boolean)
           .join('\n\n')
