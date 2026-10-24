@@ -1,10 +1,11 @@
 import { useEffect, useState, type ComponentType, type ReactElement } from 'react'
-import { RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Cpu, RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { Modal } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ModelSettingsPanel } from './ModelSettingsPanel'
 import { SandboxSettingsPanel } from './SandboxSettingsPanel'
 import { SkillSettingsPanel } from './SkillSettingsPanel'
+import { RuntimeSettingsPanel } from './RuntimeSettingsPanel'
 import { UpdateSettingsPanel } from '@/components/update/UpdateSettingsPanel'
 
 interface SettingsSection {
@@ -27,6 +28,12 @@ const SECTIONS: SettingsSection[] = [
     label: '技能',
     icon: Sparkles,
     render: () => <SkillSettingsPanel />
+  },
+  {
+    id: 'runtime',
+    label: '环境配置',
+    icon: Cpu,
+    render: () => <RuntimeSettingsPanel />
   },
   {
     id: 'sandbox',

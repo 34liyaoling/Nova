@@ -81,8 +81,33 @@ test('background conversation tools must retain their own selected project', asy
       registerSandboxConfirmIpc: () => {},
       cancelConfirmsFor: () => {}
     },
-    // 值是真实常量（与 src/shared/types.ts 保持一致）；这里只替身模块，不替身语义。
-    '../../shared/types': { COMMAND_DENIED_PREFIX: '命令被拒绝' }
+    // 运行时探测/注入是纯本地读取与 env 拼装，不参与会话绑定自己的项目根这条断言，
+    // 因此给最小空实现（真实逻辑由 Electron 侧集成验证，不在本用例范围）。
+    '../runtimes/env': { buildCommandEnv: () => ({}) },
+    '../runtimes/envBlock': { getEnvBlock: () => ({ text: '', hash: '' }) },
+    '../runtimes/probe': { probeAll: () => ({}) },
+    '../runtimes/commandHint': { detectRuntimeHint: () => null },
+    '../runtimes/install': { installPython: async () => ({ ok: false, code: 'INSTALL_FAILED', message: 'test' }) },
+    '../runtimes/layout': {
+      runtimesRoot: () => 'D:\\mock-runtimes',
+      defaultRuntimesRoot: () => 'D:\\mock-runtimes',
+      invalidateRuntimesRoot: () => {},
+      ensureRuntimesRoot: () => {}
+    },
+    '../runtimes/prefs': {
+      loadRuntimePrefs: () => ({ rootDir: null, overrides: {} }),
+      updateRuntimePrefs: () => ({ rootDir: null, overrides: {} })
+    },
+    // 免疫清单从 shared 收口后成为运行时值导入，测试加载器需要一份 mock
+    // 合并后 shared/types 同时承载三类被 fileHandlers 实际引用的常量/判定，
+    // 缺任意一个都会抛 Unexpected dependency：
+    // - COMMAND_DENIED_PREFIX：拒绝命令时给模型的前缀（本地新增）
+    // - RULE_IMMUNE_TOOLS / isSafeCommandVerb：审批免疫清单与安全动词判定（主干新增）
+    '../../shared/types': {
+      COMMAND_DENIED_PREFIX: '命令被拒绝',
+      RULE_IMMUNE_TOOLS: ['run_command', 'delete_file'],
+      isSafeCommandVerb: () => true
+    }
   }
   const mod = { exports: {} }
   new Function('require', 'module', 'exports', compiled)(name => {

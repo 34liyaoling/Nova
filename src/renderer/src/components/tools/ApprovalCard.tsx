@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, Clock, Loader2, X } from 'lucide-react'
+import { Check, CheckCheck, Clock, Loader2, ShieldOff, X } from 'lucide-react'
 import { Badge, Button } from '@/components/ui'
 import { showToast } from '@/components/ui'
 import {
@@ -9,6 +9,7 @@ import {
 } from '@/components/icons/NovaIcons'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { DANGEROUS_TOOLS } from '@/utils/constants'
+import { isSafeCommandVerb, RULE_IMMUNE_TOOLS } from '@shared/types'
 import { getToolLabel } from './ToolCallCard'
 import { cn } from '@/utils/cn'
 
@@ -98,13 +99,25 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   const [submitting, setSubmitting] = useState(false)
   // 提交成功后 store 会立刻清掉 pendingApproval，卡片若跟着消失，用户点完「允许」
   // 只会看到卡片凭空不见。本地短暂保留一个收尾态，给出「决定已生效」的确认。
-  const [settled, setSettled] = useState<null | { approved: boolean; action: string }>(null)
+  // note 是"这个决定之外附带的信息"（本轮不再询问 / 以后不再询问 xx 命令）。
+  // 早先这些是丢给右上角 toast 的，但点完按钮后视线还在卡片上，抬头去角落找一行字
+  // 才是真正的断点 —— 现在收尾态和附带信息都留在原地。
+  const [settled, setSettled] = useState<null | {
+    approved: boolean
+    action: string
+    note?: string
+  }>(null)
 
   useEffect(() => {
     if (!settled) return
-    const timer = setTimeout(() => setSettled(null), 900)
+    const timer = setTimeout(() => setSettled(null), 1600)
     return () => clearTimeout(timer)
   }, [settled])
+
+  // 失败信息也一样：卡片还在原地等着用户再选一次，提示就该出现在按钮旁边，
+  // 而不是让用户去屏幕上别的地方找一行红字。
+  const [cardError, setCardError] = useState<string | null>(null)
+  useEffect(() => setCardError(null), [pendingApproval?.toolCallId])
 
   const toolName = pendingApproval?.toolName
   const action = toolName ? (TOOL_ACTION_MAP[toolName] ?? getToolLabel(toolName)) : '执行操作'
@@ -118,7 +131,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   )
 
   const decide = useCallback(
-    async (approved: boolean, remember?: 'always') => {
+    async (approved: boolean, remember?: 'always', note?: string) => {
       if (!pendingApproval?.toolCallId) return
       setSubmitting(true)
       try {
@@ -134,17 +147,11 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
           showToast('info', '这次授权已超时，操作已按取消处理')
           return
         }
-        showToast(
-          approved ? 'success' : 'info',
-          remember === 'always'
-            ? '已允许：本轮内这个工具不再询问'
-            : approved
-              ? '已允许本次操作'
-              : '已拒绝本次操作'
-        )
-        setSettled({ approved, action })
+        // 成功路径不弹 toast：反馈就留在卡片原位（settled），
+        // 否则同一件事在屏幕上出现两次、还分处两个角落。
+        setSettled({ approved, action, note })
       } catch {
-        showToast('error', '提交授权结果失败，请重试')
+        setCardError('提交授权结果失败，请重试')
       } finally {
         setSubmitting(false)
       }
@@ -152,11 +159,65 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
     [pendingApproval, conversationId, submitApproval, action]
   )
 
+  /**
+   * 「不再审核」= 给这个工具写一条 allow 规则，然后放行本次。
+   *
+   * <p>顺序：先写规则、再放行。反过来的话，规则写失败时本次已经被放行，
+   * 用户会以为"以后都不问了"，实际下次照样弹。</p>
+   *
+   * <p>免疫工具（run_command / delete_file）不渲染这个按钮：后端会忽略那些规则，
+   * 点了也不生效，等于骗用户。</p>
+   */
+  const allowForever = useCallback(
+    async (commandPrefix?: string): Promise<void> => {
+      if (!toolName) return
+      try {
+        const res = await window.nova.upsertSandboxRule({
+          tool: toolName,
+          action: 'allow',
+          ...(commandPrefix ? { commandPrefix } : {})
+        })
+        if (!res.ok) {
+          setCardError('这个工具不能被规则放宽')
+          return
+        }
+        // 规则已写成功，接着放行本次；「以后不再询问 X」并入收尾态，
+        // 不再单独弹一条 toast（那会和「已允许」并排堆在角落，读起来像两件事）。
+        await decide(true, 'always', commandPrefix ? `以后不再询问 ${commandPrefix} 命令` : '以后不再询问这个工具')
+      } catch {
+        setCardError('保存规则失败，请重试')
+      }
+    },
+    [toolName, decide]
+  )
+
+  /** run_command 的"不再审核"收窄到命令首词：免疫挡的是工具级放开，挡不住收窄后的前缀。 */
+  const commandVerb = useMemo(() => {
+    const raw = pendingApproval?.arguments
+    if (!raw) return null
+    try {
+      const obj = typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : (raw as Record<string, unknown>)
+      const cmd = typeof obj.command === 'string' ? obj.command.trim() : ''
+      if (!cmd) return null
+      let first = cmd.split(/\s+/)[0]
+      const slash = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\'))
+      if (slash >= 0) first = first.slice(slash + 1)
+      if (first.toLowerCase().endsWith('.exe')) first = first.slice(0, -4)
+      const verb = first.toLowerCase()
+      return isSafeCommandVerb(verb) ? verb : null
+    } catch {
+      return null
+    }
+  }, [pendingApproval?.arguments])
+
+  /** 免疫工具的工具级入口不渲染；run_command 走前缀入口（见下）。 */
+  const canAllowForever = Boolean(toolName) && !RULE_IMMUNE_TOOLS.includes(toolName ?? '')
+
   // 提交成功后的收尾态：pendingApproval 已被 store 清掉，这里短暂停留 ~900ms，
   // 让用户看到「这个决定已被记录」，再由 useEffect 自动收起。
   if (!pendingApproval && settled) {
     return (
-      <div className="motion-pop-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-1">
+      <div className="motion-pop-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-3">
         <div className="flex items-start gap-2.5">
           <span
             className={cn(
@@ -184,7 +245,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
               {settled.action}已{settled.approved ? '允许' : '拒绝'}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              已记录本次决定
+              {settled.note ?? '已记录本次决定'}
             </p>
           </div>
         </div>
@@ -197,7 +258,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   // 后端没有「重新请求授权」接口，需由模型重新发起工具调用，故引导用户继续对话。
   if (!pendingApproval && approvalExpired) {
     return (
-      <div className="fade-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-1">
+      <div className="fade-in rounded-xl border border-border bg-card p-3.5 shadow-elevation-3">
         <div className="flex items-start gap-2.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
             <Clock className="h-4 w-4 text-foreground" />
@@ -224,8 +285,8 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   return (
     <div
       className={cn(
-        'fade-in rounded-xl border bg-card p-3.5 shadow-elevation-1',
-        isDangerous ? 'border-destructive/40' : 'border-border'
+        'fade-in rounded-xl border bg-card p-3.5 shadow-elevation-3',
+        isDangerous ? 'border-destructive/40 ring-1 ring-destructive/20' : 'border-border'
       )}
     >
       {/* ── 头部：图标 + 标题 + 状态 ── */}
@@ -289,12 +350,14 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
         </div>
       ) : null}
 
-      {pendingApproval.message ? (
-        <p className="mt-2 text-xs text-muted-foreground">{pendingApproval.message}</p>
-      ) : null}
+      {/* 原始 message（后端把工具名和参数原样拼接的那行）刻意不渲染：
+          它与上面的参数表逐字重复，且是给程序看的格式。排查时展开工具卡片即可看到同样内容。 */}
 
       {/* ── 操作 ── */}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        {cardError ? (
+          <span className="mr-auto text-xs text-destructive">{cardError}</span>
+        ) : null}
         <Button
           variant="outline"
           size="sm"
@@ -308,13 +371,29 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
             最后用户只会盲点。后端只记到本轮（跨轮规则在「设置 → 权限」里配），
             所以文案必须写清「本轮」，不能写成「永远」——那会让人以为永久生效。 */}
         <Button
-          variant="ghost"
+          // 不能用 ghost：透明背景夹在「拒绝」（描边）与「允许」（实心）之间会读成一行纯文字，
+          // 用户根本看不出它可点。三个动作是「拒绝 / 本轮内放宽 / 允许」的递进，
+          // 所以给它和「拒绝」同一层级的描边，用图标（双勾）区分语义。
+          variant="outline"
           size="sm"
           disabled={submitting}
+          leftIcon={<CheckCheck className="h-3.5 w-3.5" />}
           onClick={() => void decide(true, 'always')}
         >
           本轮内允许
         </Button>
+        {canAllowForever || commandVerb ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={submitting}
+            leftIcon={<ShieldOff className="h-3.5 w-3.5" />}
+            onClick={() => void allowForever(commandVerb ?? undefined)}
+          >
+            {/* run_command 收窄到首词（如「不再审核 dir」）；其余工具按名字放宽 */}
+            {commandVerb ? `不再审核 ${commandVerb}` : '不再审核'}
+          </Button>
+        ) : null}
         {/* 高风险操作里「允许」是唯一会造成不可逆后果的动作，用破坏色把它和常规确认区分开 ——
             卡片边框、图标、徽章已经是红的，按钮不跟上反而显得这条提示只是装饰。 */}
         <Button

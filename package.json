@@ -1,6 +1,6 @@
 {
   "name": "nova",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Nova - AI Desktop Assistant powered by LLM Server",
   "main": "./out/main/index.js",
   "scripts": {
@@ -9,7 +9,8 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
-    "dist:win": "electron-vite build && electron-builder --win --publish never",
+    "fetch:uv": "node scripts/fetch-uv.mjs",
+    "dist:win": "npm run fetch:uv && electron-vite build && electron-builder --win --publish never",
     "dist": "npm run dist:win"
   },
   "build": {
@@ -48,7 +49,16 @@
     "publish": {
       "provider": "generic",
       "url": "https://dl.thenova.fun/updates/win/stable/"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "resources/vendor",
+        "to": "vendor",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "clsx": "^2.1.1",

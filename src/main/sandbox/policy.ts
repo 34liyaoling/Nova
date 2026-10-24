@@ -62,6 +62,12 @@ export interface ApprovalRule {
   /** 工具名，支持尾部 `*` 通配（如 `mcp__github__*`）。 */
   tool: string
   action: 'allow' | 'deny'
+  /**
+   * 仅 `run_command` 使用：命令**首词**（如 `dir`、`git`）。
+   * 整个工具级的 allow 对命令等于全面放开，所以必须收窄到前缀。
+   * 只接受安全首词（`isValidCommandPrefix`）且不在破坏性动词黑名单里。
+   */
+  commandPrefix?: string
 }
 
 export interface SandboxPolicyStatus {
@@ -78,18 +84,25 @@ export interface SandboxPolicyStatus {
 
 export const DEFAULT_CONFIRM_TIMEOUT_SEC = 120
 export const MIN_CONFIRM_TIMEOUT_SEC = 10
-export const MAX_CONFIRM_TIMEOUT_SEC = 600
+/**
+ * 上限刻意与后端审批等待时间（默认 300s）对齐：两道"等待"差得太远时，
+ * 用户会先看到 A 超时、再看到 B 卡住，解释成本远大于"少 300 秒自由度"。
+ */
+export const MAX_CONFIRM_TIMEOUT_SEC = 300
 
 /**
  * 策略文件版本。
  * - v1：只有档位（独立文件 sandbox-permission.json）
  * - v2：档位 + 超时 + grants（本模块第一版）
  * - v3：fileAccess + approvalPolicy + 超时 + grants + rules（两维模型）
+ * - v4：grants 的键从「工作目录」改成「越界目标所在目录」。旧键语义是
+ *       「一次放行 = 该工作目录的越界全免」，与 UI 承诺的"对这些路径不再询问"
+ *       不一致，也不该被继承 —— v3 的 grants 在迁移时直接丢弃（见 loadSandboxPolicy）。
  *
  * v1/v2 都能无损迁移：`readonly → (readonly, danger-only)`、
  * `standard → (write, danger-only)`、`full → (write, never)`。
  */
-const POLICY_VERSION = 3
+const POLICY_VERSION = 4
 
 interface PolicyFile {
   version: number
@@ -210,21 +223,40 @@ function sanitizeRules(raw: unknown): ApprovalRule[] {
   const out: ApprovalRule[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
-    const rec = item as { tool?: unknown; action?: unknown }
+    const rec = item as { tool?: unknown; action?: unknown; commandPrefix?: unknown }
     if (typeof rec.tool !== 'string' || !rec.tool.trim()) continue
     if (rec.action !== 'allow' && rec.action !== 'deny') continue
     const tool = rec.tool.trim()
     if (tool.length > MAX_RULE_TOOL_LEN) continue
-    // 旧版本允许保存在这里的"无效规则"：裸 * 的 allow、命令/删除类工具的 allow。
-    // 后端会忽略它们，留着只会让用户以为已经免审批 —— 读盘时直接丢弃。
-    if (rec.action === 'allow' && (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))) continue
-    // 同名工具只保留一条：后写的覆盖先写的（与"最近一次决策生效"一致）。
-    const existed = out.findIndex((r) => r.tool === tool)
-    const next: ApprovalRule = { tool, action: rec.action }
+    // 前缀规则：只对 run_command 的 allow 有意义（"允许 dir 这类命令"）。
+    const commandPrefix =
+      typeof rec.commandPrefix === 'string' && isValidCommandPrefix(rec.commandPrefix)
+        ? rec.commandPrefix
+        : undefined
+    // 工具级 allow 的免疫不变；前缀级 allow 是收窄后的例外，放行。
+    if (rec.action === 'allow' && !commandPrefix) {
+      if (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool)) continue
+    }
+    const next: ApprovalRule = commandPrefix
+      ? { tool, action: rec.action, commandPrefix }
+      : { tool, action: rec.action }
+    // 去重键 = 工具 + 前缀：同一个工具可以同时放行多个前缀（dir 与 git 并存）。
+    const key = ruleKey(next)
+    const existed = out.findIndex((r) => ruleKey(r) === key)
     if (existed >= 0) out[existed] = next
     else out.push(next)
   }
   return out
+}
+
+/** 规则身份：工具 + 命令前缀（无前缀视为空串）。 */
+function ruleKey(r: ApprovalRule): string {
+  return `${r.tool}|${r.commandPrefix ?? ''}`
+}
+
+/** 首词只允许安全字符：杜绝 `dir & del *` 这类借前缀夹带破坏性后续。 */
+export function isValidCommandPrefix(prefix: unknown): prefix is string {
+  return typeof prefix === 'string' && /^[a-zA-Z0-9._-]{1,32}$/.test(prefix)
 }
 
 /**
@@ -245,6 +277,10 @@ export function loadSandboxPolicy(): void {
       const fromLegacy = isLegacyPermission(parsed?.permission)
         ? splitLegacyPermission(parsed.permission)
         : null
+      // v3 的 grants 键是工作目录、v4 起是越界目标所在目录。语义不同，不继承：
+      // 把"整棵树放行"悄悄读成"某个目录放行"会得到一个用户从没同意过的授权。
+      // 代价只是重新点一次允许 —— 比静默扩大权限便宜得多。
+      const grantsVersion = typeof parsed?.version === 'number' ? parsed.version : 0
       state = {
         version: POLICY_VERSION,
         fileAccess: isFileAccess(parsed?.fileAccess)
@@ -254,7 +290,7 @@ export function loadSandboxPolicy(): void {
           ? parsed.approvalPolicy
           : (fromLegacy?.approvalPolicy ?? DEFAULT_STATE.approvalPolicy),
         confirmTimeoutSec: clampConfirmTimeout(parsed?.confirmTimeoutSec),
-        grants: sanitizeGrants(parsed?.grants),
+        grants: grantsVersion >= 4 ? sanitizeGrants(parsed?.grants) : [],
         rules: sanitizeRules(parsed?.rules)
       }
       // v2 → v3 升级后立刻落盘，避免每次启动都重新推导。
@@ -476,7 +512,9 @@ export const MAX_RULE_TOOL_LEN = 120
  * 不能靠一条随请求上行的规则 —— 否则客户端自报的规则就成了绕过原生确认的侧门。
  * deny 规则不受此限制（收紧不需要理由）。</p>
  */
-export const RULE_IMMUNE_TOOLS: readonly string[] = ['run_command', 'delete_file']
+import { isSafeCommandVerb, RULE_IMMUNE_TOOLS } from '../../shared/types'
+
+export { RULE_IMMUNE_TOOLS }
 
 /** 同名工具只留一条：最近一次决策覆盖之前的。 */
 export function upsertRule(rule: ApprovalRule): ApprovalRule[] {
@@ -485,29 +523,42 @@ export function upsertRule(rule: ApprovalRule): ApprovalRule[] {
   if (rule.action !== 'allow' && rule.action !== 'deny') return listRules()
   const tool = rule.tool.trim()
   if (tool.length === 0 || tool.length > MAX_RULE_TOOL_LEN) return listRules()
-  // 裸 `*` 的免审批与「命令/删除类工具免审批」在后端都会被忽略
-  // （前者等于放开所有工具，后者等于绕过原生确认）。本地同样拒绝并给出原因，
-  // 避免用户看到一条「已添加」却从不生效的规则。
-  if (rule.action === 'allow' && (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool))) {
-    return listRules()
+  // 前缀规则：只认安全首词，且破坏性首词直接拒绝（宁可不让配，也别配出"允许 del"）。
+  const commandPrefix =
+    rule.commandPrefix && isValidCommandPrefix(rule.commandPrefix) && isSafeCommandVerb(rule.commandPrefix)
+      ? rule.commandPrefix
+      : undefined
+  // 裸 `*` 的免审批与「命令/删除类工具的**工具级**免审批」在后端都会被忽略。
+  // 注意前缀级 allow 是例外（它只放开一个首词）。
+  if (rule.action === 'allow' && !commandPrefix) {
+    if (tool === '*' || RULE_IMMUNE_TOOLS.includes(tool)) {
+      return listRules()
+    }
   }
-  const next: ApprovalRule = { tool, action: rule.action }
-  const idx = state.rules.findIndex((r) => r.tool === next.tool)
+  const next: ApprovalRule = commandPrefix
+    ? { tool, action: rule.action, commandPrefix }
+    : { tool, action: rule.action }
+  const key = ruleKey(next)
+  const idx = state.rules.findIndex((r) => ruleKey(r) === key)
   if (idx >= 0) state.rules[idx] = next
   else state.rules.push(next)
   persist()
   return listRules()
 }
 
-export function removeRule(tool: string): ApprovalRule[] {
+export function removeRule(tool: string, commandPrefix?: string): ApprovalRule[] {
   loadSandboxPolicy()
-  const next = state.rules.filter((r) => r.tool !== tool)
+  const key = `${tool}|${commandPrefix ?? ''}`
+  const next = state.rules.filter((r) => ruleKey(r) !== key)
   if (next.length !== state.rules.length) {
     state.rules = next
     persist()
   }
   return listRules()
 }
+
+// 破坏性动词黑名单与判定收口到 shared（`DESTRUCTIVE_COMMAND_VERBS` / `isSafeCommandVerb`）。
+// 后端 UnifiedStreamService 里有一份 Java 副本，两处必须同步——改动时记得两边一起改。
 
 export function clearRules(): ApprovalRule[] {
   loadSandboxPolicy()

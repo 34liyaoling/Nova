@@ -218,10 +218,6 @@ export function UpdateSettingsPanel(): JSX.Element {
       <div className={cn('rounded-lg border border-border p-4')}>
         <StatusBody status={status} appVersion={appVersion} />
       </div>
-
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        更新包经过完整性校验（SHA-512 + 签名）；可选更新可被忽略，必需更新会要求安装。
-      </p>
     </div>
   )
 }
