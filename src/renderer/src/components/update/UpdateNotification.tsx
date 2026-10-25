@@ -48,7 +48,6 @@ export function UpdateNotification(): JSX.Element | null {
   const status = useUpdateStore((s) => s.status)
   const download = useUpdateStore((s) => s.download)
   const install = useUpdateStore((s) => s.install)
-  const dismiss = useUpdateStore((s) => s.dismiss)
   const clearError = useUpdateStore((s) => s.clearError)
   const hasActiveRun = useHasActiveRun()
 
@@ -57,6 +56,19 @@ export function UpdateNotification(): JSX.Element | null {
    * 只有主动更新失败才提示——后台自动检查失败由主进程退避重试，不该常驻一条错误。
    */
   const [userInitiated, setUserInitiated] = useState(false)
+
+  /**
+   * 本次会话内「关闭横幅」的本地标记（× 按钮）。
+   *
+   * <p>只把卡片藏到本次会话结束，重新打开应用仍会提醒——这是「稍后提醒」语义，
+   * 绝不等于「忽略此版本」。永久忽略是设置页的显式动作，二者不可混淆（此前 × 直接
+   * 调 dismiss 写了 ignoredVersion，导致用户点一次就再也看不见该版本，且界面谎报已是最新）。</p>
+   */
+  const [cardHidden, setCardHidden] = useState(false)
+  useEffect(() => {
+    // 离开 available 相位（下载 / 安装 / 失败）后复位，避免后续该版本再次 available 时被旧标记压住
+    if (status.phase !== 'available') setCardHidden(false)
+  }, [status.phase])
 
   /**
    * downloading 相位不带 version，用 state 记住上一个已知版本。
@@ -79,12 +91,15 @@ export function UpdateNotification(): JSX.Element | null {
   }, [status, hasActiveRun, install])
 
   // ── 可见性：强制更新交给全屏遮罩，其余静止态不占位 ──────────────────────
-  const isAvailable = status.phase === 'available' && !status.mandatory
+  // ignored 版本已被用户「忽略」：压住侧栏卡片（设置页仍如实展示并可恢复），不在此弹。
+  const isAvailable = status.phase === 'available' && !status.mandatory && !status.ignored
   const isDownloading = status.phase === 'downloading'
   const isDownloaded = status.phase === 'downloaded' && !status.mandatory
   const isFailed = status.phase === 'error' && userInitiated
 
   if (!isAvailable && !isDownloading && !isDownloaded && !isFailed) return null
+  // 会话内已点 ×：藏起卡片（稍后提醒语义），不影响设置页的更新入口
+  if (isAvailable && cardHidden) return null
 
   const version =
     status.phase === 'available' || status.phase === 'downloaded'
@@ -118,7 +133,7 @@ export function UpdateNotification(): JSX.Element | null {
             type="button"
             aria-label="忽略此版本"
             title="忽略此版本（可在设置 → 软件更新里重新检查）"
-            onClick={() => void dismiss(version)}
+            onClick={() => setCardHidden(true)}
             className="-mr-1 -mt-1 shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <X className="h-3.5 w-3.5" />

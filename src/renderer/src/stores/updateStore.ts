@@ -16,6 +16,8 @@ interface UpdateStoreState {
   download: () => Promise<void>
   install: () => Promise<void>
   dismiss: (version: string) => Promise<void>
+  /** 取消忽略、恢复提醒。 */
+  unignore: () => Promise<void>
   /** 关闭失败提示（把主进程的 error 收敛回 idle）。 */
   clearError: () => Promise<void>
 }
@@ -46,6 +48,10 @@ export const useUpdateStore = create<UpdateStoreState>()((set, get) => ({
 
   dismiss: async (version) => {
     await window.nova?.updater?.dismiss(version)
+  },
+
+  unignore: async () => {
+    await window.nova?.updater?.unignore()
   },
 
   clearError: async () => {

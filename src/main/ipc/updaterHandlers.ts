@@ -4,6 +4,7 @@ import {
   manualDownload,
   installNow,
   dismissVersion,
+  unignoreVersion,
   clearError,
   getStatusSnapshot,
   markAnnouncementSeen
@@ -22,6 +23,8 @@ export const UPDATE_CHANNELS = {
   INSTALL: 'updater:install',
   /** 渲染层 → 主进程：忽略此版本（仅可选更新生效，持久化到 userData）。 */
   DISMISS: 'updater:dismiss',
+  /** 渲染层 → 主进程：取消忽略（恢复提醒，清掉 userData 里的 ignoredVersion）。 */
+  UNIGNORE: 'updater:unignore',
   /** 渲染层 → 主进程：关闭失败提示（把 error 收敛回 idle）。 */
   CLEAR_ERROR: 'updater:clear-error',
   /** 渲染层 → 主进程：公告已展示（按 id 去重）。 */
@@ -50,6 +53,9 @@ export function registerUpdaterHandlers(): void {
   })
   ipcMain.handle(UPDATE_CHANNELS.DISMISS, (_event, version: unknown) => {
     if (typeof version === 'string') dismissVersion(version)
+  })
+  ipcMain.handle(UPDATE_CHANNELS.UNIGNORE, () => {
+    unignoreVersion()
   })
   ipcMain.handle(UPDATE_CHANNELS.CLEAR_ERROR, () => {
     clearError()

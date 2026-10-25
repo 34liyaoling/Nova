@@ -55,7 +55,7 @@ function ProgressBar({ percent }: { percent: number }): JSX.Element {
 // ──────────────────────────────────────────────────────────────────────────
 
 function StatusBody({ status, appVersion }: { status: UpdateStatus; appVersion: string }) {
-  const { check, download, install, dismiss } = useUpdateStore()
+  const { check, download, install, dismiss, unignore } = useUpdateStore()
   const [checking, setChecking] = useState(false)
 
   const manualCheck = (): void => {
@@ -84,6 +84,31 @@ function StatusBody({ status, appVersion }: { status: UpdateStatus; appVersion: 
       )
 
     case 'available': {
+      if (status.ignored) {
+        // 已忽略该版本：如实告知「有新版本」而非谎报已是最新，并提供恢复/更新出口，
+        // 避免把用户锁死在旧版本（修复：此前忽略会显示「已是最新版本 + 当前版本」）。
+        return (
+          <div className="space-y-3">
+            <div className="text-[13px]">
+              新版本 <span className="font-medium text-foreground">{status.version}</span>
+              <span className="text-muted-foreground">（当前 {appVersion}）已忽略</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={() => void download()}>
+                <Download className="h-3.5 w-3.5" />
+                立即更新
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void unignore()}
+              >
+                恢复提醒
+              </Button>
+            </div>
+          </div>
+        )
+      }
       if (status.mandatory) {
         // 强制更新：全屏遮罩已接管（MandatoryUpdateOverlay），这里只给一行说明
         return (

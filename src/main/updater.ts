@@ -334,8 +334,17 @@ function handleUpdateAvailable(version: string, notes?: string): void {
   }
 
   if (!mandatory && version === prefs.ignoredVersion) {
-    // 可选更新且用户已忽略该版本：静默，不打扰（强制更新不受忽略影响）。
-    broadcast({ phase: 'up-to-date', version: app.getVersion() })
+    // 可选更新且用户已忽略该版本：压住侧栏卡片，但**如实**保留「有新版本」状态
+    // （带 ignored 标记），设置页可据此显示「已忽略」并提供恢复/更新出口。
+    // 绝不能用当前版本广播 up-to-date —— 那等于谎报已是最新，并把用户锁死在旧版本。
+    broadcast({
+      phase: 'available',
+      version,
+      mandatory,
+      currentVersion: app.getVersion(),
+      notes,
+      ignored: true
+    })
     return
   }
 
@@ -648,7 +657,27 @@ export function dismissVersion(version: string): void {
   if (!/^[\w.-]+$/.test(version)) return // 防御：版本号只允许常规字符
   prefs.ignoredVersion = version
   savePrefs()
-  broadcast({ phase: 'up-to-date', version: app.getVersion() })
+  // 忽略只压住侧栏卡片：当前已是 available 态，原样广播并打 ignored 标记，
+  // 让设置页立刻切到「已忽略」展示，而不是谎报 up-to-date。
+  if (status.phase === 'available') {
+    broadcast({ ...status, ignored: true })
+  }
+}
+
+/**
+ * 取消「忽略此版本」（设置页「恢复提醒」）。
+ *
+ * <p>清空 userData 里的 ignoredVersion，并把当前 available 态的 ignored 标记撤掉，
+ * 让侧栏卡片重新弹出、设置页回到正常提示。和 dismiss 互逆，是忽略机制的逃生口——
+ * 此前一旦忽略就再无出口，连手动检查都查不出被忽略的版本。</p>
+ */
+export function unignoreVersion(): void {
+  if (!prefs.ignoredVersion) return
+  prefs.ignoredVersion = undefined
+  savePrefs()
+  if (status.phase === 'available') {
+    broadcast({ ...status, ignored: false })
+  }
 }
 
 /**

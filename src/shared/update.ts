@@ -30,6 +30,14 @@ export type UpdateStatus =
        * 不同（打包态读 package.json / dev 读 asar 外），各取一次容易出现不一致。</p>
        */
       currentVersion?: string
+      /**
+       * 该版本已被用户忽略（设置页「忽略此版本」）。
+       *
+       * <p>忽略只压住侧栏卡片横幅，绝不冒充「已是最新」——设置页仍如实展示
+       * 「发现新版本 X（已忽略）」并提供「更新 / 恢复提醒」出口，避免把用户锁死在
+       * 旧版本里（设计 §4.4 修正：此前忽略会广播 up-to-date 并拿当前版本冒充最新）。</p>
+       */
+      ignored?: boolean
     }
   | {
       phase: 'downloading'
