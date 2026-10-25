@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { AlertTriangle, Bot, Cpu, Loader2, Play } from 'lucide-react'
+import { AlertTriangle, Bot, Cpu, Loader2, Play, Plus } from 'lucide-react'
+import { ERROR_CODE_CONTEXT_OVERFLOW } from '@shared/types'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { showToast } from '@/components/ui'
@@ -7,6 +8,7 @@ import { IconWallet } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import { formatDuration } from '@/utils/runDuration'
 import { StepTimeline, buildStreamingSteps, LIVE_RUN_KEY } from './StepTimeline'
+import { ContextCompactionNotice } from './ContextCompactionNotice'
 
 export interface StreamingMessageProps {
   /** Conversation id, used for context (approval handled in ChatView). */
@@ -85,8 +87,19 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const streamingStatus = run.status
   const error = run.error
   const errorStatus = run.errorStatus
+  const errorCode = run.errorCode
   const runStartedAt = run.runStartedAt
+  const compactions = run.compactions
+  const compactionPending = run.compactionPending
   const continueLastTurn = useChatStore((s) => s.continueLastTurn)
+  const startNewConversation = useConversationStore((s) => s.startNewConversation)
+
+  /**
+   * 上下文超限：压缩与兜底都已在服务端做完，仍装不进当前模型窗口。
+   * 这条错误与「生成中断」有本质区别 —— 继续/重发都会撞同一堵墙，
+   * 所以不能给「继续」按钮，只能给出路的入口。
+   */
+  const contextOverflow = errorCode === ERROR_CODE_CONTEXT_OVERFLOW
 
   // 右栏产物卡片 → 正文定位。本气泡承接的一律是 'live' 键（含任务结束后的定格态），
   // 命中后把自己的锚点滚到视野中间并短暂高亮 —— 与已落库回合的 AgentRunBubble 同款反馈。
@@ -163,7 +176,10 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   // 相位（新一轮开始）后清除指纹，同文案的下一次失败仍会正常提示。
   const toastedErrorRef = useRef<string | null>(null)
   useEffect(() => {
-    if (streamingStatus === 'error' && error) {
+    // 上下文超限不弹 toast：气泡里已经完整展示了带 token 数字的文案与「新建会话」入口，
+    // 再弹一条只是重复；空态首条那种「界面已退回首页、气泡被卸载」的情况，
+    // 提示由 ChatInput 按 errorCode 单独负责。
+    if (streamingStatus === 'error' && error && errorCode !== ERROR_CODE_CONTEXT_OVERFLOW) {
       const fingerprint = `${conversationId}:${error}`
       if (toastedErrorRef.current !== fingerprint) {
         toastedErrorRef.current = fingerprint
@@ -172,7 +188,7 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
     } else {
       toastedErrorRef.current = null
     }
-  }, [streamingStatus, error, conversationId])
+  }, [streamingStatus, error, errorCode, conversationId])
 
   const handleContinue = useCallback(async () => {
     if (conversationId <= 0) return
@@ -254,6 +270,12 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
           </div>
         ) : null}
 
+        {/* 本回合内发生的上下文压缩：插在步骤之前，模拟「历史在这里被折叠」的位置感。
+            不弹窗、不阻塞，点开才看细节。 */}
+        {compactions.map((notice) => (
+          <ContextCompactionNotice key={notice.id} notice={notice} />
+        ))}
+
         <StepTimeline
           steps={steps}
           isStreaming={running && isStreaming}
@@ -269,7 +291,11 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
             <span
               className={`flex items-center gap-1.5 text-xs transition-colors duration-base ease-standard ${config.text}`}
             >
-              {awaitingFirstByte ? '思考中…' : config.label}
+              {awaitingFirstByte
+                ? compactionPending
+                  ? '正在整理上下文…'
+                  : '思考中…'
+                : config.label}
               {/* 进行中的已用时：长思考 / 长工具调用时用来区分「还在动」和「已卡住」。
                   等宽数字避免每秒刷新时宽度抖动。 */}
               {elapsedMs != null ? (
@@ -317,14 +343,25 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
                 去充值
               </RecoveryButton>
             ) : null}
-            <RecoveryButton
-              onClick={() => void handleContinue()}
-              disabled={continuing}
-              loading={continuing}
-              icon={<Play className="h-3 w-3" />}
-            >
-              继续
-            </RecoveryButton>
+            {/* 上下文超限：压缩与兜底都已在服务端做完仍装不下，「继续」只会再撞一次同一堵墙。
+                这里只给唯一有效的动作（新建会话），切模型由用户在选择器里自行完成。 */}
+            {contextOverflow ? (
+              <RecoveryButton
+                onClick={startNewConversation}
+                icon={<Plus className="h-3 w-3" />}
+              >
+                新建会话
+              </RecoveryButton>
+            ) : (
+              <RecoveryButton
+                onClick={() => void handleContinue()}
+                disabled={continuing}
+                loading={continuing}
+                icon={<Play className="h-3 w-3" />}
+              >
+                继续
+              </RecoveryButton>
+            )}
           </div>
         ) : null}
       </div>

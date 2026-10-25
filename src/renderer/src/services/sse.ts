@@ -24,8 +24,12 @@ export interface SSECallbacks {
    * 渲染层据此让主进程把之后的内置文件工具写入归到该轮（本机文件快照）。
    */
   onStarted?: (event: SSEEvent) => void
-  /** 出错回调。`status` 为 HTTP 状态码（有响应时），供调用方按 402 等语义分支处理。 */
-  onError?: (message: string, status?: number) => void
+  /**
+   * 出错回调。`status` 为 HTTP 状态码（有响应时），供调用方按 402 等语义分支处理；
+   * `code` 为后端 `error` 事件携带的结构化错误码（如 `CONTEXT_OVERFLOW`），
+   * 仅在服务端明确给出时存在，网络/HTTP 层错误一律为 undefined。
+   */
+  onError?: (message: string, status?: number, code?: string) => void
 
   // ── 子代理 scoped 事件 ────────────────────────────────────────────
   /** 子代理已派发但仍在等并发槽位（agent_queued，后端在 acquire 之前发出）。 */
@@ -49,6 +53,16 @@ export interface SSECallbacks {
   onAgentEnd?: (event: SSEEvent) => void
   /** 子代理派发失败（sub_agent_error）。 */
   onAgentError?: (event: SSEEvent) => void
+  /**
+   * 上下文压缩真正开始（compaction_start）：只在越过水位、即将调压缩模型时下发，
+   * 渲染层据此把「思考中…」换成「正在整理上下文…」，不阻塞、不需要用户确认。
+   */
+  onCompactionStart?: () => void
+  /**
+   * 压缩评估结束（compaction）：无论是否压缩成功都会下发，用于收掉上面的临时状态；
+   * `compacted=true` 时携带回收 token 与折叠轮数，渲染层插入一条压缩提示。
+   */
+  onCompaction?: (event: SSEEvent) => void
   /**
    * 后端执行的工具结果（server_tool_result，如 web_search）：**仅展示**。
    * 后端已执行完毕，前端只据此渲染卡片，绝不再执行本地工具。
@@ -102,6 +116,12 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
     case 'started':
       callbacks.onStarted?.(event)
       break
+    case 'compaction_start':
+      callbacks.onCompactionStart?.()
+      break
+    case 'compaction':
+      callbacks.onCompaction?.(event)
+      break
     case 'agent_queued':
       callbacks.onAgentQueued?.(event)
       break
@@ -132,7 +152,7 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
       callbacks.onDone?.(event.summary ?? '')
       break
     case 'error':
-      callbacks.onError?.(event.message ?? 'Unknown error')
+      callbacks.onError?.(event.message ?? 'Unknown error', undefined, event.code)
       break
     // 'tool_result' events are informational — no dedicated callback
     default:
@@ -268,9 +288,9 @@ export async function streamSSE(
       sawTerminal = true
       callbacks.onDone?.(summary)
     },
-    onError: (message, status) => {
+    onError: (message, status, code) => {
       sawTerminal = true
-      callbacks.onError?.(message, status)
+      callbacks.onError?.(message, status, code)
     },
   }
 

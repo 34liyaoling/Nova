@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { ActiveFile, AttachmentFile, ImageAttachment } from '@shared/types'
+import { ERROR_CODE_CONTEXT_OVERFLOW } from '@shared/types'
 import { compressImage } from '@/utils/image'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -392,6 +393,13 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             showToast('error', '余额不足，充值后可直接重发；内容已保留在输入框')
             window.dispatchEvent(new CustomEvent('billing:open-wallet'))
           }
+        } else if (result.errorCode === ERROR_CODE_CONTEXT_OVERFLOW) {
+          // 上下文超限不是「没发出去」，而是「发出去也装不下」：内容已在服务端落库，
+          // 重发必然再次失败。此时不能说「可直接重发」，必须给出唯一有效的两条出路。
+          showToast(
+            'error',
+            '上下文已超出当前模型的输入窗口，重发不会成功；请切换到上下文更大的模型，或新建会话后继续'
+          )
         } else {
           showToast(
             'error',
@@ -405,7 +413,14 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       if (!result.ok) {
         // 中途出错但已有产出：半成品已落库并可「继续」，回填草稿会在对话里
         // 留下两条相同提问，所以只提示不回填。
-        if (result.errorStatus !== 402) {
+        if (result.errorCode === ERROR_CODE_CONTEXT_OVERFLOW) {
+          // 上下文超限可能发生在「回合中途的下一轮装配」（此时已有产出、走不到上面的
+          // 零产出分支）。这类错误继续跑只会更装不下，必须明确否掉「继续」这条出路。
+          showToast(
+            'error',
+            '上下文已超出当前模型的输入窗口，继续生成不会成功；请切换到上下文更大的模型，或新建会话后继续'
+          )
+        } else if (result.errorStatus !== 402) {
           showToast(
             'error',
             `${result.error ?? '生成中断'}；已生成的内容保留在上方，可点「继续」接着跑`

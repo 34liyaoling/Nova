@@ -194,6 +194,14 @@ export interface ConversationDetail {
 
 // ==================== SSE Event Types ====================
 
+/**
+ * 上下文装不进当前模型窗口（后端 `error` 事件的 `code`）。
+ *
+ * 压缩与确定性兜底都已在调用主模型之前完成，走到这个错误说明本次请求注定失败：
+ * 重发与「继续」都不会成功，唯一出路是切换到大窗口模型或新建会话。
+ */
+export const ERROR_CODE_CONTEXT_OVERFLOW = 'CONTEXT_OVERFLOW'
+
 export type SSEEventType =
   | 'content'
   | 'reasoning'
@@ -215,6 +223,10 @@ export type SSEEventType =
   | 'server_tool_result'
   /** 回合开始：携带本轮用户消息 id（本机文件快照的轮次键）。 */
   | 'started'
+  /** 上下文压缩即将开始（越过水位、准备调压缩模型时下发一次）。 */
+  | 'compaction_start'
+  /** 压缩评估结束：`compacted` 区分是否真的压缩，用于收状态并插入压缩提示。 */
+  | 'compaction'
 
 export interface SSEEvent {
   type: SSEEventType
@@ -223,6 +235,13 @@ export interface SSEEvent {
   toolName?: string
   arguments?: string | Record<string, unknown>
   message?: string
+  /**
+   * 结构化错误码（后端 `error` 事件下发），供前端按语义分支处理而不是只弹一句文案。
+   *
+   * <p>`CONTEXT_OVERFLOW`：上下文压缩与确定性兜底都已做完，仍装不进当前模型的输入窗口
+   * —— 重试与「继续」都不会成功，唯一出路是切换到大窗口模型或新建会话。</p>
+   */
+  code?: string
   summary?: string
   /**
    * 审批卡的有效期（秒），由后端随 `agent_request_approval` 下发。
@@ -247,6 +266,15 @@ export interface SSEEvent {
   success?: boolean
   /** started 事件：本回合用户消息 id（本机文件快照的轮次键）。 */
   userMessageId?: number
+  // 压缩事件字段（`compaction` 携带结果；`compaction_start` 不带载荷）
+  /** 本次是否真的发生了压缩；false 表示评估过但未压缩（原因见 reason）。 */
+  compacted?: boolean
+  /** 压缩回收的估算 token 数，用于「上下文已压缩 · 回收 24.7k」这类提示。 */
+  reclaimedTokens?: number
+  /** 本次折叠的对话轮数，让用户知道折叠了多长的历史。 */
+  foldedRounds?: number
+  /** 未压缩原因（below-high-water / backoff / no-shrink / …），仅用于日志与排查。 */
+  reason?: string
 }
 
 // ==================== Message Stream Types ====================

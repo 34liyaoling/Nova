@@ -223,8 +223,22 @@ export interface ConversationRun {
   error: string | null
   /** 出错时的 HTTP 状态码（有响应时）；402 表示余额不足，供界面给「去充值」直达入口。 */
   errorStatus: number | null
+  /**
+   * 服务端下发的结构化错误码（如 `CONTEXT_OVERFLOW`）；本地/网络错误为 null。
+   * 界面据此给出正确出路：「上下文超限」重试无用，只能切大窗口模型或新建会话。
+   */
+  errorCode: string | null
   /** 本轮任务开始时间戳，用于「用时 X 秒」计时；非流式时为 null。 */
   runStartedAt: number | null
+  /**
+   * 本回合内已发生的上下文压缩（按发生顺序），渲染成对话流里的折叠提示。
+   *
+   * 只保留元信息（回收 token、折叠轮数），不保留摘要正文：锚对用户没有可读价值，
+   * 而完整装配视图在服务端，前端只负责说明「刚刚发生了什么」。
+   */
+  compactions: CompactionNotice[]
+  /** 正在压缩（已收到 compaction_start、尚未收到 compaction）：用于替换「思考中…」文案。 */
+  compactionPending: boolean
   /** 本轮耗时（毫秒），待会话刷新拿到消息 id 后写入存储再清空。 */
   pendingRunDurationMs: number | null
   /** Pending approval (waiting for user decision) */
@@ -233,6 +247,18 @@ export interface ConversationRun {
   approvalExpired: boolean
   /** Abort controller for cancellation */
   abortController: AbortController | null
+}
+
+/** 一次上下文压缩的可展示信息（一条折叠提示）。 */
+export interface CompactionNotice {
+  /** 渲染键：本回合内自增序号，保证同一回合多次压缩可区分。 */
+  id: number
+  /** 压缩回收的估算 token 数。 */
+  reclaimedTokens: number
+  /** 本次折叠的对话轮数。 */
+  foldedRounds: number
+  /** 前端收到结果的时间戳，用于展开后的「刚刚 / HH:mm」。 */
+  at: number
 }
 
 /** 无运行态时的占位对象。必须是模块级常量：每次新建对象会让 selector 永远「变了」。 */
@@ -244,8 +270,11 @@ export const EMPTY_RUN: ConversationRun = {
   status: 'idle',
   error: null,
   errorStatus: null,
+  errorCode: null,
   runStartedAt: null,
   pendingRunDurationMs: null,
+  compactions: [],
+  compactionPending: false,
   pendingApproval: null,
   approvalExpired: false,
   abortController: null,
@@ -337,6 +366,13 @@ export interface SendMessageResult {
    * 按钮）呈现，再弹一条同文案 toast 就是重复打扰。
    */
   errorStatus: number | null
+  /**
+   * 出错时的结构化错误码（与 ConversationRun.errorCode 同源）。
+   *
+   * `CONTEXT_OVERFLOW` 表示上下文装不进当前模型窗口：重发与「继续」都不会成功，
+   * 调用方必须换一种提示（切换大窗口模型 / 新建会话），而不是说「可直接重发」。
+   */
+  errorCode: string | null
   /**
    * 空态首条消息「彻底没发出去」时，store 已把界面退回空态（见 sendMessage 第 5 步）。
    *
@@ -565,6 +601,9 @@ function errorRunPatch(run: ConversationRun): Partial<ConversationRun> {
     // 计时收尾（与 onDone 一致）：中断回合也能回显「用时 X 秒」。
     runStartedAt: null,
     pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
+    // 无结构化错误码的路径（本地异常 / 连接中断）默认清空；
+    // onError 拿到服务端 code 时会显式覆盖，不受这里影响。
+    errorCode: null,
   }
 }
 
@@ -780,6 +819,27 @@ function createStreamCallbacks(
       turnUserMessageIds.set(conversationId, messageId)
       void window.nova.fileTurns.begin(conversationId, messageId).catch(() => undefined)
       void window.nova.beginFileTurn(conversationId, messageId).catch(() => undefined)
+    },
+
+    // 压缩真正开始：只切换「等待文案」，不插入任何卡片、不打断本次请求。
+    onCompactionStart: () => {
+      patch(() => ({ compactionPending: true }))
+    },
+
+    onCompaction: (event: SSEEvent) => {
+      patch((run) => {
+        // 收状态放在最前面：无论压缩成功与否，界面都不能停在「正在整理上下文」。
+        if (!event.compacted) {
+          return { compactionPending: false }
+        }
+        const notice: CompactionNotice = {
+          id: run.compactions.length + 1,
+          reclaimedTokens: event.reclaimedTokens ?? 0,
+          foldedRounds: event.foldedRounds ?? 0,
+          at: Date.now(),
+        }
+        return { compactionPending: false, compactions: [...run.compactions, notice] }
+      })
     },
 
     onToolCalls: async (event: SSEEvent) => {
@@ -1187,8 +1247,15 @@ function createStreamCallbacks(
       })
     },
 
-    onError: (message: string, status?: number) => {
-      patch((run) => ({ ...errorRunPatch(run), error: message, errorStatus: status ?? null }))
+    onError: (message: string, status?: number, code?: string) => {
+      patch((run) => ({
+        ...errorRunPatch(run),
+        error: message,
+        errorStatus: status ?? null,
+        // 结构化错误码必须留在运行态里：它是「这条错误能不能靠重试/继续解决」的唯一依据，
+        // 丢掉它界面就只会给一个注定失败的「继续」按钮。
+        errorCode: code ?? null,
+      }))
       // 出错前已产出的半成品由后端落库为 interrupted，这里拉取回来作为普通消息保留，
       // 否则用户点「继续」触发 sendMessage 重置流式状态后，原内容会从界面上消失。
       // 出错前也可能已经写过文件，同样留快照
@@ -1275,6 +1342,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ok: false,
           error: '上一条消息还在处理中，请稍候',
           errorStatus: null,
+          errorCode: null,
           produced: false,
           rolledBackToEmpty: false,
         }
@@ -1286,6 +1354,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ok: false,
         error: '上一条消息还在处理中，请稍候',
         errorStatus: null,
+        errorCode: null,
         produced: false,
         rolledBackToEmpty: false,
       }
@@ -1364,6 +1433,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ok: false,
         error: '会话已结束',
         errorStatus: null,
+        errorCode: null,
         produced: false,
         rolledBackToEmpty: false,
       }
@@ -1382,9 +1452,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         status: 'streaming',
         error: null,
         errorStatus: null,
+        errorCode: null,
         abortController,
         runStartedAt: Date.now(),
         pendingRunDurationMs: null,
+        compactions: [],
+        compactionPending: false,
       })
     )
 
@@ -1511,6 +1584,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ok,
         error: ok ? null : finalRun.error,
         errorStatus: ok ? null : finalRun.errorStatus,
+        errorCode: ok ? null : finalRun.errorCode,
         produced,
         rolledBackToEmpty,
       }
@@ -1528,6 +1602,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ok: false,
           error: error instanceof Error ? error.message : '发送失败',
           errorStatus: null,
+          errorCode: null,
           produced: false,
           rolledBackToEmpty: true,
         }
@@ -1744,6 +1819,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         approvalExpired: false,
         error: null,
         errorStatus: null,
+        errorCode: null,
       })
     }),
 
