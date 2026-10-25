@@ -24,16 +24,21 @@ import { verifyArtifactSignature, type ArtifactVerifyResult } from './updateArti
 //  - 仅打包态运行（app.isPackaged）；dev 用 forceDevUpdateConfig 联调，不 hack。
 //  - allowDowngrade=false：不支持降级，回滚靠服务端替换 latest.yml（§5.2 边界）。
 //  - autoDownload=false：是否下载由「强制/可选」分流决定（强制才自动下载）。
+//  - 自动检查只在启动后做一次（5s 延迟），没有周期轮询；常驻期间靠手动检查或重启。
 //  - 初始化必须在 app ready + 窗口创建之后：ready 前检查会让事件无监听者而静默丢失。
 // ---------------------------------------------------------------------------
 
-/** 首次检查延迟：给首屏渲染让路，不拖慢启动感知。 */
+/**
+ * 首次检查延迟：给首屏渲染让路，不拖慢启动感知。
+ *
+ * <p>自动检查只发生在启动后这一次，不再有周期轮询。客户端常驻期间要获取新版本，
+ * 依赖用户重启、或设置页手动检查。</p>
+ */
 const FIRST_CHECK_DELAY_MS = 5_000
-/** 缺省检查间隔 4h；policy 可下发，客户端 clamp 到 [30min, 24h]。 */
-const CHECK_INTERVAL_DEFAULT_MS = 240 * 60_000
-const CHECK_INTERVAL_MIN_MS = 30 * 60_000
-const CHECK_INTERVAL_MAX_MS = 1440 * 60_000
-/** 自动检查失败后的退避重试序列（1min / 4min / 15min），用尽后等下个定时周期。 */
+/**
+ * 自动检查失败后的退避重试序列（1min / 4min / 15min）。
+ * 用尽后本次启动不再自动检查 —— 保留重试是为了扛住启动瞬间的断网，不是周期轮询。
+ */
 const RETRY_DELAYS_MS = [60_000, 240_000, 900_000]
 /** policy.json 拉取超时。 */
 const POLICY_TIMEOUT_MS = 5_000
@@ -92,9 +97,15 @@ let mandatory = false
  * `autoInstallOnAppQuit` 也保持关闭，避免用户直接关窗就把未校验的包装上。</p>
  */
 let artifactVerified = false
-let checkTimer: ReturnType<typeof setTimeout> | null = null
+/** 启动后的首次（也是唯一一次）自动检查定时器；用户先手动检查时会被取消。 */
+let firstCheckTimer: ReturnType<typeof setTimeout> | null = null
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let retryCount = 0
+/**
+ * 检查序号：每次 doCheck 自增，用来判定异步拉到的 policy 是否仍属于「当前这一轮检查」。
+ * 拉取 policy 期间若又发起了新一轮检查，旧结果必须丢弃，否则会用旧版本覆盖新状态。
+ */
+let checkSeq = 0
 /** electron-updater 的 error 事件不区分来源，用 currentSource 路由退避策略。 */
 let currentSource: CheckSource = 'auto'
 /** 防抖：checkForUpdates 进行中不重复触发。 */
@@ -248,37 +259,31 @@ async function fetchPolicy(baseUrl: string): Promise<UpdatePolicy | null> {
 // 检查 / 下载 / 安装
 // ---------------------------------------------------------------------------
 
-function scheduleNextCheck(delayMs?: number): void {
-  if (checkTimer) clearTimeout(checkTimer)
-  const fromPolicy = policy?.checkIntervalMinutes
-  const base =
-    delayMs ??
-    (fromPolicy
-      ? Math.min(
-          CHECK_INTERVAL_MAX_MS,
-          Math.max(CHECK_INTERVAL_MIN_MS, fromPolicy * 60_000)
-        )
-      : CHECK_INTERVAL_DEFAULT_MS)
-  checkTimer = setTimeout(() => void doCheck('auto'), base)
-  // 不 unref：主进程常驻，timer 挂着即可
+function clearRetryTimer(): void {
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
 }
 
 /**
- * 退避重试（仅自动检查）：1/4/15min，用尽后回落到常规周期。
+ * 退避重试（仅启动自动检查失败时）：1/4/15min。
  *
- * <p>关键：退避用尽**不等于**停止检查 —— 那时必须排下一次常规周期检查，
- * 否则一次连续失败就把自动更新永久停摆（L1：周期检查的每个终点都要续上下一次）。</p>
+ * <p>用尽后**停止本次启动的自动检查**，不再回落到周期轮询 —— 自动检查只在启动时发生一次。
+ * 用户仍可在设置页手动检查，或者下次启动再查。</p>
  */
 function scheduleRetry(): void {
   if (retryCount >= RETRY_DELAYS_MS.length) {
-    console.warn('[updater] 自动检查连续失败，回落到常规周期检查')
-    scheduleNextCheck()
+    console.warn('[updater] 启动检查重试用尽，本次启动不再自动检查（可在设置页手动检查）')
     return
   }
-  if (retryTimer) clearTimeout(retryTimer)
+  clearRetryTimer()
   const delay = RETRY_DELAYS_MS[retryCount]
   retryCount += 1
-  retryTimer = setTimeout(() => void doCheck('auto'), delay)
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    void doCheck('auto')
+  }, delay)
 }
 
 async function checkDiskSpace(neededBytes: number): Promise<boolean> {
@@ -293,21 +298,19 @@ async function checkDiskSpace(neededBytes: number): Promise<boolean> {
 async function doCheck(source: CheckSource): Promise<void> {
   if (!canUpdate() || checking) return
 
-  // 终态守卫：「已下载待安装」是终态。轮询回落到此态会广播 checking（随后拿到
-  // update-available），把 downloaded 覆盖成 checking/available —— 而 installNow 只在
-  // downloaded 态生效，于是「立即安装」被静默作废。下载中同理：重新检查会与进行中的
-  // 下载并发、重复拉同一版本。
-  // 守卫放在状态机入口，而不是在 scheduleNextCheck 里清定时器 —— 后者治标不治本。
-  if (status.phase === 'downloaded' || status.phase === 'downloading') {
-    // 仍要续上下一次：用户可能一直留着应用（既不安装也不忽略），
-    // 等他用「忽略此版本」把状态推回 up-to-date 后，下个周期必须照常检查。
-    scheduleNextCheck()
-    return
-  }
+  // 终态守卫：「已下载待安装」是终态。若此时再发起检查并广播 checking，会把
+  // downloaded 覆盖成 checking/available —— 而 installNow 只在 downloaded 态生效，
+  // 于是「立即安装」被静默作废。下载中同理：重新检查会与进行中的下载并发、重复拉同一版本。
+  if (status.phase === 'downloaded' || status.phase === 'downloading') return
 
   currentSource = source
   checking = true
-  retryCount = source === 'auto' ? retryCount : 0
+  // 手动检查代表用户接管：清掉启动检查的退避计时，并且从现在起重新计失败次数
+  if (source === 'manual') {
+    clearRetryTimer()
+    retryCount = 0
+  }
+  checkSeq += 1
   broadcast({ phase: 'checking' })
   try {
     await autoUpdater.checkForUpdates()
@@ -325,17 +328,14 @@ function handleUpdateAvailable(version: string, notes?: string): void {
   mandatory = policy ? cmpVersion(app.getVersion(), policy.minVersion) < 0 : false
 
   if (policy?.maintenance) {
-    console.warn('[updater] 服务端维护中，跳过本次提示，等下个周期再查')
+    console.warn('[updater] 服务端维护中，跳过本次提示')
     broadcast({ phase: 'up-to-date', version: app.getVersion() })
-    scheduleNextCheck()
     return
   }
 
   if (!mandatory && version === prefs.ignoredVersion) {
     // 可选更新且用户已忽略该版本：静默，不打扰（强制更新不受忽略影响）。
-    // 仍要续下一次周期检查 —— 「忽略这个版本」不等于「不要再看了」。
     broadcast({ phase: 'up-to-date', version: app.getVersion() })
-    scheduleNextCheck()
     return
   }
 
@@ -343,13 +343,9 @@ function handleUpdateAvailable(version: string, notes?: string): void {
   broadcast({ phase: 'available', version, mandatory, currentVersion: app.getVersion(), notes })
   if (mandatory) {
     // 强制：直接开始下载，不给「不更新」选项（§4.4）。
-    // 不排下一次周期检查：下载链路自己会产出进度/完成/失败事件，失败由 error 分支续期，
-    // 此处再排会与下载并发，重复拉同一版本。
     void startDownload()
-  } else {
-    // 可选：仅提示、等用户决定。仍须续下一次周期检查，否则一次可选更新就把自动检查断掉。
-    scheduleNextCheck()
   }
+  // 可选更新仅提示、等用户决定；自动检查在本次启动已经用完，不再排下一次。
 }
 
 /** 最近一次 update-available 的清单引用（取安装包 size 做磁盘预检用）。 */
@@ -371,14 +367,13 @@ async function startDownload(): Promise<void> {
   try {
     const size = lastUpdateInfo?.files?.[0]?.size
     if (typeof size === 'number' && !(await checkDiskSpace(size))) {
+      // 直接广播错误、不发 autoUpdater 'error' 事件 —— 这里没有可续的周期检查，
+      // 失败即终点；用户可手动重试，磁盘清理后下次启动也会再查。
       broadcast({
         phase: 'error',
         message: '磁盘空间不足，无法下载更新。请清理磁盘后重试。',
         retriable: true
       })
-      // 直接广播错误、不发 autoUpdater 'error' 事件 —— 若不在此续期，检查循环会就此停摆。
-      // 磁盘可能被清理，下一个周期仍有意义。
-      scheduleNextCheck()
       return
     }
     await autoUpdater.downloadUpdate()
@@ -530,12 +525,13 @@ export function initUpdater(): void {
   })
 
   autoUpdater.on('update-not-available', (info) => {
+    clearRetryTimer()
     retryCount = 0
     broadcast({ phase: 'up-to-date', version: info.version })
-    scheduleNextCheck()
   })
 
   autoUpdater.on('update-available', (info) => {
+    clearRetryTimer()
     retryCount = 0
     lastUpdateInfo = info as { files?: Array<{ size?: number }>; version: string }
     const baseUrl = resolveUpdateBaseUrl()
@@ -546,7 +542,14 @@ export function initUpdater(): void {
       handleUpdateAvailable(info.version, undefined)
       return
     }
+    // 用检查序号做闸门：拉 policy 是异步的（最长 5s），期间可能又发起一轮检查。
+    // 旧一轮的结果必须丢弃，否则会拿旧版本号广播 available，覆盖新一轮状态。
+    const seq = checkSeq
     void fetchPolicy(baseUrl).then((p) => {
+      if (seq !== checkSeq) {
+        console.warn('[updater] 丢弃过期的 policy 拉取结果（已有新一轮检查）')
+        return
+      }
       // 取不到有效策略（缺失 / 非 JSON / schema 不合法 / 验签不通过）时同样显式清空，
       // 语义是「本轮无策略 = 永不强推」，而不是沿用旧值。
       policy = p
@@ -592,8 +595,11 @@ export function initUpdater(): void {
     broadcast({ phase: 'error', message, retriable: duringDownload })
   })
 
-  // ready 后 5s 首查（不拖慢启动感知）
-  setTimeout(() => void doCheck('auto'), FIRST_CHECK_DELAY_MS)
+  // 启动后 5s 首查（不拖慢启动感知）—— 这是本次启动唯一的一次自动检查。
+  firstCheckTimer = setTimeout(() => {
+    firstCheckTimer = null
+    void doCheck('auto')
+  }, FIRST_CHECK_DELAY_MS)
 }
 
 // ---------------------------------------------------------------------------
@@ -601,11 +607,20 @@ export function initUpdater(): void {
 // ---------------------------------------------------------------------------
 
 export function manualCheck(): void {
+  // 用户在启动 5s 内先点了「检查更新」：取消随后的首次自动检查，避免连续查两次。
+  if (firstCheckTimer) {
+    clearTimeout(firstCheckTimer)
+    firstCheckTimer = null
+  }
+  // 手动检查接管本轮：停掉启动检查的退避计时，失败后由用户决定是否再试。
+  clearRetryTimer()
   void doCheck('manual')
 }
 
 export function manualDownload(): void {
   if (status.phase === 'available' || status.phase === 'error') {
+    // 用户主动点下载：失败不进入启动检查的退避序列，由用户决定何时重试。
+    currentSource = 'manual'
     void startDownload()
   }
   // 其余状态下调用是幂等 no-op（downloaded 重复点击交给 UI 禁用）
@@ -643,7 +658,7 @@ export function dismissVersion(version: string): void {
  * 联调模式…）不会自愈。没有这个出口，那条「更新失败」就会永久钉在侧栏底部 ——
  * 用户既修不好它，也关不掉它。</p>
  *
- * <p>只清显示，不改任何偏好：下次周期检查（或手动重查）仍会照常进行。</p>
+ * <p>只清显示，不改任何偏好：下次手动检查或下次启动的自动检查仍会照常进行。</p>
  */
 export function clearError(): void {
   if (status.phase === 'error') broadcast({ phase: 'idle' })

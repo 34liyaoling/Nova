@@ -13,9 +13,10 @@
 
 ## 0. 一句话结论
 
-客户端每 4 小时（启动 5 秒后先查一次）向静态更新源要两样东西：**`latest.yml`（有没有新版、包在哪）**
+客户端在启动 5 秒后检查一次（也可以在设置页手动检查）：向静态更新源要两样东西：**`latest.yml`（有没有新版、包在哪）**
 和 **`policy.json`（这个版是不是强制的、有没有公告）**；有新版就后台下载、下完用内置公钥验一遍安装包
-签名，通过才允许安装。发版就是一条命令把「包 + 两个清单」按固定顺序推上去，回滚就是把旧清单盖回去。
+签名，通过才允许安装。客户端常驻期间不再周期轮询——之后是否有更新，取决于用户重启或手动检查。
+发版就是一条命令把「包 + 两个清单」按固定顺序推上去，回滚就是把旧清单盖回去。
 
 ---
 
@@ -23,8 +24,8 @@
 
 ```
                         ┌──────────────────────────────────────────┐
-   ①启动 5s 后 / 每 4h   │  静态更新源（阿里云 ECS + nginx + HTTPS）  │
-   ②设置页手动点        │  /var/www/nova-updates/updates/win/stable │
+   ①启动 5s 后自动检查 │  静态更新源（阿里云 ECS + nginx + HTTPS）  │
+   ②设置页手动检查      │  /var/www/nova-updates/updates/win/stable │
                         │   ├─ latest.yml       (electron-updater)  │
    ┌─────────────┐      │   ├─ policy.json      (自研策略)          │
    │ Nova 客户端  │─────▶│   ├─ Nova-x.y.z-setup.exe                 │
@@ -96,17 +97,17 @@
 
 | 触发 | 时机 |
 |---|---|
-| 自动首查 | 启动后 **5 秒**（给首屏让路） |
-| 周期检查 | 默认 **4 小时**；`policy.checkIntervalMinutes` 可下发，客户端 clamp 到 **30 分钟 ~ 24 小时** |
+| 自动首查 | 启动后 **5 秒**（给首屏让路），每次启动只查一次 |
 | 手动 | 设置 → 软件更新 → 「检查更新」 |
 
 守卫（`doCheck` 入口）：
 
 - 正在检查（`checking` 标志）→ 直接返回，防抖；
-- 状态已是 `downloading` / `downloaded` → **不做检查**，只续下一次定时。
-  否则轮询会把「待安装」覆盖回 `checking/available`，导致「立即安装」按钮静默失效；
-- 自动检查失败 → 退避重试 **1min / 4min / 15min**，三次用尽后**回落到常规 4 小时周期**
-  （不会永久停摆）。
+- 状态已是 `downloading` / `downloaded` → **不做检查**，避免把「待安装」覆盖回
+  `checking/available`，导致「立即安装」按钮静默失效；
+- 自动检查失败 → 退避重试 **1min / 4min / 15min**；三次用尽后**停止本次启动的自动检查**
+  （不会回落到任何周期轮询），之后只能手动检查或下次启动再查；
+- 用户在启动 5 秒内先手动检查 → 取消随后的自动首查，避免连续查两次。
 
 ### 3.3 拉清单
 
@@ -140,16 +141,17 @@ dev 态 `dev-app-update.yml`。**换更新源 = 改 publish.url 后重新打包*
 `mandatory = 当前版本 < policy.minVersion`（逐段数字比较，无 semver 依赖）。
 判定顺序如下，**先判的优先**：
 
-1. **维护中**（`maintenance=true`）→ 推 `up-to-date`，本次不提示，排下次检查；
+1. **维护中**（`maintenance=true`）→ 推 `up-to-date`，本次不提示；
 2. **可选更新 + 用户已忽略该版本** → 推 `up-to-date`，静默；强制更新**不受忽略影响**；
 3. 否则推 `available`（带 `mandatory` 和 `notes = announcement.body`）；
-   - 强制 → **立刻自动下载**（不给「不更新」选项），不排下一次检查（下载链路自己会报进度/失败）；
-   - 可选 → 只提示，等用户点「立即更新」，同时排下一次检查。
+   - 强制 → **立刻自动下载**（不给「不更新」选项）；
+   - 可选 → 只提示，等用户点「立即更新」。自动检查在本次启动已经用完，不再排下一次。
 
 ### 3.6 下载
 
 - 开始前把 `artifactVerified` 归零、`autoInstallOnAppQuit` 关掉；
-- **磁盘预检**：安装包 size × 2 ≤ `userData` 可用空间，不足直接报错（`retriable: true`）并排下次检查；
+- **磁盘预检**：安装包 size × 2 ≤ `userData` 可用空间，不足直接报错（`retriable: true`），
+  用户可手动重试，或清理磁盘后下次启动再查；
 - 有 `.blockmap` 且服务器支持 Range（206）时走差量下载，否则自动退化为全量；
 - 进度事件 → `downloading`（percent / transferred / total）。
 
@@ -183,14 +185,14 @@ electron-updater 自己会用 `latest.yml` 里的 sha512 校验字节，但这�
 
 ```
 idle
- └─check→ checking
-            ├─无新版──────────→ up-to-date ──(定时/手动)→ checking
-            ├─维护中/已忽略────→ up-to-date ──(定时)────→ checking
+ └─启动 5s / 手动→ checking
+            ├─无新版──────────→ up-to-date ──(下次启动/手动)→ checking
+            ├─维护中/已忽略────→ up-to-date ──(下次启动/手动)→ checking
             ├─可选更新────────→ available ──用户点下载→ downloading
             ├─强制更新────────→ available(mandatory) ──自动→ downloading
             ├─下载完成+验签通过→ downloaded ──安装→ 退出并重启
-            └─出错───────────→ error ──自动退避 1/4/15min→ checking
-                                     └─手动检查出错：只报错，不重试 → idle
+            └─出错───────────→ error ──启动检查按退避 1/4/15min→ checking
+                                     └─退避用尽/手动检查出错：只报错，等手动或下次启动
 ```
 
 `UpdateStatus` 类型定义在 `src/shared/update.ts`，主进程 → 渲染层单向推送，
@@ -236,13 +238,13 @@ channel = `updater:status`；渲染层的动作（check / download / install / d
 
 | 现象 | 原因 | 客户端行为 | 自愈 |
 |---|---|---|---|
-| 检查更新一直失败 | DNS / 断网 / 源站 5xx | `error(retriable:true)` | 1/4/15min 退避，之后回 4h 周期 |
-| 手动检查失败 | 同上 | `error(retriable:false)` → `idle` | 用户自己再点 |
-| 磁盘空间不足 | 剩余 < 包大小×2 | 直接报错，不下载 | 下个周期重试 |
-| 下载中断 | 网络 / Range 不支持 | `error` + 退避 | 下次重下；差量退化全量 |
+| 启动检查失败 | DNS / 断网 / 源站 5xx | `error(retriable:true)` | 1/4/15min 退避，用尽即停 |
+| 手动检查失败 | 同上 | `error(retriable:false)` | 用户自己再点 |
+| 磁盘空间不足 | 剩余 < 包大小×2 | 直接报错，不下载 | 手动重试，或下次启动 |
+| 下载中断 | 网络 / Range 不支持 | `error` + 退避 | 手动重试；差量退化全量 |
 | 检查到新版但装不上 | 缺 `.sig` / 签名不匹配 / 包被换 | 删除安装包 + `error(不可重试)` | **只能官网手动下载** |
 | 用户反复看到同一版 | `ignoredVersion` 未写入（只读目录） | 下次启动再提示 | 可接受，无副作用 |
-| 策略文件损坏 | 部署错误 | 按「无策略」处理：不强推不遮罩 | 修好文件后下个周期自愈 |
+| 策略文件损坏 | 部署错误 | 按「无策略」处理：不强推不遮罩 | 手动检查或下次启动 |
 | 强制更新期间关窗 | 用户主动 | 放弃本次升级 | 下次启动重新进遮罩 |
 
 ---
@@ -295,6 +297,10 @@ node scripts/release.mjs --note "修复：xxx；优化：yyy"
 一期没有灰度通道，用发布节奏代替：
 **先传包并验证可下载（外部无感知）→ 再切 latest.yml 放量**。
 脚本已经把这两步拆成 5/6 两段，手动介入时照这个顺序即可。
+
+> ⚠️ 客户端只在启动时检查一次更新（没有周期轮询），所以「放量」实际取决于用户重启客户端。
+> 切完 `latest.yml` 不等于所有在线用户都会在短时间内看到更新，发版公告与强制线的到达时间要按
+> 「用户下次启动」来估算。
 
 ---
 
@@ -357,8 +363,8 @@ curl -s https://dl.thenova.fun/updates/win/stable/latest.yml | head -3
 | 项 | 值 | 位置 |
 |---|---|---|
 | 首查延迟 | 5s | `updater.ts` `FIRST_CHECK_DELAY_MS` |
-| 默认检查间隔 | 4h（clamp 30min~24h） | `CHECK_INTERVAL_*` |
-| 退避序列 | 1min / 4min / 15min，共 3 次 | `RETRY_DELAYS_MS` |
+| 默认检查间隔 | **无周期**（仅启动一次） | `updater.ts` |
+| 退避序列 | 1min / 4min / 15min，共 3 次，用尽即停 | `RETRY_DELAYS_MS` |
 | policy 拉取超时 | 5s | `POLICY_TIMEOUT_MS` |
 | 安装包签名拉取超时 | 8s | `ARTIFACT_SIG_TIMEOUT_MS` |
 | 磁盘预检系数 | 包大小 × 2 | `DISK_SPACE_FACTOR` |
@@ -389,6 +395,8 @@ curl -s https://dl.thenova.fun/updates/win/stable/latest.yml | head -3
    但和「强制=不可退出」的直觉不一致，改动前先想清楚。
 7. **会话宽限与设计表述不同**：设计写「遮罩在会话空闲时才接管」，实现是遮罩立即全屏、
    只挡新输入、不打断正在生成的回复（`MandatoryUpdateOverlay` 注释已按实现更新）。
+8. **设计文档仍按周期检查描述**：`UPDATE_SYSTEM_DESIGN_20261013.md` §4 写的是 4 小时周期与
+   `checkIntervalMinutes`；实现已改为「仅启动后检查一次」，该字段客户端已忽略（仅保留契约兼容）。
 
 ---
 

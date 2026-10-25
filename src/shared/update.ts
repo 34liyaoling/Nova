@@ -8,9 +8,9 @@
  * 更新状态机的事件负载（主进程 → 渲染层单向推送，channel = `updater:status`）。
  *
  * 状态流转：
- *   idle → checking → up-to-date（回到 idle 语义）
+ *   idle → checking → up-to-date（回到 idle 语义，仅菜单手动检查或下次启动会再查）
  *                    → available → downloading → downloaded →（用户/自动安装后退出）
- *                    → error（自动检查路径按退避重试，回到 checking）
+ *                    → error（启动自动检查路径按退避重试，回到 checking；手动检查只报错）
  *
  * `mandatory` 为 true 时渲染层必须接管 UI（不可关闭的全屏遮罩），见 §4.4 强制更新。
  */
@@ -59,7 +59,10 @@ export interface UpdatePolicy {
   minVersion: string
   /** true = 服务端维护中：暂停自动检查并提示稍后再试（不强推、不报错轰炸）。 */
   maintenance?: boolean
-  /** 检查间隔（分钟），客户端 clamp 到 [30, 1440]，缺省 240。 */
+  /**
+   * 检查间隔（分钟）。**已废弃**：客户端改为只在启动后检查一次，不再按该字段排周期。
+   * 字段保留是为了兼容服务端仍在下发的 policy.json；未知/多余字段不影响解析。
+   */
   checkIntervalMinutes?: number
   /** 全局公告，按 id 去重展示一次；null = 无公告。 */
   announcement?: {
