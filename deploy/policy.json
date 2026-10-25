@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.5",
+  "latestVersion": "1.0.7",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.5",
-    "title": "1.0.5 版本发布",
-    "body": "新增：文件权限拆成「文件访问 × 审批强度」两维，支持规则表与已授权撤销；子代理卡片可折叠/中断，并支持回放已结束回合；应用私有运行时，首次用到时自动引导 Python；更新提示升级为卡片。修复：越界授权不再放大到整个工作目录（改为「目标目录 + 操作类型」）；文件变更按用户消息归属并做双重对账；流式气泡落库后解除定格；设置弹窗滚动与尺寸问题；审批超时改由服务端下发。",
-    "url": "https://www.thenova.fun/release-notes/1.0.5"
+    "id": "rel-1.0.7",
+    "title": "1.0.7 版本发布",
+    "body": "修复：更新卡片的 × 不再等于「永久忽略该版本」（改为本次会话内稍后提醒）；已忽略的版本不再谎报「已是最新版本」，设置页如实展示「发现新版本 X（已忽略）」并提供「恢复提醒」出口。其余同 1.0.6。",
+    "url": "https://www.thenova.fun/release-notes/1.0.7"
   }
 }
