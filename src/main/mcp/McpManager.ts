@@ -9,6 +9,7 @@ import {
   sandboxBaseDir
 } from '../ipc/fileHandlers'
 import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/types'
+import { crashLog } from '../log'
 
 /** 配置里声明的单个 server。 */
 interface McpServerConfig {
@@ -27,8 +28,21 @@ interface McpServerConfig {
    * 只有让它"一眼可见"，模型才会用（否则会继续用 run_command 拼 findstr 硬凑）。
    */
   readOnlyTools?: string[]
-  /** 每分钟最大调用次数，防循环 / 盗刷；缺省 30。 */
+  /**
+   * 每分钟最大调用次数，防循环 / 盗刷；缺省 30。
+   * **跨会话、按 server 的全局额度**（第二层）；单个会话还有更严的会话级额度（见常量）。
+   */
   maxCallsPerMinute?: number
+  /**
+   * 单次工具调用硬超时（毫秒），缺省 25000（必须短于后端 30s 的工具等待窗口）。
+   * 截图、浏览器自动化这类本身耗时长的服务可调大，但不要超过后端等待窗口。
+   */
+  callTimeoutMs?: number
+  /**
+   * 同一 server 的并发调用上限，缺省 2。会拉起浏览器的服务（截图类）建议配 1：
+   * 并发只会让进程堆积更快，且超时后要整棵进程树一起回收。
+   */
+  maxConcurrent?: number
   /**
    * 是否经 shell 启动。缺省按命令形态推断（见 needsShell）：
    * Windows 上 `npx` 这类 `.cmd` 批处理必须走 shell，`uvx` 这类 `.exe` 不需要。
@@ -55,6 +69,55 @@ const PATH_ARG_KEYS = ['dir_path', 'file_path', 'path', 'basePath', 'root']
 const WRITE_NAME_PATTERN = /^(write|edit|replace|delete|create|move|rename|remove|patch|apply)/i
 
 /**
+ * 两层限流的窗口与默认额度，集中在此，避免口径散落。
+ *
+ * - 第一层「会话 × server」20 次/分钟：单个会话在一轮检索里会连续调用同一个服务，
+ *   20 次足够覆盖正常的 describe + 批量检索；再往上通常是模型陷入循环。
+ *   该层比全局额度低，让跑偏的会话先被本层拦下，而不是先把整个 server 的额度耗光、
+ *   牵连其它并发会话。
+ * - 第二层「跨会话、按 server」30 次/分钟（沿用配置项 maxCallsPerMinute 的默认值）：
+ *   本地 server 是单进程，并发与内存都有限，多个会话叠加时用更宽的总量兜底。
+ * - 两层都只在**放行时**计数：被拒绝的调用没有真正执行，不该继续消耗额度。
+ */
+const RATE_WINDOW_MS = 60_000
+const PER_CONVERSATION_MAX_CALLS_PER_MINUTE = 20
+const DEFAULT_MAX_CALLS_PER_MINUTE = 30
+
+/**
+ * 重建自愈策略（「超时杀树 → 重建」的第二段）。
+ *
+ * - 首次失败后固定退避 1.5s 再试一次：瞬时抖动（spawn 慢、握手偶发超时）不该直接
+ *   把服务打成不可用；
+ * - 两次都失败才落终态；之后**冷却 30s** 允许下一次调用再触发一轮重建，
+ *   这样用户不必重启客户端；
+ * - 每次运行最多自动恢复 3 次（成功也不清零）：防止 server 本身持续坏掉时
+ *   变成无限重建。超过上限只返回带原因的失败，提示重启客户端。
+ */
+const RESTART_ATTEMPTS = 2
+const RESTART_BACKOFF_MS = 1_500
+const RECOVER_COOLDOWN_MS = 30_000
+const MAX_AUTO_RECOVERIES = 3
+
+/**
+ * 冷却再试的判定（纯函数，便于单测）。
+ *
+ * @param failedAt 上次落终态的时刻（null = 没失败过，不触发）
+ * @param now 当前时刻
+ * @param autoRecoveries 本次运行已触发的自动恢复次数
+ */
+export function shouldAttemptRecovery(
+  failedAt: number | null,
+  now: number,
+  autoRecoveries: number,
+  cooldownMs: number = RECOVER_COOLDOWN_MS,
+  maxRecoveries: number = MAX_AUTO_RECOVERIES
+): boolean {
+  if (failedAt === null) return false
+  if (autoRecoveries >= maxRecoveries) return false
+  return now - failedAt >= cooldownMs
+}
+
+/**
  * 默认配置：开箱接入两个 server，并**写入磁盘**供用户编辑。
  * - windows：桌面控制（需本机已装 uv + Python 3.13+）→ 走 describe/call（工具多且含写/危险操作）
  * - codesearch：只读检索（grep/glob）→ **直出**为 mcp_ro__*，补齐我们缺的检索能力
@@ -64,7 +127,14 @@ const WRITE_NAME_PATTERN = /^(write|edit|replace|delete|create|move|rename|remov
 function defaultConfig(): McpConfig {
   return {
     servers: {
-      windows: { command: 'uvx', args: ['windows-mcp', 'serve'], enabled: true },
+      // callTimeoutMs 收紧到 60s：截图/浏览器类调用本来几秒就该返回，默认的 600s
+      // 会让一次假死拖住一个工具调用 10 分钟（并占满 process 池）。
+      windows: {
+        command: 'uvx',
+        args: ['windows-mcp', 'serve'],
+        enabled: true,
+        callTimeoutMs: 60_000
+      },
       codesearch: {
         command: 'npx',
         args: ['-y', 'code-tools-mcp@1.1.1'],
@@ -128,14 +198,45 @@ export class McpManager {
     string,
     { server: string; kind: 'describe' | 'call' | 'direct'; tool?: string }
   >()
-  /** 调用的时间戳（滚动窗口限流）。 */
-  private readonly callTimes: number[] = []
+  /**
+   * 每个 server 各自的调用时间戳（滚动窗口限流）。key = server 名。
+   *
+   * 第二层「跨会话、按 server」：必须按 server 分开——旧实现是一个全局数组，
+   * 所有 server 共用一个额度，新增一个高频 server 会把其它 server 的额度抢光。
+   */
+  private readonly callTimes = new Map<string, number[]>()
+  /**
+   * 每个「会话 × server」的调用时间戳。key = `${conversationId}#${server}`。
+   *
+   * 第一层「会话级」：单个会话不能独占某个 server 的全局额度。没有会话上下文时
+   * **不建条目**（跳过第一层），否则 undefined 会成为常驻 key，Map 只增不减。
+   */
+  private readonly sessionCallTimes = new Map<string, number[]>()
+  /** 正在重建中的 server：防止超时回调并发触发多次重建。 */
+  private readonly restarting = new Set<string>()
   /**
    * 已推给 server 的会话根：规范化键 → 原始绝对路径。MCP Roots 协议只在根**变化**
    * 时才需要一次往返，这里就是那份「server 已经知道的根」清单。
    */
   private readonly knownRoots = new Map<string, string>()
+  /**
+   * 每个 server 已触发的「冷却再试」次数。只在 start()（应用启动）清空，
+   * 重建成功也不清零 —— 上限约束的是「同一运行内的自动恢复」，不是「连续失败」。
+   */
+  private readonly autoRecoveries = new Map<string, number>()
   private status: McpStatusInfo['status'] = 'stopped'
+  /** 取当前时间（毫秒）。抽成可替换的时钟只为让滑动窗口过期逻辑可测，默认 Date.now。 */
+  private readonly now: () => number
+  /** 重试退避的等待实现。抽成可替换只为让单测不必真的等 1.5s。 */
+  private readonly sleep: (ms: number) => Promise<void>
+
+  constructor(
+    now: () => number = Date.now,
+    sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  ) {
+    this.now = now
+    this.sleep = sleep
+  }
 
   /** 配置文件路径：<userData>/mcp.json。 */
   private configPath(): string {
@@ -185,6 +286,31 @@ export class McpManager {
     }
   }
 
+  /** 按配置为一个 server 构造客户端（不启动）。 */
+  private newClient(serverName: string, cfg: McpServerConfig): McpClient {
+    const resolved = this.resolveCommand(cfg.command)
+    return new McpClient(
+      resolved,
+      cfg.args ?? [],
+      serverName,
+      this.needsShell(resolved, cfg.shell),
+      // 子进程起始目录固定为沙箱基目录：相对路径不再落到 Electron 进程 cwd。
+      sandboxBaseDir(),
+      // MCP Roots 协议：server 问「允许读哪些目录」时按当前会话根回答。
+      () => this.currentRoots(),
+      {
+        callTimeoutMs: cfg.callTimeoutMs,
+        maxConcurrent: cfg.maxConcurrent,
+        // 超时后客户端已自行杀掉进程树，这里负责把它重建回来，
+        // 使下一次调用面对的是一个干净的 server，而不是半死进程。
+        onUnhealthy: (reason) => {
+          console.warn(`[mcp:${serverName}] 判定不可用（${reason}），开始重建`)
+          void this.restartServer(serverName)
+        }
+      }
+    )
+  }
+
   /** 启动全部启用的 server，建立目录并生成工具；幂等，失败只降级。 */
   async start(): Promise<void> {
     if (this.status === 'starting' || this.status === 'ready') return
@@ -195,21 +321,13 @@ export class McpManager {
     this.serverConfig.clear()
     // 新建的子进程不知道任何会话根：清单清零，等首次调用时按需重推（见 ensureRoots）。
     this.knownRoots.clear()
+    // 自动恢复额度的唯一重置点：每次客户端运行重新给 3 次（见 shouldAttemptRecovery）。
+    this.autoRecoveries.clear()
     const allTools: McpToolInfo[] = []
 
     for (const [serverName, cfg] of Object.entries(config.servers)) {
       if (!cfg || cfg.enabled === false || !cfg.command) continue
-      const resolved = this.resolveCommand(cfg.command)
-      const client = new McpClient(
-        resolved,
-        cfg.args ?? [],
-        serverName,
-        this.needsShell(resolved, cfg.shell),
-        // 子进程起始目录固定为沙箱基目录：相对路径不再落到 Electron 进程 cwd。
-        sandboxBaseDir(),
-        // MCP Roots 协议：server 问「允许读哪些目录」时按当前会话根回答。
-        () => this.currentRoots()
-      )
+      const client = this.newClient(serverName, cfg)
       try {
         await client.start()
         const defs = await client.listTools()
@@ -229,6 +347,79 @@ export class McpManager {
 
     this.tools = allTools
     this.status = allTools.length > 0 ? 'ready' : 'error'
+  }
+
+  /**
+   * 重建某个 server（超时杀树后调用）。
+   *
+   * 只重建这一个：其它 server 与已有会话不受影响。复用**同一个 client 对象**
+   * 原地重启：重建期间该 client 的调用会排队等待，重建成功后进入「半开」，
+   * 只放第一个调用作为探测（10s 超时）；探测通过才恢复就绪。重建失败则保持
+   * 「该服务不可用」，上层调用会得到明确文案，而不是继续打到死进程上。
+   *
+   * 自愈：首次失败后按 {@link RESTART_BACKOFF_MS} 退避重试一次，两次都失败才落终态；
+   * 每次尝试开头都重新 `beginRestart()`，确保上一轮「半启动」的进程被回收。
+   */
+  private async restartServer(serverName: string): Promise<void> {
+    if (this.restarting.has(serverName) || this.status === 'stopped') return
+    const cfg = this.serverConfig.get(serverName)
+    if (!cfg) return
+    const client = this.clients.get(serverName)
+    if (!client) return
+    this.restarting.add(serverName)
+    let reason = ''
+    try {
+      for (let attempt = 1; attempt <= RESTART_ATTEMPTS; attempt++) {
+        if (attempt > 1) await this.sleep(RESTART_BACKOFF_MS)
+        // 丢弃旧进程并进入「重建中」：等待中的调用不会复用旧 child。
+        client.beginRestart()
+        const startedAt = this.now()
+        let initMs = 0
+        let toolsMs = 0
+        try {
+          await client.start()
+          initMs = this.now() - startedAt
+          const toolsStartedAt = this.now()
+          const defs = await client.listTools()
+          toolsMs = this.now() - toolsStartedAt
+          this.catalog.set(serverName, defs)
+          this.rebuildTools()
+          // 新进程不知道任何会话根：下次调用时重新推一遍。
+          this.knownRoots.clear()
+          // 不立即放开：进入半开，首个调用作为探测。
+          client.finishRestart()
+          crashLog(
+            `[mcp:${serverName}] rebuild attempt=${attempt} ok=true initMs=${initMs} toolsMs=${toolsMs} tools=${defs.length}`
+          )
+          console.warn(`[mcp:${serverName}] 已重建完成（子工具 ${defs.length} 个），等待半开探测`)
+          reason = ''
+          break
+        } catch (e) {
+          reason = e instanceof Error ? e.message : String(e)
+          crashLog(
+            `[mcp:${serverName}] rebuild attempt=${attempt} ok=false initMs=${initMs} toolsMs=${toolsMs} reason=${reason}` +
+              (client.stderrTailText?.trim() ? `\n${client.stderrTailText.trim()}` : '')
+          )
+          console.warn(`[mcp:${serverName}] 重建失败（第 ${attempt}/${RESTART_ATTEMPTS} 次）：`, reason)
+        }
+      }
+      if (reason) client.markRestartFailed(reason)
+    } finally {
+      // 兜底：任何路径都不能停在 restarting，否则后续调用每次白等 3 秒才收到「正在重建」。
+      if (client.state === 'restarting') client.markRestartFailed('重建未完成（兜底）')
+      this.restarting.delete(serverName)
+    }
+  }
+
+  /** 按当前 catalog 重算暴露面（重建后调用；工具名由 server 与工具名决定，保持稳定）。 */
+  private rebuildTools(): void {
+    const all: McpToolInfo[] = []
+    for (const [serverName, defs] of Array.from(this.catalog)) {
+      const cfg = this.serverConfig.get(serverName)
+      if (cfg) all.push(...this.buildTools(serverName, defs, cfg))
+    }
+    this.tools = all
+    this.status = all.length > 0 ? 'ready' : 'error'
   }
 
   /** 为一个 server 组织暴露面：只读直出 + （如有剩余）describe/call。 */
@@ -527,7 +718,7 @@ export class McpManager {
     return this.invoke(server, toolName, args, cfg, conversationId)
   }
 
-  /** 限流 → 执行 → 审计（唯一出口，两条路径共用）。 */
+  /** 限流（会话级 → 全局级）→ 执行 → 审计（唯一出口，两条路径共用）。 */
   private async invoke(
     server: string,
     toolName: string,
@@ -538,15 +729,44 @@ export class McpManager {
     const client = this.clients.get(server)
     if (!client) return { success: false, error: `MCP server 不可用：${server}` }
 
-    const maxPerMin = cfg?.maxCallsPerMinute ?? 30
-    const now = Date.now()
-    while (this.callTimes.length > 0 && now - this.callTimes[0] > 60_000) this.callTimes.shift()
-    if (this.callTimes.length >= maxPerMin) {
-      return { success: false, error: `MCP 调用过于频繁（>${maxPerMin}/分钟），已拒绝` }
-    }
-    this.callTimes.push(now)
+    // 终态 + 已过冷却期：异步再试一轮重建，本次调用立即返回可读提示（不阻塞等待）。
+    const recovering = this.maybeScheduleRecovery(server, client)
+    if (recovering) return { success: false, error: recovering }
 
-    const start = Date.now()
+    const now = this.now()
+    const maxPerMin = cfg?.maxCallsPerMinute ?? DEFAULT_MAX_CALLS_PER_MINUTE
+
+    // 第一层：会话 × server。没有会话上下文时跳过（绝不拿 undefined 当 key）。
+    const sessionKey = sessionServerKey(conversationId, server)
+    let sessionTimes: number[] | null = null
+    if (sessionKey !== null) {
+      sessionTimes = this.windowTimes(this.sessionCallTimes, sessionKey, now)
+      if (sessionTimes.length >= PER_CONVERSATION_MAX_CALLS_PER_MINUTE) {
+        return {
+          success: false,
+          error: `该会话对 ${server} 服务的调用过于频繁（每分钟上限 ${PER_CONVERSATION_MAX_CALLS_PER_MINUTE} 次），本次未执行`
+        }
+      }
+    }
+
+    // 第二层：跨会话、按 server 的总量。
+    const serverTimes = this.windowTimes(this.callTimes, server, now)
+    if (serverTimes.length >= maxPerMin) {
+      return {
+        success: false,
+        error: `${server} 服务整体调用过于频繁（每分钟上限 ${maxPerMin} 次），本次未执行`
+      }
+    }
+
+    // 两层都放行才计数：被拒绝的调用没有真正执行，不计入任何一层。
+    if (sessionKey !== null && sessionTimes) {
+      sessionTimes.push(now)
+      this.sessionCallTimes.set(sessionKey, sessionTimes)
+    }
+    serverTimes.push(now)
+    this.callTimes.set(server, serverTimes)
+
+    const start = now
     try {
       const r = await client.callTool(toolName, args, conversationId)
       // 审计：记到 resolved 子工具粒度；只记参数键，不记值（避免泄露敏感内容）。
@@ -558,6 +778,51 @@ export class McpManager {
       console.warn(`[mcp:${server}] ${toolName} 失败:`, e instanceof Error ? e.message : e)
       return { success: false, error: e instanceof Error ? e.message : String(e) }
     }
+  }
+
+  /**
+   * 冷却再试：服务处于失败终态、距上次失败已过冷却期、且本次运行额度未用尽时，
+   * 后台发起一轮重建，并让本次调用立即以可读提示返回。
+   *
+   * 为什么不在调用里等重建：重建要 spawn 进程 + 握手 + 拉目录，动辄数秒；把工具调用
+   * 挂在这里等于用一个 3 秒的假超时换来一次必然失败。异步触发 + 明确提示，模型下次
+   * 调用就能经半开探测恢复正常。
+   *
+   * @returns 非空 = 本次调用应直接返回的提示文案
+   */
+  private maybeScheduleRecovery(server: string, client: McpClient): string | null {
+    if (client.state !== 'failed') return null
+    const failedAt = client.failedAt
+    if (failedAt === null) return null
+    const used = this.autoRecoveries.get(server) ?? 0
+    const now = this.now()
+    if (!shouldAttemptRecovery(failedAt, now, used)) {
+      // 额度用尽：不再自动重建，明确告知用户手动恢复的办法，而不是让他反复重试。
+      if (used >= MAX_AUTO_RECOVERIES) {
+        return `MCP 服务「${server}」重建失败：${client.failureReason}（本次运行已自动恢复 ${used} 次，请重启客户端恢复）`
+      }
+      return null
+    }
+    this.autoRecoveries.set(server, used + 1)
+    crashLog(
+      `[mcp:${server}] auto-recover attempt=${used + 1}/${MAX_AUTO_RECOVERIES} sinceFailureMs=${now - failedAt} reason=${client.failureReason}`
+    )
+    console.warn(
+      `[mcp:${server}] 失败已过冷却期，自动再试一轮重建（第 ${used + 1}/${MAX_AUTO_RECOVERIES} 次）`
+    )
+    void this.restartServer(server)
+    return `MCP 服务「${server}」正在尝试恢复，请稍后重试`
+  }
+
+  /**
+   * 滚动窗口取数：丢掉 60 秒之前的条目；数组清空后从 Map 删除，避免长跑内存泄漏。
+   * 返回的数组与 Map 中是同一引用（未被删除时），追加后需 set 回去。
+   */
+  private windowTimes(store: Map<string, number[]>, key: string, now: number): number[] {
+    const times = store.get(key) ?? []
+    while (times.length > 0 && now - times[0] > RATE_WINDOW_MS) times.shift()
+    if (times.length === 0) store.delete(key)
+    return times
   }
 
   /** 策略匹配：deny 命中即拒；配了 allow 则必须命中 allow。默认（未配置）放行。 */
@@ -592,11 +857,24 @@ export class McpManager {
     this.catalog.clear()
     this.serverConfig.clear()
     this.route.clear()
+    this.callTimes.clear()
+    this.sessionCallTimes.clear()
     // 子进程走了，根也随之失效：下次 start 起来的新 server 需要重新推一遍。
     this.knownRoots.clear()
     this.tools = []
     this.status = 'stopped'
   }
+}
+
+/**
+ * 第一层限流的键：`${conversationId}#${server}`。
+ * 会话 id 缺失 / 为空时返回 null（= 跳过第一层），绝不把 undefined 建成常驻条目。
+ */
+function sessionServerKey(conversationId: number | undefined, server: string): string | null {
+  const raw = conversationId as unknown
+  if (raw === undefined || raw === null) return null
+  if (typeof raw === 'string' && raw.trim() === '') return null
+  return `${String(raw)}#${server}`
 }
 
 /** 返回 schema 中声明的第一个"路径类"参数名；没有则返回 undefined（= 无法施加根约束）。 */

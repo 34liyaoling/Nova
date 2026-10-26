@@ -91,7 +91,7 @@ function ToastRow({
         if (leaving) onRemove(toast.id)
       }}
       className={cn(
-        'flex items-center gap-3 rounded-lg border px-4 py-3 shadow-elevation-3',
+        'flex max-w-[min(560px,calc(100vw-3rem))] items-center gap-3 rounded-lg border px-4 py-3 shadow-elevation-3',
         leaving ? 'motion-toast-out' : 'motion-toast-in',
         config.border
       )}
@@ -129,12 +129,17 @@ export function ToastContainer() {
   }, [])
 
   return (
+    // 顶部水平居中：提示是「全局反馈」，不该固定在某个角落——右上角会盖住右栏
+    // （产物汇总）的标题与操作，左下角又贴着侧栏用户菜单。居中后与页面主叙事
+    // 轴对齐，多条叠放时也保持一条中线，不会左右摇摆。
     <div
       aria-live="polite"
-      className="fixed right-4 top-4 z-50 flex flex-col gap-2"
+      className="pointer-events-none fixed left-1/2 top-4 z-50 flex -translate-x-1/2 flex-col items-center gap-2"
     >
       {toasts.map((toast) => (
-        <ToastRow key={toast.id} toast={toast} onRemove={removeToast} />
+        <div key={toast.id} className="pointer-events-auto">
+          <ToastRow toast={toast} onRemove={removeToast} />
+        </div>
       ))}
     </div>
   )

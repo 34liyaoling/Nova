@@ -1,5 +1,6 @@
 import type { ToolExecutionResult } from '@shared/types'
 import { isMcpTool } from '@/services/mcp'
+import { tryAcquire } from '@/services/toolAdmission'
 
 // Note: `window.nova` is typed globally by src/preload/index.d.ts
 // (interface NovaAPI). The preload exposes it via contextBridge when
@@ -40,53 +41,75 @@ export async function executeTool(
   }
 
   if (window.nova?.isElectron) {
-    // LLM 可能用 path / dirPath / filePath 等不同 key 表达路径，统一兼容取第一个非空。
-    const pathArg = (): string | undefined => {
-      const v = args?.path ?? args?.dirPath ?? args?.filePath
-      return typeof v === 'string' && v.trim() ? v : undefined
+    // 准入闸门：按资源类别分池限流（process：MCP / run_command，local：文件操作）。
+    // 拿不到名额时返回失败结果（**不抛异常**）——上游会把它当作工具结果回灌给模型，
+    // 回合继续；release 在 finally 中归还，避免异常路径泄漏名额。
+    const admission = tryAcquire(toolName, conversationId)
+    if (!admission.ok) {
+      return { success: false, error: admission.error }
     }
 
-    // MCP 工具：由主进程的 MCP 客户端执行（连接本地 server），前端只做转发、不做决策。
-    // conversationId 供只读工具做沙箱根约束。
-    if (isMcpTool(toolName)) {
-      const res = await window.nova.mcp.callTool(toolName, args, conversationId)
-      return res.success
-        ? { success: true, data: res.data ?? '' }
-        : { success: false, error: res.error ?? 'MCP 工具执行失败' }
-    }
+    try {
+      // LLM 可能用 path / dirPath / filePath 等不同 key 表达路径，统一兼容取第一个非空。
+      const pathArg = (): string | undefined => {
+        const v = args?.path ?? args?.dirPath ?? args?.filePath
+        return typeof v === 'string' && v.trim() ? v : undefined
+      }
 
-    switch (toolName) {
-      case 'read_file':
-        return await window.nova.readFile(pathArg() ?? '', conversationId)
-      case 'write_file':
-        return await window.nova.writeFile(
-          pathArg() ?? '',
-          (args?.content as string) ?? '',
-          conversationId
-        )
-      case 'edit_file':
-        return await window.nova.editFile(
-          pathArg() ?? '',
-          (args?.oldText as string) ?? '',
-          (args?.newText as string) ?? '',
-          conversationId
-        )
-      case 'run_command':
-        return await window.nova.runCommand(
-          (args?.command as string) ?? '',
-          args?.cwd as string | undefined,
-          conversationId
-        )
-      case 'list_directory':
-        return await window.nova.listDirectory(pathArg() ?? '', conversationId)
-      case 'run_skill':
-        return await window.nova.runSkill(
-          (args?.name as string) ?? '',
-          (args?.file as string) ?? undefined,
-          conversationId
-        )
-      default:
-        return { success: false, error: `Unknown tool: ${toolName}` }
+      // MCP 工具：由主进程的 MCP 客户端执行（连接本地 server），前端只做转发、不做决策。
+      // conversationId 供只读工具做沙箱根约束。
+      if (isMcpTool(toolName)) {
+        const res = await window.nova.mcp.callTool(toolName, args, conversationId)
+        return res.success
+          ? { success: true, data: res.data ?? '' }
+          : { success: false, error: res.error ?? 'MCP 工具执行失败' }
+      }
+
+      switch (toolName) {
+        case 'read_file':
+          return await window.nova.readFile(pathArg() ?? '', conversationId)
+        case 'write_file':
+          return await window.nova.writeFile(
+            pathArg() ?? '',
+            (args?.content as string) ?? '',
+            conversationId
+          )
+        case 'edit_file':
+          return await window.nova.editFile(
+            pathArg() ?? '',
+            (args?.oldText as string) ?? '',
+            (args?.newText as string) ?? '',
+            conversationId
+          )
+        case 'run_command':
+          return await window.nova.runCommand(
+            (args?.command as string) ?? '',
+            args?.cwd as string | undefined,
+            conversationId,
+            typeof args?.timeoutMs === 'number' ? args.timeoutMs : undefined,
+            args?.background === true
+          )
+        case 'get_task_output':
+          return await window.nova.getTaskOutput(
+            (args?.taskId as string) ?? '',
+            typeof args?.waitMs === 'number' ? args.waitMs : undefined,
+            typeof args?.cursor === 'number' ? args.cursor : undefined
+          )
+        case 'kill_task':
+          return await window.nova.killTask((args?.taskId as string) ?? '')
+        case 'list_directory':
+          return await window.nova.listDirectory(pathArg() ?? '', conversationId)
+        case 'run_skill':
+          return await window.nova.runSkill(
+            (args?.name as string) ?? '',
+            (args?.file as string) ?? undefined,
+            conversationId
+          )
+        default:
+          return { success: false, error: `Unknown tool: ${toolName}` }
+      }
+    } finally {
+      admission.release()
     }
   }
 

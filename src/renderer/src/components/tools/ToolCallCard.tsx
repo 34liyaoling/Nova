@@ -36,6 +36,8 @@ const TOOL_LABEL_MAP: Record<string, string> = {
   write_file: '写入文件',
   edit_file: '编辑文件',
   run_command: '执行命令',
+  get_task_output: '查询任务输出',
+  kill_task: '终止后台任务',
   list_directory: '列出目录',
   delete_file: '删除文件',
   search_files: '搜索文件',
@@ -168,13 +170,32 @@ function buildResultSummary(
   if (!raw || raw.trim().length === 0) return {}
   const text = raw.trim()
 
-  // run_command returns JSON { stdout, stderr, exitCode, hint? }.
+  // run_command returns JSON { status, stdout, stderr, exitCode, hint?, taskId? }.
   try {
     const obj = JSON.parse(text)
     if (obj && typeof obj === 'object') {
-      const exitKey = 'exitCode' in obj ? String(obj.exitCode) : undefined
+      // 先看 status：转后台的任务 exitCode 是 null，若先按 exitCode 判断会被渲染成
+      // 「已失败 · 退出码 null」，而它其实只是「还在跑」。
+      const taskStatus = (obj as { status?: unknown }).status
       const stdoutLen =
         typeof obj.stdout === 'string' ? obj.stdout.trim().length : 0
+      if (taskStatus === 'running') {
+        return {
+          short:
+            stdoutLen > 0
+              ? `已转后台运行 · 输出 ${stdoutLen} 字符`
+              : '已转后台运行',
+          long: text
+        }
+      }
+      if (taskStatus === 'killed') {
+        return { short: '已终止', long: text }
+      }
+      if (taskStatus === 'timeout') {
+        return { short: '已超时终止', long: text }
+      }
+
+      const exitKey = 'exitCode' in obj ? String(obj.exitCode) : undefined
       // hint：主进程判定「缺运行时」后给的可执行建议。折叠行只放第一句
       // （完整建议在展开的原始结果里），否则一行塞不下。
       const hint =

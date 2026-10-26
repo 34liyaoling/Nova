@@ -24,7 +24,8 @@ test('background conversation tools must retain their own selected project', asy
     fs: { existsSync: () => false },
     electron: { app: { getPath: () => 'D:\\mock-userdata' },
       BrowserWindow: { fromWebContents: () => null }, dialog: {}, ipcMain: {} },
-    path: require('node:path'), os: require('node:os'), child_process: {},
+    path: require('node:path'), os: require('node:os'), crypto: require('node:crypto'),
+    child_process: {},
     // 按轮的文件快照：本测试只关心项目根绑定，快照侧给空实现（真实实现单独在
     // fileTurnSnapshots.ts，不参与本用例的路径解析）。
     './fileTurnSnapshots': {

@@ -76,12 +76,33 @@ const nova = {
   ): Promise<ToolExecutionResult> =>
     ipcRenderer.invoke('tool:edit-file', path, oldText, newText, conversationId),
 
+  /**
+   * 执行命令。
+   *
+   * <p>`timeoutMs` 是**同步等待**的上限（默认 120s，上限 600s），`background=true`
+   * 则立即返回 taskId。两者任一未传都不影响原有调用方式。</p>
+   */
   runCommand: (
     command: string,
     cwd?: string,
-    conversationId?: number
+    conversationId?: number,
+    timeoutMs?: number,
+    background?: boolean
   ): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('tool:run-command', command, cwd, conversationId),
+    ipcRenderer.invoke('tool:run-command', command, cwd, conversationId, timeoutMs, background),
+
+  /**
+   * 增量读取后台任务输出。
+   *
+   * <p>`waitMs` 到期无新增时返回快照（success=true），不是失败；`cursor` 传上次的
+   * `nextCursor` 就只拿增量。参数越界会被主进程钳制，不会报错。</p>
+   */
+  getTaskOutput: (taskId: string, waitMs?: number, cursor?: number): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('tool:get-task-output', taskId, waitMs, cursor),
+
+  /** 终止后台任务（按进程树）。 */
+  killTask: (taskId: string): Promise<ToolExecutionResult> =>
+    ipcRenderer.invoke('tool:kill-task', taskId),
 
   /**
    * 探测本机运行时（Python / Node / Java / Git），同时拿到可直接上行的环境事实块。
@@ -291,6 +312,10 @@ const nova = {
     projectPath?: string | null
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }> =>
     ipcRenderer.invoke('sandbox:set-session-workspace', conversationId, projectPath),
+
+  /** 「自动创建」目录根：未手选文件夹的会话共用；各会话仍在其中按 ID 隔离执行。 */
+  getAutoWorkspace: (): Promise<{ ok: boolean; path: string | null; error?: string }> =>
+    ipcRenderer.invoke('sandbox:get-auto-workspace'),
 
   getFileChanges: (conversationId: number): Promise<FileChangeSummary> =>
     ipcRenderer.invoke('tracking:get-file-changes', conversationId),
@@ -511,10 +536,10 @@ const nova = {
     /** 缩放：in / out / reset，返回新的缩放系数。 */
     zoom: (action: 'in' | 'out' | 'reset'): Promise<number> =>
       ipcRenderer.invoke('app:zoom', action),
-    /** 切换开发者工具。 */
-    toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggle-devtools'),
     /** 在系统文件管理器中打开日志目录（用户数据目录），返回错误串（空串表示成功）。 */
     openLogs: (): Promise<string> => ipcRenderer.invoke('app:open-logs'),
+    /** 在系统文件管理器中打开指定目录，返回错误串（空串表示成功）。 */
+    openPath: (path: string): Promise<string> => ipcRenderer.invoke('app:open-path', path),
     /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
     quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
     /** 关窗确认已接住：渲染层摆出确认框后调用，主进程据此撤掉 ACK 前的无响应兜底。 */
