@@ -123,7 +123,7 @@ export interface AgentRuntimeNode {
    * 变红并显示「出错」，用户会以为任务崩了。也不能继续停在 running —— 中断后
    * agent_end 永远不会再来，卡片会一直转圈，看起来像「卡住了」。</p>
    */
-  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'
+  status: 'queued' | 'running' | 'done' | 'incomplete' | 'error' | 'cancelled'
   summary?: string
   /**
    * 完整产出的 artifact 句柄（仅回放卡片有；流式期间后端要到结束时才落档）。
@@ -1162,6 +1162,16 @@ function createStreamCallbacks(
     onAgentEnd: (event: SSEEvent) => {
       const instanceId = event.agentInstanceId
       if (!instanceId) return
+      // 后端下发四态：done / incomplete / error / cancelled；旧后端无 status 字段时按 done 兜底。
+      const raw = (event.status ?? '').toLowerCase()
+      const status: AgentRuntimeNode['status'] =
+        raw === 'error'
+          ? 'error'
+          : raw === 'cancelled'
+            ? 'cancelled'
+            : raw === 'incomplete'
+              ? 'incomplete'
+              : 'done'
       set((state) => {
         const run = state.runs[conversationId] ?? EMPTY_RUN
         const node = run.agentMap[instanceId]
@@ -1169,7 +1179,7 @@ function createStreamCallbacks(
         return withRun(state, conversationId, {
           agentMap: {
             ...run.agentMap,
-            [instanceId]: { ...node, status: 'done', summary: event.summary },
+            [instanceId]: { ...node, status, summary: event.summary },
           },
         })
       })

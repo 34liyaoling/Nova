@@ -24,6 +24,12 @@ const STATUS_META = {
   queued: { label: '排队中', cls: 'text-muted-foreground', dot: 'bg-muted-foreground/50' },
   running: { label: '执行中', cls: 'text-primary', dot: 'animate-pulse bg-primary' },
   done: { label: '完成', cls: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' },
+  // 跑满迭代上限但没跑完：既不是成功也不是故障，用琥珀色区分「还能继续」与「已经坏了」。
+  incomplete: {
+    label: '未完成',
+    cls: 'text-amber-600 dark:text-amber-500',
+    dot: 'bg-amber-500',
+  },
   error: { label: '出错', cls: 'text-red-500', dot: 'bg-red-500' },
   // 中断单独一档：用户主动停止不是故障，用红色会让人以为任务崩了。
   cancelled: {

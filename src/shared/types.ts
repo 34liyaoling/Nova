@@ -133,7 +133,7 @@ export interface SubAgentRun {
   agentCode: string | null
   agentName: string | null
   agentAvatar: string | null
-  status: 'running' | 'done' | 'error' | 'cancelled'
+  status: 'running' | 'done' | 'incomplete' | 'error' | 'cancelled'
   summary: string | null
   artifactHandle: string | null
   startedAt: string | null
@@ -243,6 +243,11 @@ export interface SSEEvent {
    */
   code?: string
   summary?: string
+  /**
+   * 子代理终态（仅 agent_end 携带）：done / incomplete / error / cancelled。
+   * `incomplete` = 跑满迭代上限但没跑完，界面显示「未完成」而不是「完成」。
+   */
+  status?: string
   /**
    * 审批卡的有效期（秒），由后端随 `agent_request_approval` 下发。
    *
