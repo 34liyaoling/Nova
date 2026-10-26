@@ -48,8 +48,14 @@ interface NovaAPI {
   runCommand(
     command: string,
     cwd?: string,
-    conversationId?: number
+    conversationId?: number,
+    timeoutMs?: number,
+    background?: boolean
   ): Promise<ToolExecutionResult>
+  /** 增量读取后台任务输出；waitMs 到期返回快照（不是失败），cursor 传上次的 nextCursor。 */
+  getTaskOutput(taskId: string, waitMs?: number, cursor?: number): Promise<ToolExecutionResult>
+  /** 终止后台任务（按进程树）。 */
+  killTask(taskId: string): Promise<ToolExecutionResult>
   /**
    * 探测本机运行时（Python / Node / Java / Git），同时返回可直接上行的环境事实块。
    * 只读、无副作用，不走授权流程。
@@ -157,6 +163,8 @@ interface NovaAPI {
     conversationId: number,
     projectPath?: string | null
   ): Promise<{ ok: boolean; path: string | null; created: boolean; error?: string }>
+  /** 「自动创建」目录根：未手选文件夹的会话共用；各会话仍在其中按 ID 隔离执行。 */
+  getAutoWorkspace(): Promise<{ ok: boolean; path: string | null; error?: string }>
   getFileChanges(conversationId: number): Promise<FileChangeSummary>
   /** 按轮返回变更元数据（不带正文），卡片按消息渲染时使用。 */
   getFileChangesByTurn(conversationId: number): Promise<FileChangesByTurn[]>
@@ -266,10 +274,10 @@ interface AppApi {
   toggleFullScreen(): Promise<boolean>
   /** 缩放：in / out / reset，返回新的缩放系数。 */
   zoom(action: 'in' | 'out' | 'reset'): Promise<number>
-  /** 切换开发者工具。 */
-  toggleDevTools(): Promise<void>
   /** 在系统文件管理器中打开日志目录（用户数据目录）。 */
   openLogs(): Promise<string>
+  /** 在系统文件管理器中打开指定目录，返回错误串（空串表示成功）。 */
+  openPath(path: string): Promise<string>
   /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
   quit(): Promise<void>
   /** 关窗确认已接住：渲染层摆出确认框后调用，主进程据此撤掉 ACK 前的无响应兜底。 */

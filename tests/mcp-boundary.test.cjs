@@ -8,7 +8,8 @@ function harness({ unavailable = false } = {}) {
   const calls = [], authorized = []
   const manager = load('src/main/mcp/McpManager.ts', {
     electron: { app: {} }, fs: { existsSync: () => false }, path, os: require('node:os'),
-    './McpClient': { McpClient: class {} }, '../ipc/fileHandlers': {
+    './McpClient': { McpClient: class {} },
+    '../log': { crashLog: () => {} }, '../ipc/fileHandlers': {
       resolveProjectRootForConversation: async () => { if (unavailable) throw Error('root unavailable'); return root },
       authorizeReadPathForConversation: async (_id, target) => {
         authorized.push(target)

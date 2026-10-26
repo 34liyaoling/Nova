@@ -105,6 +105,11 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 拖拽悬停态：仅用于给输入框加一圈高亮，不影响业务。
   const [dragActive, setDragActive] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // 首条消息的「等待确认」态：空态下发送不再立刻切页（见 chatStore 的延迟导航），
+  // 后端确认用户消息已落库才切过去。这段等待期内输入框必须给出明确反馈 —— 否则
+  // 点了发送只是文字消失，看上去像没反应；同时这段窗口内用户再输入的内容会随实例
+  // 卸载丢掉，所以直接禁用输入。
+  const [pendingFirstSend, setPendingFirstSend] = useState(false)
   // 发送 in-flight 锁：覆盖「点发送 → 会话创建/工作目录解析 → isStreaming 置位」
   // 这段 store 尚未进入流式态的异步窗口，防止窗口内二次回车/双击建出重复会话与流。
   const sendingRef = useRef(false)
@@ -119,8 +124,14 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     isStreaming ||
     streamingStatus === 'awaiting_approval' ||
     streamingStatus === 'awaiting_tool'
-  const isInputDisabled = isBusy || !isAuthenticated
-  const showStop = isStreaming
+  // 空态首条消息「已发出、等后端确认落库」的窗口：页面故意不切（失败就不动），
+  // 这里用占位文案+禁用输入告诉用户正在发。
+  const awaitingFirstConfirm = pendingFirstSend && conversationId <= 0
+  const isInputDisabled = isBusy || !isAuthenticated || awaitingFirstConfirm
+  // 等确认期间也要能停：那一轮其实已经在跑，运行态挂在真实会话 id 下（见
+  // pendingFirstConversationId）。不给入口的话，后端卡住就只剩 45s 空闲超时一条路。
+  const pendingFirstConversationId = useChatStore((s) => s.pendingFirstConversationId)
+  const showStop = isStreaming || awaitingFirstConfirm
   // 有文字、有附件或有图片都可发送（只附带不写字也允许）。
   const canSend =
     (value.trim().length > 0 || attachments.length > 0 || images.length > 0) && !isInputDisabled
@@ -137,9 +148,11 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
           : '正在生成回复…'
   const inputPlaceholder = !isAuthenticated
     ? '请先登录后使用'
-    : isBusy
-      ? busyPlaceholder
-      : PLACEHOLDER
+    : awaitingFirstConfirm
+      ? '正在发送…'
+      : isBusy
+        ? busyPlaceholder
+        : PLACEHOLDER
 
   const currentModel = models.find((m) => m.id === selectedModel)
   // 当前模型是否支持图片输入：由后端随模型清单透出（网关配置里的 vision 位）。
@@ -294,6 +307,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     // 重入锁（见 sendingRef 注释）：同一次发送落地前，双击/双回车只认第一次。
     if (sendingRef.current) return
     sendingRef.current = true
+    // 空态首条：进入「等待后端确认」态（页面不切，见 chatStore 延迟导航）。
+    if (conversationId <= 0) setPendingFirstSend(true)
 
     try {
       // `/技能名 [任务]` 显式调用：命中已启用技能时以 forcedSkill 通知后端（正文仍由
@@ -444,6 +459,8 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
       console.error('[ChatInput] sendMessage failed:', err)
     } finally {
       sendingRef.current = false
+      // 失败时要把输入框解锁（成功路径这个实例通常已随切页卸载，setState 是空操作）。
+      setPendingFirstSend(false)
     }
   }, [
     value,
@@ -462,8 +479,14 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
 
   // ── Stop handler ───────────────────────────────────────────────────────
   const handleStop = useCallback(() => {
-    void cancelStream(conversationId)
-  }, [cancelStream, conversationId])
+    // 空态等确认期：本组件的 conversationId 还是 0，真正的运行态挂在
+    // pendingFirstConversationId 上。
+    const target =
+      conversationId <= 0 && pendingFirstConversationId
+        ? pendingFirstConversationId
+        : conversationId
+    void cancelStream(target)
+  }, [cancelStream, conversationId, pendingFirstConversationId])
 
   // ── Select project folder via native system dialog ────────────────────
   const handleSelectFolder = useCallback(async () => {

@@ -9,11 +9,11 @@ import {
   net,
   session
 } from 'electron'
-import { appendFile } from 'fs/promises'
 import { join, normalize, relative, isAbsolute } from 'path'
-import { tmpdir, release } from 'os'
+import { release } from 'os'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
+import { crashLog } from './log'
 import {
   registerFileHandlers,
   killAllRunningCommands,
@@ -40,16 +40,6 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
   }
 ])
-
-/**
- * Write events to a crash log so we can diagnose the "dev process dies
- * while sending a message" issue even when the terminal output is gone.
- * Written to the OS temp dir to avoid permission / not-ready problems.
- */
-function crashLog(line: string): void {
-  const file = join(tmpdir(), 'nova-crash.log')
-  appendFile(file, `${new Date().toISOString()}  ${line}\n`).catch(() => {})
-}
 
 // Catch uncaught errors in the main process so a failure doesn't silently
 // kill electron-vite dev without a trace.
@@ -301,6 +291,12 @@ function createWindow(): void {
       sandbox: false,
       contextIsolation: true,
       nodeIntegration: false,
+      // 开发者工具只对开发运行期开放（electron-vite dev 会注入 ELECTRON_RENDERER_URL）。
+      // 打包版一律关闭：菜单里不再有入口，Ctrl+Shift+I / F12 这些 Chromium 快捷键
+      // 也随之失效 —— 普通用户打开 DevTools 只会看到一堆内部请求与状态，帮不上忙。
+      // 排障后门：NOVA_DEVTOOLS=1 启动可临时放开（现场支持用，不作常规入口）。
+      devTools:
+        !!process.env['ELECTRON_RENDERER_URL'] || process.env['NOVA_DEVTOOLS'] === '1',
       // 把「Mica 是否真的生效」传给 preload（再经 contextBridge 给渲染层）。
       // 渲染层不能按「是不是 Windows」来判断：Win10 上材质是静默无效的，
       // 按平台分支会把侧栏底色一起弄丢。preload 用 process.argv 读取。
@@ -514,14 +510,16 @@ function registerAppHandlers(): void {
     return next
   })
 
-  // 开发者工具：切换开合。
-  ipcMain.handle('app:toggle-devtools', (event) => {
-    event.sender.toggleDevTools()
-  })
-
   // 在文件夹中打开日志。项目未单独设置日志路径（未调用 app.setAppLogsPath），
   // 因此回退到用户数据目录 —— 日志、缓存与配置均在其下，打开它是安全且始终存在的。
   ipcMain.handle('app:open-logs', () => shell.openPath(app.getPath('userData')))
+
+  // 在系统文件管理器中打开指定目录（侧栏分组菜单「打开文件位置」）。
+  // shell.openPath 返回空串表示成功，否则是系统给的错误描述，原样回传给渲染层提示。
+  ipcMain.handle('app:open-path', (_event, target: unknown) => {
+    if (typeof target !== 'string' || !target.trim()) return '路径无效'
+    return shell.openPath(target)
+  })
 
   // 关于：取应用版本号（package.json 的 version）。
   ipcMain.handle('app:get-version', () => app.getVersion())

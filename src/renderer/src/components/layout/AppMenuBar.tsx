@@ -13,7 +13,6 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  Code,
   ScrollText,
   Bug,
   AppWindow,
@@ -37,7 +36,7 @@ import { cn } from '@/utils/cn'
  *     当作拖窗口吞掉）；
  *   - 快捷键在 window 上统一监听（见下方 useEffect）。Chromium 对 Ctrl+Z/X/C/V 有
  *     内建处理，这里不重复注册，只补 Electron 无应用菜单后缺失的那几个
- *     （侧栏 / 搜索 / 全屏 / 缩放 / 开发者工具）。
+ *     （侧栏 / 搜索 / 全屏 / 缩放）。
  */
 
 /** 无操作：仅供 DropdownItem 的类型要求（分隔线、禁用项）。 */
@@ -53,8 +52,9 @@ export function AppMenuBar() {
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar)
   const openSearch = useWorkspaceStore((s) => s.openSearch)
 
-  // 全局快捷键：Ctrl+B（侧栏）/ Ctrl+G（搜索）/ Ctrl+Shift+I（DevTools）/
-  // F11（全屏）/ Ctrl+=、Ctrl+-、Ctrl+0（缩放）。
+  // 全局快捷键：Ctrl+B（侧栏）/ Ctrl+G（搜索）/ F11（全屏）/ Ctrl+=、Ctrl+-、Ctrl+0（缩放）。
+  // Ctrl+Shift+I 是开发者工具的默认组合键，已不再转发（打包版连 DevTools 都关闭了），
+  // 只保留拦截以免落到 Chromium 默认行为上。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       // F11 不需要修饰键
@@ -73,8 +73,9 @@ export function AppMenuBar() {
         e.preventDefault()
         openSearch()
       } else if (key === 'i' && e.shiftKey) {
+        // 开发者工具已对用户关闭（见主进程 webPreferences.devTools）：
+        // 这里只拦掉默认行为，不再转发任何 IPC。
         e.preventDefault()
-        void window.nova?.app?.toggleDevTools?.()
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault()
         void window.nova?.app?.zoom?.('in')
@@ -132,13 +133,6 @@ export function AppMenuBar() {
     showToast('info', `Nova v${version}`)
   }
   const helpItems: DropdownItem[] = [
-    {
-      label: '切换开发人员工具',
-      icon: <Code className="h-4 w-4" />,
-      shortcut: 'Ctrl+Shift+I',
-      onClick: () => void window.nova?.app?.toggleDevTools?.(),
-    },
-    { separator: true, label: '', onClick: noop },
     { label: '显示更新日志', icon: <ScrollText className="h-4 w-4" />, disabled: true, onClick: noop },
     { label: '报告问题', icon: <Bug className="h-4 w-4" />, disabled: true, onClick: noop },
     { label: '进程浏览器', icon: <AppWindow className="h-4 w-4" />, disabled: true, onClick: noop },

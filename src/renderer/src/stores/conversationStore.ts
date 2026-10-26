@@ -585,7 +585,14 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // 预览区会显示「无内容可预览」，而不是让点击无反应。
   // ──────────────────────────────────────────────────────────────────────
   openTurnDiff: async (conversationId, userMessageId, legacyTurn = null) => {
-    const { openDiff } = await import('@/stores/chatStore').then((m) => m.useChatStore.getState())
+    // ⚠️ 必须分两步拿：**不要**写成 `import(...).then((m) => m.useChatStore.getState())`。
+    // 生产构建里 Vite 的预加载包装 + Rollup 的动态 import 内联会把 `.then` 的接收者
+    // 错位成内联后的窄对象（`{ openDiff: undefined }`），于是 `m.useChatStore` 是
+    // undefined —— 运行时报 "Cannot read properties of undefined (reading 'getState')"。
+    // 这个坑只在打包产物里出现（dev 的原生 ESM 一切正常），1.0.7 因此整条发送链路挂掉。
+    // 拆成两行后，编译结果就是把真实模块命名空间解构出来（与下面几处动态 import 一致）。
+    const { useChatStore } = await import('@/stores/chatStore')
+    const { openDiff } = useChatStore.getState()
     const turnKey =
       userMessageId != null ? `m:${userMessageId}` : legacyTurn != null ? `t:${legacyTurn}` : null
     try {
@@ -616,8 +623,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // ──────────────────────────────────────────────────────────────────────
   clearFileChanges: async (conversationId) => {
     set({ fileChanges: null })
-    // 右栏归位：否则新一轮跑完，右栏还停在上轮 diff，且高亮按 id 也对不上
-    const { closeDiff } = await import('@/stores/chatStore').then((m) => m.useChatStore.getState())
+    // 右栏归位：否则新一轮跑完，右栏还停在上轮 diff，且高亮按 id 也对不上。
+    // 同 openTurnDiff：必须两步拿，不能把 `.getState()` 挂在动态 import 的 `.then` 上
+    //（生产构建会错位成 undefined，直接打断 sendMessage 的第 0c 步）。
+    const { useChatStore } = await import('@/stores/chatStore')
+    const { closeDiff } = useChatStore.getState()
     closeDiff()
     if (!window.nova?.isElectron) return
     try {

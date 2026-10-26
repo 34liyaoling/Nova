@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.7",
+  "latestVersion": "1.0.8",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.7",
-    "title": "1.0.7 版本发布",
-    "body": "修复：更新卡片的 × 不再等于「永久忽略该版本」（改为本次会话内稍后提醒）；已忽略的版本不再谎报「已是最新版本」，设置页如实展示「发现新版本 X（已忽略）」并提供「恢复提醒」出口。其余同 1.0.6。",
-    "url": "https://www.thenova.fun/release-notes/1.0.7"
+    "id": "rel-1.0.8",
+    "title": "1.0.8 版本发布",
+    "body": "修复 1.0.7 发送必失败（编译错位导致 getState 报错）；移除开发者工具入口与快捷键",
+    "url": "https://www.thenova.fun/release-notes/1.0.8"
   }
 }

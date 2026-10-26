@@ -111,7 +111,9 @@ export const CLIENT_TOOLS = [
     type: 'function' as const,
     function: {
       name: 'run_command',
-      description: '在系统终端中执行命令',
+      description:
+        '在系统终端中执行命令。连续 20 秒无新输出会自动转后台并返回 taskId（不是失败）；' +
+        '预计超过 120 秒的命令可直接传 background=true。后台任务用 get_task_output 取输出。',
       parameters: {
         type: 'object',
         properties: {
@@ -122,9 +124,62 @@ export const CLIENT_TOOLS = [
           cwd: {
             type: 'string',
             description: '工作目录（可选）'
+          },
+          timeoutMs: {
+            type: 'number',
+            description:
+              '同步等待上限（毫秒，默认 120000，最大 600000）。超时只是转后台，不会杀掉进程'
+          },
+          background: {
+            type: 'boolean',
+            description: 'true = 立即返回 taskId，不等待；适合构建、安装、下载等长任务'
           }
         },
         required: ['command']
+      }
+    }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'get_task_output',
+      description:
+        '查询后台任务的状态与输出。任务已结束会立即返回；仍在运行则最多等 waitMs，' +
+        '到期返回当前快照（不是失败）。传 cursor 只取新增输出，避免重复灌入大量日志。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: {
+            type: 'string',
+            description: 'run_command 返回的后台任务 id'
+          },
+          waitMs: {
+            type: 'number',
+            description: '最多等多久（毫秒，默认 60000，最大 600000）；到点无新输出就返回快照'
+          },
+          cursor: {
+            type: 'number',
+            description: '上次返回的 nextCursor；不传则返回尾部窗口'
+          }
+        },
+        required: ['taskId']
+      }
+    }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'kill_task',
+      description: '终止一个后台任务（连同其子进程），返回最终状态。用户要求停止或命令明显卡死时使用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskId: {
+            type: 'string',
+            description: '要终止的后台任务 id'
+          }
+        },
+        required: ['taskId']
       }
     }
   },

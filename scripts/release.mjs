@@ -92,6 +92,9 @@ if (skipBuild) {
 } else {
   log('[1/6] 构建渲染层与主进程…')
   run('npx', ['electron-vite', 'build'])
+  // 产物自检：1.0.7 就是「源码正确、产物被编译错位」导致整条发送链路挂掉的，
+  // 这类坑 dev/tsc 全绿，只有打包后才暴露 —— 必须在打包前卡住。
+  run('node', ['scripts/verify-bundle.mjs'])
   log('[2/6] 打包安装包（约 2 分钟）…')
   run('npx', [
     'electron-builder',

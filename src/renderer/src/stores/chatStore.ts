@@ -441,6 +441,15 @@ export interface ChatState {
   consumeComposerReset: () => void
 
   /**
+   * 空态首条消息「已建会话、正在等后端确认落库」的那个会话 id；null = 没有在等的。
+   *
+   * <p>延迟导航期间页面上还是空态（输入框的 conversationId 仍是 0），但这一轮其实已经
+   * 在跑、运行态挂在真实 id 下。空态输入框靠这个字段找到它，才能在等确认时给出「停止」
+   * 入口 —— 否则后端卡住不响应，用户只能干等到 45s 空闲超时。</p>
+   */
+  pendingFirstConversationId: number | null
+
+  /**
    * 存一份待回填草稿。
    *
    * 只有当接手的输入框可能不是当前这个实例时才需要它（空态首条消息会把
@@ -693,10 +702,27 @@ function commitGitTurn(conversationId: number): Promise<unknown> | null {
 }
 
 /**
+ * 「已建会话、但还没切页」的首条消息会话 —— 延迟导航（navigation-on-confirm）的登记表。
+ *
+ * <p>为什么需要：空态首条消息一旦先切到会话页，任何失败都只能事后回滚，用户看到的是
+ * 「页面闪一下又退回来」（加载态 + 空态标题重新淡入）。语义上「没发出去」应该等于
+ * 「什么都没发生」，那就不能先把页面搬过去。</p>
+ *
+ * <p>所以建会话后先登记在这里、**不切页**；等后端发来本轮第一个下游事件（started，
+ * 含义是用户消息已落库）才真正 selectConversation。在那之前失败（余额不足 / 断网 /
+ * 后端 5xx / 未捕获异常）页面一动不动，只回填草稿并提示。</p>
+ */
+const awaitingFirstNav = new Set<number>()
+
+/**
  * 首条消息前创建会话 —— 「只有用户第一次发送消息才创建会话」由 store 统一保证。
  *
  * 视图层（ChatInput）传 `conversationId <= 0` 即走到这里，自己不再调用 createConversation。
  * 创建失败向上抛，由调用方决定如何提示；此时尚未写入任何运行态，不会留下卡住的「生成中」。
+ *
+ * <p>注意这里**只建会话、不切页**：切页推迟到 {@link ensureFirstNav}，见 awaitingFirstNav
+ * 的说明。切页晚一点只影响首条消息，代价是空态上多一个「正在发送…」的瞬间，换来的是
+ * 失败时页面零跳动。</p>
  */
 async function createConversationForFirstMessage(
   options?: SendMessageOptions
@@ -709,9 +735,40 @@ async function createConversationForFirstMessage(
     // 由 ensureSessionWorkspace 解析，可能落在按会话分配的目录上。
     projectPath: options?.projectPath ?? undefined,
   })
-  // 立刻选中：currentConversation 是乐观消息与流式渲染的落点，不能停在空态。
-  await conversationStore.selectConversation(conversation.id)
+  // 登记待切页：currentConversation 仍然是空的，界面停在空态（用户消息也不做乐观渲染 ——
+  // 那时后端还没落库，先画一条气泡再撤回同样是"页面动了一下"）。
+  awaitingFirstNav.add(conversation.id)
   return conversation.id
+}
+
+/**
+ * 首条消息的延迟导航：后端确认本轮开始（用户消息已落库）后才把界面切到会话页。
+ *
+ * <p>幂等，由本轮流回调在多处调用（started / 正文 / 思考 / 工具）—— 谁先到谁触发，
+ * 之后的调用直接返回。这样即便某个后端版本没发 started，第一条正文也能把页面带过去，
+ * 不会让用户永远停在空态。</p>
+ */
+function ensureFirstNav(conversationId: number): void {
+  if (!awaitingFirstNav.delete(conversationId)) return
+  // 切页一开始就把「等待中」标记撤掉：空态输入框随之解锁，停止入口也交回给会话页。
+  clearPendingFirst(conversationId)
+  void useConversationStore
+    .getState()
+    .selectConversation(conversationId)
+    // 详情拉取失败（网络抖动 / 后端刚重启）：挂回待切队，下一个下游事件再试一次。
+    // 不能吞掉又不管 —— 那会让本轮内容在没有落点的页面里跑完，用户什么也看不到。
+    // 只在回合仍在跑时挂回：回合已结束再登记就成了永不消费的残留。
+    .catch(() => {
+      if (useChatStore.getState().runs[conversationId]?.isStreaming) {
+        awaitingFirstNav.add(conversationId)
+      }
+    })
+}
+
+/** 清掉「等后端确认落库」标记（只清自己那一个，避免误伤后一轮）。 */
+function clearPendingFirst(conversationId: number): void {
+  if (useChatStore.getState().pendingFirstConversationId !== conversationId) return
+  useChatStore.setState({ pendingFirstConversationId: null })
 }
 
 // 工具入参解析与结果负载构造已随「统一工具执行入口」收敛到 services/tools.ts
@@ -720,11 +777,14 @@ async function createConversationForFirstMessage(
 /**
  * 空态首条消息「彻底没发出去」时，把界面从会话页退回空态。
  *
- * <p>为什么需要：空态发送为了让乐观气泡与流式渲染有落点，会先建会话并切到会话页
- * （createConversationForFirstMessage 里的 selectConversation）。但失败且零产出时
- * （余额不足 / 上游不可用 / 建会话后准备工作失败），会话页里只剩一条发不出去的用户
- * 消息加一张错误卡片 —— 用户被丢进一个空壳会话，还以为消息发出去了。语义上「没发出去」
- * 就该等于「什么都没发生」：留在空态首页、草稿回到输入框。</p>
+ * <p>延迟导航之后，「还没切页就失败」已经是常态路径 —— 那时本函数几乎全是空操作
+ * （currentConversation 本来就是 null）。保留它是为了兜两种例外：</p>
+ * <ul>
+ *   <li>切页请求已在飞行中（started 到了、selectConversation 还没回来）却随即失败：</li>
+ *   <li>建会话后的准备工作（工作目录解析 / 清文件变更 / 基线快照）就抛错。</li>
+ * </ul>
+ * <p>语义不变：没落库就等于什么都没发生 —— 留在空态首页、草稿回到输入框，而不是把
+ * 用户丢进一个只挂着一条发不出去消息的空壳会话。</p>
  *
  * <p>会话本身不删：后端那条空会话会被下一次「发送首条消息」复用；而删除是不可逆操作
  * （万一用户消息已落库，删会话会连带丢掉）。</p>
@@ -732,6 +792,9 @@ async function createConversationForFirstMessage(
  * <p>三步都是幂等的，结算路径与异常路径都可能调用到。</p>
  */
 function rollbackEmptyFirstMessage(conversationId: number, userMessageId: number): void {
+  // 撤销「待切页」登记：万一失败发生在刚登记之后，别让它留到下一轮把旧会话切回来。
+  awaitingFirstNav.delete(conversationId)
+  clearPendingFirst(conversationId)
   const conversationStore = useConversationStore.getState()
   // 撤掉乐观气泡（它只存在于渲染层，后端那份有没有都不影响：界面已不回这条会话）
   conversationStore.removeLocalMessage(userMessageId)
@@ -774,6 +837,8 @@ function createStreamCallbacks(
 
   return {
     onContent: (chunk: string) => {
+      // 首条消息：收到第一条正文即说明消息已落库，可以切页了（started 未到时的兜底）。
+      ensureFirstNav(conversationId)
       patch((run) => {
         const steps = [...run.steps]
         const last = steps[steps.length - 1]
@@ -792,6 +857,7 @@ function createStreamCallbacks(
     },
 
     onReasoning: (chunk: string) => {
+      ensureFirstNav(conversationId)
       patch((run) => {
         const steps = [...run.steps]
         const last = steps[steps.length - 1]
@@ -810,6 +876,9 @@ function createStreamCallbacks(
     },
 
     onStarted: (event: SSEEvent) => {
+      // 首条消息的主路径：started 是后端「本轮已开始、用户消息已落库」的第一个信号，
+      // 此刻切页最准确 —— 切过去看到的就是库里那份真数据，不是乐观气泡。
+      ensureFirstNav(conversationId)
       // 本轮的所有「归属」都以这条用户消息 id 为准：
       //  1) 文件变更追踪（tracking:begin-turn）—— 卡片要挂到这条消息下面；
       //  2) 本机文件快照（file-turns:begin）—— 回退时按同一 id 还原文件。
@@ -843,6 +912,9 @@ function createStreamCallbacks(
     },
 
     onToolCalls: async (event: SSEEvent) => {
+      // 首条消息：直接进工具（没有正文/思考）时也要先把页面切过去 ——
+      // 工具卡片与授权提示都挂在会话页上，停留在空态会看不到它们在等用户。
+      ensureFirstNav(conversationId)
       // 畸形事件（缺 toolCallId / toolName）：直接忽略。
       // 旧实现先渲染卡片并把 status 置为 awaiting_tool 再 return —— 前端无法执行、
       // 也永远等不到结果，回合会被永久挂在「等待工具」的假忙态。
@@ -1310,6 +1382,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   stepFocus: null,
   composerDraft: null,
   composerReset: null,
+  pendingFirstConversationId: null,
 
   // ──────────────────────────────────────────────────────────────────────
   // 输入框草稿
@@ -1385,6 +1458,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ? conversationId
           : await createConversationForFirstMessage(options)
       activeSendIds.add(id)
+      // 空态首条的「等确认」标记：页面还停在空态，但运行态已挂在 id 上 ——
+      // 空态输入框据此解锁/提供停止入口（见 pendingFirstConversationId）。
+      if (isFirstMessage) set({ pendingFirstConversationId: id })
 
     // 0a. 中断 / 出错后的「交接守卫」：上一条终态回合若还只活在内存里（run.steps 有内容、
     //     但其落库副本尚未进 messages），必须先等它落库再往下走 —— 否则下面第 1 步把
@@ -1472,6 +1548,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     )
 
     // 1b. Optimistically show the user message immediately
+    //
+    //     只对「已有会话」生效。首条消息此时 currentConversation 还是空的（延迟导航，
+    //     见 awaitingFirstNav），appendLocalUserMessage 内部会直接 no-op —— 那条气泡要
+    //     等 started 之后 selectConversation 从后端把落库的真消息拉回来，避免"先画一条
+    //     再撤回"这种同样会让页面动一下的假乐观。
     const userMessageId = -Date.now()
     useConversationStore
       .getState()
@@ -1577,17 +1658,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const produced = finalRun.steps.length > 0
       // 6. 空态首条「彻底没发出去」→ 把界面退回空态。
       //
-      //    背景：空态发送时为了承载乐观气泡与流式渲染，会先建会话并切到会话页。但只要
-      //    这一发失败且零产出（余额不足 402 / 上游不可用 / 网关不可达），会话页里就只剩
-      //    一条「发不出去的用户消息 + 一张错误卡片」—— 用户被丢进一个空壳会话，还以为
-      //    消息发出去了。正确的语义是：没发出去 = 什么都没发生，留在空态首页，草稿回到
-      //    输入框（失败原子回滚，与乐观更新的标准做法一致）。
+      //    背景：以前空态发送会先建会话并立刻切到会话页，于是失败且零产出（余额不足 402
+      //    / 上游不可用 / 网关不可达）时会话页里只剩「一条发不出去的用户消息 + 一张错误
+      //    卡片」—— 用户被丢进一个空壳会话，还以为消息发出去了。语义上没发出去就该等于
+      //    什么都没发生：留在空态首页、草稿回到输入框。
       //
+      //    「没发出去 = 什么都没发生」现在由延迟导航保证：首条消息在建会话后**不切页**，
+      //    只有后端确认落库（started）才切。所以这里能回退的前提是「本次从未切过页」——
+      //    awaitingFirstNav 里还留着它。已经切过页说明消息已落库、内容是真的，此时退回
+      //    空态反而会让用户以为消息丢了（会话带着一条用户消息挂在任务列表里），
+      //    留在会话页给错误卡片才是对的。
+      const neverNavigated = awaitingFirstNav.has(id)
       //    会话本身不删：后端已建的那条空会话会被后续「发送首条消息」复用
       //    （findEmptyByUserIdOrderByCreateTimeAsc），删它反而是不可逆的破坏性操作
       //    （消息可能已经落库，删会话会连带丢掉）。
-      const rolledBackToEmpty = isFirstMessage && !ok && !produced
-      if (rolledBackToEmpty) rollbackEmptyFirstMessage(id, userMessageId)
+      const rolledBackToEmpty = isFirstMessage && !ok && !produced && neverNavigated
+      if (rolledBackToEmpty) {
+        rollbackEmptyFirstMessage(id, userMessageId)
+      } else if (isFirstMessage && neverNavigated) {
+        // 兜底：本轮的切页请求之前失败过（selectConversation 抛错被挂回待切队），
+        // 但内容已经产出/跑完 —— 收尾时再切一次，否则用户在空态上什么都看不到，
+        // 而这一轮其实已经落库了。
+        ensureFirstNav(id)
+      }
       return {
         conversationId: id,
         userMessageId,
@@ -1622,6 +1715,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // 无论建会话失败、流成功还是中断，都释放重入闸
       firstMessageInFlight = false
       activeSendIds.delete(id)
+      // 待切页登记 / 等确认标记只是本轮的临时状态，不能跨轮存活：残留会让下一次发送
+      // 被误判成「已经切过页」（从而放弃回退），也可能在登出/切账号后把旧会话切回来。
+      awaitingFirstNav.delete(id)
+      clearPendingFirst(id)
     }
   },
 
@@ -1847,7 +1944,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     turnUserMessageIds.clear()
     runProjectPaths.clear()
     pendingGitCommits.clear()
-    set({ runs: {} })
+    // 延迟导航的两个临时标记属于上一个账号的那次发送，一并作废。
+    awaitingFirstNav.clear()
+    set({ runs: {}, pendingFirstConversationId: null })
   },
 
   takePendingRunDuration: (conversationId) => {

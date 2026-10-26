@@ -8,16 +8,19 @@ import {
   open
 } from 'fs/promises'
 import {
+  createWriteStream,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  writeFileSync
+  writeFileSync,
+  type WriteStream
 } from 'fs'
 import { dialog, ipcMain, BrowserWindow, app, shell } from 'electron'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
-import { homedir } from 'os'
+import { homedir, tmpdir } from 'os'
+import { randomUUID } from 'crypto'
 import {
   recordTurnSnapshot,
   registerFileTurnSnapshotHandlers,
@@ -37,8 +40,7 @@ import { invalidateProbe, probeAll } from '../runtimes/probe'
 import {
   exec,
   execFile,
-  type ExecException,
-  type ExecOptionsWithBufferEncoding,
+  spawn,
   type ChildProcess
 } from 'child_process'
 import { RULE_IMMUNE_TOOLS, isSafeCommandVerb } from '../../shared/types'
@@ -78,8 +80,61 @@ import {
 } from '../sandbox/policy'
 import { askConfirm, newConfirmId, registerSandboxConfirmIpc } from '../sandbox/confirm'
 
-/** Default timeout for shell command execution (30 seconds). */
-const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
+/**
+ * 命令同步等待的出厂时长（120 秒）。
+ *
+ * <p>语义已变：**到点不再杀进程**，而是把等待转成后台任务继续跑。20 秒无新输出会
+ * 更早地触发同一个转换（见 {@link SYNC_SILENCE_BACKGROUND_MS}）。</p>
+ *
+ * <p>与后端的关系：`run_command` 在后端走长窗口（默认 620s），所以 120 秒的同步
+ * 上限不会撞上后端 30 秒的默认窗口。改这个值时务必同步确认后端
+ * `agent.tool-wait.long-tool-seconds` 仍大于它 + 余量。</p>
+ */
+const DEFAULT_COMMAND_TIMEOUT_MS = 120_000
+
+/**
+ * 连续多久没有新输出就把等待转后台（用户指定 20 秒）。
+ *
+ * <p>比业界常见的 120 秒灵敏：`npm install` / `gradle` 下载依赖时的静默会提前
+ * 转后台，代价是多一轮 LLM 调用，换来的是用户不会长时间盯着转圈。</p>
+ */
+const SYNC_SILENCE_BACKGROUND_MS = 20_000
+
+/** 后台任务并发上限。同步任务不计入——它返回时就把名额还回去了。 */
+const MAX_BACKGROUND_TASKS_PER_CONVERSATION = 3
+const MAX_BACKGROUND_TASKS_GLOBAL = 6
+
+/** 后台任务总时长兜底（30 分钟）。安全网，正常命令不会跑到这里。 */
+const BACKGROUND_TASK_MAX_MS = 30 * 60_000
+
+/** 单任务日志上限：超过就停止写入并追加说明，任务继续跑。 */
+const MAX_TASK_LOG_BYTES = 20 * 1024 * 1024
+
+/** 任务结束后日志/状态保留多久，供最后一次取输出（之后删文件、移出内存表）。 */
+const TASK_RETENTION_MS = 10 * 60_000
+
+/** `get_task_output` 的等待参数边界：默认 60 秒，最长 600 秒。 */
+const DEFAULT_TASK_WAIT_MS = 60_000
+const MIN_TASK_WAIT_MS = 1_000
+const MAX_TASK_WAIT_MS = 600_000
+
+/**
+ * 单次取输出读取的最大字节数。
+ *
+ * <p>必须与 {@link MAX_OUTPUT_CHARS} 对齐（均按字节读、再按字符裁）：读得比交付上限多，
+ * 就意味着一部分字节既没返回给模型、`nextCursor` 又已经越过它 —— 内容是静默丢失的。</p>
+ */
+const MAX_TASK_READ_BYTES = 50_000
+
+/**
+ * 日志触顶后的说明：告诉模型后续输出已丢。
+ *
+ * <p>措辞不能带任何"实时状态"断言（曾写「任务仍在运行」）：这句话是在写入 20MB
+ * 的那一刻落盘的，等模型读到它时任务往往已经 `exited`，实测就出现了「提示说还在跑、
+ * `status` 却是 exited」的矛盾。状态一律以返回体的 `status` 字段为准。</p>
+ */
+const TASK_LOG_TRUNCATE_NOTICE =
+  `\n[输出超过 ${Math.round(MAX_TASK_LOG_BYTES / 1024 / 1024)}MB 上限，后续输出已丢弃；任务状态以 status 字段为准]\n`
 
 /**
  * 后端审批（`agent_request_approval`）的等待时长**不再在这里写死**。
@@ -93,23 +148,43 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
 const MIN_COMMAND_TIMEOUT_MS = 1_000
 const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000
 
-/** Maximum output buffer size for shell commands (10 MB). */
 /**
- * exec 的 stdio 缓冲硬上限。超过它 Node 会杀掉子进程并抛
- * ERR_CHILD_PROCESS_STDIO_MAXBUFFER —— 这是最后一道防线，不是目标值。
+ * 取渲染层传入的超时并钳制到 [MIN_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS]。
  *
- * 从 10MB 降到 4MB：10MB 的 Buffer 还要经历「解码成 JS 字符串 → JSON 序列化 →
- * IPC 结构化克隆 → 渲染层解析」，峰值能到几百 MB，正是「输出一长就把进程卡崩」的来源。
+ * 未传或非有限数值时回退 DEFAULT_COMMAND_TIMEOUT_MS；显式传入的有限值按原样
+ * 保留（仍受上下限钳制）。抽成纯函数以便单测直接验证这段边界语义。
+ */
+export function clampCommandTimeout(timeoutMs?: number): number {
+  const raw =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+      ? timeoutMs
+      : DEFAULT_COMMAND_TIMEOUT_MS
+  return Math.min(Math.max(raw, MIN_COMMAND_TIMEOUT_MS), MAX_COMMAND_TIMEOUT_MS)
+}
+
+/**
+ * 同步阶段在内存里保留的输出上限（4MB，stdout + stderr 合计）。
+ *
+ * <p>改用 `spawn` 后它不再具备「超了就杀进程」的能力——超过这个量只是不再往
+ * 内存副本里追加（日志文件里仍然全量保留，直到 20MB）。保留它是因为同步返回值
+ * 要经历「解码 → JSON → IPC 结构化克隆 → 渲染层解析」，几 MB 的文本峰值能到几百 MB，
+ * 正是「输出一长就把窗口卡崩」的来源。</p>
  */
 const MAX_COMMAND_BUFFER = 4 * 1024 * 1024
 
 /**
  * 交付给上层的**单路**输出字符上限（stdout / stderr 各算各的）。
  *
- * 超过就截断：保留头 + 尾（错误信息通常压在尾部），中间标注省略了多少字符。
- * 这样模型能看到「原始 N 字符、这里只给了 M」并据此调整命令，比拿到空串或整段崩掉有用得多。
+ * <p>超过就截断：保留头 + 尾（错误信息通常压在尾部），中间标注省略了多少字符，并附
+ * `taskId` 让模型用 `get_task_output(cursor=0)` 续读完整日志。</p>
+ *
+ * <p>为什么是 5 万而不是更大：工具结果会**永久留在对话历史里**，模型之后每一轮都要
+ * 重新读它。实测 26 万字符（旧的 256K 上限）会把单轮 prompt 顶到 11 万 token、
+ * 缓存命中率从 0.99 掉到 0.23、单轮成本从 ¥0.015 涨到 ¥0.197，还会把同一会话里
+ * 其它工具挤到超时。后端本身就把单条工具结果裁到 50,000 字符（`maxChars=50000`），
+ * 客户端再传更多只是白跑一趟。</p>
  */
-const MAX_OUTPUT_CHARS = 256 * 1024
+const MAX_OUTPUT_CHARS = 50_000
 
 /** 单个附件读取的字节上限（超出按前缀截断），避免把大文件灌进上下文。 */
 const MAX_ATTACHMENT_BYTES = 256 * 1024
@@ -279,6 +354,8 @@ export const IPC_CHANNELS = {
   /** 清空全部自动批准规则。 */
   CLEAR_RULES: 'sandbox:clear-rules',
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
+  /** 读取「自动创建」目录根（未手选文件夹的会话共用）。 */
+  GET_AUTO_WORKSPACE: 'sandbox:get-auto-workspace',
   GET_FILE_CHANGES: 'tracking:get-file-changes',
   /** 按轮返回变更元数据（渲染层据此把卡片挂到对应消息下面）。 */
   GET_FILE_CHANGES_BY_TURN: 'tracking:get-file-changes-by-turn',
@@ -296,6 +373,10 @@ export const IPC_CHANNELS = {
   DROP_FILE_TRACKING: 'tracking:drop',
   /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
   CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands',
+  /** 增量读取后台任务输出（waitMs 到期返回快照，不算失败）。 */
+  GET_TASK_OUTPUT: 'tool:get-task-output',
+  /** 主动终止后台任务（进程树）。 */
+  KILL_TASK: 'tool:kill-task',
   /**
    * 探测本机运行时并返回环境事实块。
    *
@@ -1697,6 +1778,28 @@ async function handleSetSessionWorkspace(
 }
 
 // ---------------------------------------------------------------------------
+// Handler: sandbox:get-auto-workspace
+// 未手选文件夹的会话共用的「自动创建」目录根（<userData>/work-mode-projects）。
+// 侧栏分组只需要展示 / 打开这个父目录；每个会话的实际执行根仍是其下按会话 ID
+// 隔离的子目录 —— 不能把多个会话绑到同一个根，否则互相可写、快照回退会串。
+// ---------------------------------------------------------------------------
+
+async function handleGetAutoWorkspace(): Promise<{
+  ok: boolean
+  path: string | null
+  error?: string
+}> {
+  try {
+    const dir = defaultWorkspaceRoot()
+    await mkdir(dir, { recursive: true })
+    return { ok: true, path: dir }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    return { ok: false, path: null, error: `读取自动工作目录失败：${msg}` }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Handler: tool:read-file
 // ---------------------------------------------------------------------------
 
@@ -1924,22 +2027,46 @@ interface ExecResult {
   stdout: string
   stderr: string
   exitCode: number | null
+  /** 结束方式：正常退出 / 用户终止 / 总时长兜底。 */
+  status: CommandTaskStatus
+  /** 仅在同步输出被截断时给出：模型可据此从完整日志里续读。 */
+  taskId?: string
 }
 
-/** 结束命令及其派生进程：Windows 用 taskkill 结束进程树，其他平台结束进程组。 */
+/**
+ * 结束命令及其派生进程：Windows 先礼后兵（`taskkill /T` → 500ms → `/T /F`），
+ * 其他平台结束整个进程组（SIGTERM → 500ms → SIGKILL）。
+ *
+ * <p>两阶段的意义：先给 shell 一个正常收尾的机会，避免子进程正在写盘时被硬切，
+ * 留下半个 `dist/` 或半装的 `node_modules`；500ms 后仍在的才强杀。</p>
+ */
 function killProcessTree(child: ChildProcess): void {
   const pid = child.pid
   if (pid == null) return
   if (process.platform === 'win32') {
     try {
-      exec(`taskkill /pid ${pid} /T /F`, () => {})
+      exec(`taskkill /pid ${pid} /T`, () => {})
+      setTimeout(() => {
+        try {
+          exec(`taskkill /pid ${pid} /T /F`, () => {})
+        } catch {
+          child.kill('SIGKILL')
+        }
+      }, 500).unref()
     } catch {
       child.kill('SIGKILL')
     }
     return
   }
   try {
-    process.kill(-pid, 'SIGKILL')
+    process.kill(-pid, 'SIGTERM')
+    setTimeout(() => {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        // 已经退出，无需再补刀
+      }
+    }, 500).unref()
   } catch {
     child.kill('SIGKILL')
   }
@@ -2137,84 +2264,449 @@ function decodeOutput(buf: Buffer | undefined, truncated = false): string {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 命令任务内核：同步等待 → 后台任务 → 增量取输出
+//
+// 三条设计约束，缺一条都不成立：
+// 1. 用 spawn 而不是 exec：exec 要攒完才返回，看不到中间输出，而「20 秒无新输出
+//    就转后台」必须能看到输出；exec 的 maxBuffer 超限还会直接杀进程。
+// 2. 输出从第一条起就 tee 到 %TEMP%\nova-tasks\<taskId>.log：转后台后 cursor=0
+//    能读到全量，否则同步阶段那 20 秒的输出会被永久丢掉。
+// 3. 同步等待到期/静默只是「不再等」，绝不等同于「杀进程」。杀进程只发生在
+//    1800s 兜底、kill_task、会话取消这三条路径上。
+// ---------------------------------------------------------------------------
+
+export type CommandTaskStatus = 'running' | 'exited' | 'timeout' | 'killed'
+
+interface CommandTask {
+  taskId: string
+  child: ChildProcess
+  conversationId?: number
+  logPath: string
+  logStream: WriteStream
+  bytesWritten: number
+  logTruncated: boolean
+  status: CommandTaskStatus
+  exitCode: number | null
+  /** 是否按后台任务对待（background=true 或已被转后台）。 */
+  background: boolean
+  spawnFailed: boolean
+  finished: boolean
+  startedAt: number
+  /** 最后一次有新输出的时间，20 秒静默判定用它。 */
+  lastOutputAt: number
+  /** 同步返回用的内存副本（有上限）；转后台后的读取走日志文件。 */
+  syncStdout: Buffer[]
+  syncStderr: Buffer[]
+  syncBytes: number
+  syncTruncated: boolean
+  /** 有新输出/结束时唤醒等待者（同一任务同时只有一个等待者）。 */
+  wake?: () => void
+  maxTimer?: NodeJS.Timeout
+  retentionTimer?: NodeJS.Timeout
+  /** 结束后的副作用（如工作区变更捕获），异常不影响收尾。 */
+  afterExit?: () => void
+  cancelEntry: RunningCommandEntry
+}
+
+const commandTasks = new Map<string, CommandTask>()
+
+function wakeTask(task: CommandTask): void {
+  const wake = task.wake
+  task.wake = undefined
+  wake?.()
+}
+
+/** 等下一次输出/结束，最多等 waitMs（到期也正常返回，不抛错）。 */
+function nextTaskEvent(task: CommandTask, waitMs: number): Promise<void> {
+  if (task.finished) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      task.wake = undefined
+      resolve()
+    }, Math.max(10, waitMs))
+    task.wake = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+  })
+}
+
+function backgroundTaskCount(conversationId?: number): { global: number; local: number } {
+  let global = 0
+  let local = 0
+  for (const task of Array.from(commandTasks.values())) {
+    if (!task.background || task.finished) continue
+    global++
+    if (typeof conversationId === 'number' && task.conversationId === conversationId) local++
+  }
+  return { global, local }
+}
+
 /**
- * Execute a shell command with a timeout. Resolves (never rejects) with
- * stdout, stderr, and exitCode. On timeout the whole process tree is killed
- * and exitCode is null with a note appended to stderr.
+ * 追加「输出超过上限」的说明，并把它的字节数记进 {@link CommandTask.bytesWritten}。
  *
- * @param conversationId 会话 id：命令登记进该会话的注册表，取消回合时可整组杀。
+ * <p>必须记账：`bytesWritten` 是 `get_task_output` 的读取边界（`size`），漏记这段说明
+ * 就等于文件里明明有 73 字节提示、API 却认为日志已经读到底 —— 实测表现为
+ * `cursor=20971520` 传进去只拿到空串、`nextCursor` 纹丝不动，提示永远读不到。</p>
  */
-function execWithTimeout(
+function appendTruncateNotice(task: CommandTask): void {
+  task.logStream.write(TASK_LOG_TRUNCATE_NOTICE)
+  task.bytesWritten += Buffer.byteLength(TASK_LOG_TRUNCATE_NOTICE)
+}
+
+/** 收一条输出：先落日志（全量，20MB 封顶），再追加内存副本（4MB 封顶）。 */
+function appendTaskOutput(task: CommandTask, chunk: Buffer, isStderr: boolean): void {
+  if (task.finished || chunk.length === 0) return
+  task.lastOutputAt = Date.now()
+
+  if (!task.logTruncated) {
+    const remain = MAX_TASK_LOG_BYTES - task.bytesWritten
+    if (remain > 0) {
+      const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk
+      task.logStream.write(slice)
+      task.bytesWritten += slice.length
+      if (slice.length < chunk.length) {
+        task.logTruncated = true
+        appendTruncateNotice(task)
+      }
+    } else {
+      task.logTruncated = true
+      appendTruncateNotice(task)
+    }
+  }
+
+  if (task.syncBytes < MAX_COMMAND_BUFFER) {
+    const remain = MAX_COMMAND_BUFFER - task.syncBytes
+    const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk
+    ;(isStderr ? task.syncStderr : task.syncStdout).push(slice)
+    task.syncBytes += slice.length
+    if (slice.length < chunk.length) task.syncTruncated = true
+  } else {
+    task.syncTruncated = true
+  }
+
+  wakeTask(task)
+}
+
+/** 启动一条命令任务（立即 spawn）。同步/后台的差别只在调用方怎么等它。 */
+function startCommandTask(
   command: string,
   cwd: string | undefined,
-  timeoutMs: number,
-  conversationId?: number
-): Promise<ExecResult> {
-  return new Promise((resolve) => {
-    let settled = false
-    let timedOut = false
-    let timer: NodeJS.Timeout | undefined
+  conversationId: number | undefined,
+  background: boolean
+): CommandTask {
+  const taskId = randomUUID()
+  const tasksDir = join(tmpdir(), 'nova-tasks')
+  mkdirSync(tasksDir, { recursive: true })
+  const logPath = join(tasksDir, `${taskId}.log`)
+  const logStream = createWriteStream(logPath, { flags: 'w' })
 
-    // Windows：前置 `chcp 65001` 把当前 cmd 会话的输出码页切到 UTF-8，避免中文输出乱码；
-    // 输出仍按原始 Buffer 收集，交由 decodeOutput 做编码探测，兼容个别固定 GBK 输出的工具。
-    // 环境变量统一由 buildCommandEnv 构建：它会（幂等地）把 Nova 私有运行时的 bin 目录
-    // 前置进 PATH，并注入 UV_* 变量；PYTHONIOENCODING=utf-8 也由它保留。
-    // 只影响这个子进程，不改系统 PATH、不写注册表。
-    const effectiveCommand =
-      process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command
+  // Windows：前置 `chcp 65001` 把 cmd 会话的输出码页切到 UTF-8，避免中文输出乱码；
+  // 输出仍按原始 Buffer 收集，交由 decodeOutput 做编码探测，兼容固定 GBK 输出的工具。
+  // stdin 用 ignore：交互式反问会无限期挂住，而这类命令应当转后台而非阻塞回合。
+  const effectiveCommand =
+    process.platform === 'win32' ? `chcp 65001>nul & ${command}` : command
 
-    // exec 会把选项透传给 spawn，`detached` 在运行时生效（Node 的类型里未声明），
-    // 非 Windows 上让子进程自成进程组，超时才能整组结束。
-    const execOpts = {
-      cwd,
-      maxBuffer: MAX_COMMAND_BUFFER,
-      encoding: 'buffer',
-      detached: process.platform !== 'win32',
-      env: buildCommandEnv()
-    } as ExecOptionsWithBufferEncoding & { detached: boolean }
+  const child = spawn(effectiveCommand, {
+    cwd,
+    shell: true,
+    detached: process.platform !== 'win32',
+    env: buildCommandEnv(),
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
 
-    const child = exec(
-      effectiveCommand,
-      execOpts,
-      (error: ExecException | null, stdout: Buffer, stderr: Buffer) => {
-        if (settled) return
-        settled = true
-        if (timer) clearTimeout(timer)
-        unregisterRunningCommand(conversationId, entry)
-        const out = clampOutput(decodeOutput(stdout))
-        let err = clampOutput(decodeOutput(stderr))
-        if (error) {
-          // error.code can be a number (exit code) or a string (signal name)
-          const exitCode = typeof error.code === 'number' ? error.code : null
-          if (timedOut) err += '\n[Process terminated: timeout]'
-          // 用户取消（killRunningCommandsForConversation 置位）与普通信号区分开：
-          // 卡片要把「用户主动中断」和异常死亡显示成不同语义。
-          else if (entry.cancelled.value) err += '\n[Process terminated: user cancelled]'
-          // 输出撞上 stdio 上限被杀：给模型一句能照做的话，否则它只会看到 "signal"
-          // 然后原样重试同一条命令。
-          else if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-            const mb = Math.round(MAX_COMMAND_BUFFER / 1024 / 1024)
-            err +=
-              `\n[输出超过 ${mb}MB 上限，进程已被终止]` +
-              `\n请把命令改成只取需要的部分：限制行数（head/tail、Select-Object -First）、` +
-              `限定文件或目录范围，或用管道过滤关键字。`
-          } else if (error.killed) err += '\n[Process terminated: signal]'
-          resolve({ stdout: out, stderr: err, exitCode })
-        } else {
-          resolve({ stdout: out, stderr: err, exitCode: 0 })
-        }
+  const startedAt = Date.now()
+  const cancelEntry: RunningCommandEntry = { child, cancelled: { value: false } }
+  const task: CommandTask = {
+    taskId,
+    child,
+    conversationId,
+    logPath,
+    logStream,
+    bytesWritten: 0,
+    logTruncated: false,
+    status: 'running',
+    exitCode: null,
+    background,
+    spawnFailed: false,
+    finished: false,
+    startedAt,
+    lastOutputAt: startedAt,
+    syncStdout: [],
+    syncStderr: [],
+    syncBytes: 0,
+    syncTruncated: false,
+    cancelEntry
+  }
+  commandTasks.set(taskId, task)
+  // 登记进会话注册表：转后台后仍留在这里，这样「停止回合」也能把它一起杀掉。
+  registerRunningCommand(conversationId, cancelEntry)
+
+  // 写流必须有 error 监听：磁盘满 / 权限问题时未处理的 'error' 会直接打崩主进程。
+  // 出错就当作「日志已不可用」，任务本身继续跑，取输出走空快照。
+  logStream.on('error', () => {
+    task.logTruncated = true
+  })
+
+  child.stdout?.on('data', (chunk: Buffer) => appendTaskOutput(task, chunk, false))
+  child.stderr?.on('data', (chunk: Buffer) => appendTaskOutput(task, chunk, true))
+  // 管道被销毁时（进程树被强杀）会发 error；忽略即可，收尾由 exit/close 负责。
+  child.stdout?.on('error', () => {})
+  child.stderr?.on('error', () => {})
+
+  child.once('error', (err: Error) => {
+    task.spawnFailed = true
+    appendTaskOutput(task, Buffer.from(`\n[命令启动失败: ${err.message}]\n`, 'utf-8'), true)
+    finalizeTask(task, null, null)
+  })
+
+  child.on('exit', (code, signal) => {
+    // 孙进程可能持有 stdio 句柄，导致 'close' 迟迟不来；兜底 2 秒强制收尾。
+    setTimeout(() => {
+      if (!task.finished) finalizeTask(task, code, signal)
+    }, 2_000).unref()
+  })
+  child.on('close', (code, signal) => finalizeTask(task, code, signal))
+
+  // 后台总时长兜底：安全网，正常命令不会跑到这里。
+  task.maxTimer = setTimeout(() => killTaskProcess(task, 'timeout'), BACKGROUND_TASK_MAX_MS)
+  task.maxTimer.unref()
+
+  return task
+}
+
+/** 收尾：状态定稿、写结束说明、关日志、注销注册表、保留一段可读窗口。 */
+function finalizeTask(
+  task: CommandTask,
+  code: number | null,
+  signal: NodeJS.Signals | null
+): void {
+  if (task.finished) return
+  task.finished = true
+  if (task.status === 'running') task.status = 'exited'
+  task.exitCode = code
+
+  if (task.maxTimer) clearTimeout(task.maxTimer)
+  unregisterRunningCommand(task.conversationId, task.cancelEntry)
+
+  // 结束说明：模型与卡片都靠它区分「正常结束 / 用户中断 / 超时 / 启动失败」。
+  let note = ''
+  if (task.status === 'timeout') note = '\n[Process terminated: timeout]\n'
+  else if (task.status === 'killed') note = '\n[Process terminated: user cancelled]\n'
+  else if (signal) note = `\n[Process terminated: ${signal}]\n`
+  if (note && !task.logTruncated) {
+    task.logStream.write(note)
+    task.bytesWritten += Buffer.byteLength(note)
+  }
+  task.logStream.end()
+
+  wakeTask(task)
+  try {
+    task.afterExit?.()
+  } catch {
+    // 变更追踪失败不影响任务收尾
+  }
+
+  // 留一段可读窗口，避免模型最后一次取输出扑空；之后删日志、移出内存表。
+  task.retentionTimer = setTimeout(() => {
+    commandTasks.delete(task.taskId)
+    rmSync(task.logPath, { force: true })
+  }, TASK_RETENTION_MS)
+  task.retentionTimer.unref()
+}
+
+/** 主动终止：先定状态再杀（避免 close 回调把状态写回 exited）。 */
+function killTaskProcess(task: CommandTask, reason: 'timeout' | 'killed'): void {
+  if (task.finished || task.status !== 'running') return
+  task.status = reason
+  task.cancelEntry.cancelled.value = reason === 'killed'
+  killProcessTree(task.child)
+  // 进程已不存在（或 taskkill 无响应）时兜底收尾，别让任务永远停在 running。
+  setTimeout(() => {
+    if (!task.finished) finalizeTask(task, null, null)
+  }, 3_000).unref()
+}
+
+/**
+ * 等同步阶段的结局：正常结束，或转后台（静默 20 秒 / 超过同步外框）。
+ * 返回 'background' 只表示「不再等」，进程仍在跑。
+ */
+async function waitForCommandOutcome(
+  task: CommandTask,
+  syncWindowMs: number
+): Promise<'exited' | 'background'> {
+  const deadline = task.startedAt + syncWindowMs
+  while (!task.finished) {
+    if (task.background) return 'background'
+    const now = Date.now()
+    if (now - task.lastOutputAt >= SYNC_SILENCE_BACKGROUND_MS) return 'background'
+    if (now >= deadline) return 'background'
+    const wakeAt = Math.min(deadline, task.lastOutputAt + SYNC_SILENCE_BACKGROUND_MS)
+    await nextTaskEvent(task, wakeAt - now)
+  }
+  return 'exited'
+}
+
+/** 同步返回结果：stdout/stderr 分开（内存副本），附带状态与退出码。 */
+function buildExecResult(task: CommandTask): ExecResult {
+  const rawStdout = decodeOutput(Buffer.concat(task.syncStdout), task.syncTruncated)
+  const rawStderr = decodeOutput(Buffer.concat(task.syncStderr), task.syncTruncated)
+  // 交付层被裁剪（单路上限）与内存层被裁剪（4MB）都要给 taskId：
+  // 两种情况下完整内容都还躺在日志里，没有 id 就等于告诉模型「这条信息你取不到」。
+  const clipped = rawStdout.length > MAX_OUTPUT_CHARS || rawStderr.length > MAX_OUTPUT_CHARS
+  const stdout = clampOutput(rawStdout)
+  let stderr = clampOutput(rawStderr)
+  if (task.syncTruncated) {
+    stderr +=
+      `\n[同步阶段输出超过 ${Math.round(MAX_COMMAND_BUFFER / 1024 / 1024)}MB，已截断；` +
+      `完整输出在任务日志里，用 get_task_output(taskId="${task.taskId}", cursor=0) 读取]`
+  } else if (clipped) {
+    stderr +=
+      `\n[单路输出超过 ${MAX_OUTPUT_CHARS} 字符，已截断；` +
+      `完整输出在任务日志里，用 get_task_output(taskId="${task.taskId}", cursor=0) 读取]`
+  }
+  return {
+    stdout,
+    stderr,
+    exitCode: task.exitCode,
+    status: task.status,
+    ...(task.syncTruncated || clipped ? { taskId: task.taskId } : {})
+  }
+}
+
+/** 从日志读一段：不传 cursor 时给尾部窗口，传了就只读增量。 */
+async function readTaskLog(
+  task: CommandTask,
+  cursor: number | undefined
+): Promise<{ text: string; nextCursor: number; clipped: boolean }> {
+  const size = task.bytesWritten
+  const start =
+    cursor === undefined ? Math.max(0, size - MAX_TASK_READ_BYTES) : Math.min(Math.max(0, cursor), size)
+  const len = Math.min(size - start, MAX_TASK_READ_BYTES)
+  if (len <= 0) return { text: '', nextCursor: start, clipped: false }
+
+  const handle = await open(task.logPath, 'r').catch(() => null)
+  // 日志流是异步 open 的：spawn 后立刻取输出时文件可能还没建出来，此时返回空快照，
+  // 而不是把一次正常的首次轮询报成工具错误。
+  if (!handle) return { text: '', nextCursor: start, clipped: false }
+  try {
+    const buf = Buffer.alloc(len)
+    const { bytesRead } = await handle.read(buf, 0, len, start)
+    const clipped = bytesRead < size - start
+    return {
+      text: clampOutput(decodeOutput(buf.subarray(0, bytesRead), clipped)),
+      nextCursor: start + bytesRead,
+      clipped
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+/** 转后台 / 主动后台时返回给模型的结果：仍在跑，并给出取输出的用法。 */
+async function backgroundPayload(task: CommandTask): Promise<Record<string, unknown>> {
+  const snapshot = await readTaskLog(task, undefined)
+  return {
+    status: 'running',
+    taskId: task.taskId,
+    pid: task.child.pid ?? null,
+    logPath: task.logPath,
+    stdout: snapshot.text,
+    stderr: '',
+    exitCode: null,
+    nextCursor: snapshot.nextCursor,
+    runningMs: Date.now() - task.startedAt,
+    hint:
+      '命令仍在后台运行，未结束。用 get_task_output(taskId, waitMs, cursor) 继续获取输出；' +
+      '也可以先执行其它步骤，任务结束后输出仍可读取一段时间。不要原样重复执行同一条命令。'
+  }
+}
+
+/**
+ * `waitMs` 钳制：非有限值或非正数回退默认 60s，超出上限按 600s 处理，不报错。
+ *
+ * <p>「不报错」是刻意的：模型传 999999 本意是「能等多久等多久」，直接失败等于
+ * 把一次正常的长任务轮询变成工具错误；钳成边界比报错有用。</p>
+ */
+export function clampTaskWait(waitMs?: number): number {
+  if (typeof waitMs !== 'number' || !Number.isFinite(waitMs) || waitMs <= 0) {
+    return DEFAULT_TASK_WAIT_MS
+  }
+  return Math.min(Math.max(waitMs, MIN_TASK_WAIT_MS), MAX_TASK_WAIT_MS)
+}
+
+async function handleGetTaskOutput(
+  _event: Electron.IpcMainInvokeEvent,
+  taskId: string,
+  waitMs?: number,
+  cursor?: number
+): Promise<ToolExecutionResult> {
+  return safeExecute(async () => {
+    const task = commandTasks.get(taskId)
+    if (!task) {
+      throw new Error(
+        `任务 ${taskId} 不存在或已过期（结束后仅保留 ${TASK_RETENTION_MS / 60_000} 分钟），` +
+          `请重新执行命令或用 kill_task 确认状态`
+      )
+    }
+
+    const wait = clampTaskWait(waitMs)
+    const from =
+      typeof cursor === 'number' && Number.isFinite(cursor) && cursor >= 0
+        ? Math.floor(cursor)
+        : undefined
+    const deadline = Date.now() + wait
+    // 没有 cursor 时的「基线」取调用那一刻的字节数：之后只要还没产出新内容，
+    // 就按 waitMs 等下去。否则首轮不带 cursor 会立刻返回空快照 —— 模型会误以为
+    // 「等过了就是这么空」，从而不再轮询，静默长任务直接被放弃。
+    const baseline = from === undefined ? task.bytesWritten : from
+
+    // 有新增就立刻返回；没有就等到有新增、任务结束或 waitMs 到期——到期不是失败。
+    while (true) {
+      if (task.bytesWritten > baseline || task.finished) break
+      const remain = deadline - Date.now()
+      if (remain <= 0) break
+      await nextTaskEvent(task, Math.min(remain, 200))
+    }
+
+    const snapshot = await readTaskLog(task, from)
+    return JSON.stringify({
+      status: task.status,
+      exitCode: task.exitCode,
+      output: snapshot.text,
+      nextCursor: snapshot.nextCursor,
+      truncated: task.logTruncated || snapshot.clipped,
+      runningMs: Date.now() - task.startedAt
+    })
+  })
+}
+
+async function handleKillTask(
+  _event: Electron.IpcMainInvokeEvent,
+  taskId: string
+): Promise<ToolExecutionResult> {
+  return safeExecute(async () => {
+    const task = commandTasks.get(taskId)
+    if (!task) throw new Error(`任务 ${taskId} 不存在或已过期`)
+
+    if (!task.finished) {
+      killTaskProcess(task, 'killed')
+      // 最多等 3 秒收尾，保证返回时状态已确定，而不是含糊的「正在杀」。
+      const deadline = Date.now() + 3_000
+      while (!task.finished && Date.now() < deadline) {
+        await nextTaskEvent(task, 200)
       }
-    )
+    }
 
-    // 登记：exec 同步返回 child，注册后即可被取消链路命中。
-    // entry.cancelled 供回调区分死因（见上方注释）。
-    const entry: RunningCommandEntry = { child, cancelled: { value: false } }
-    registerRunningCommand(conversationId, entry)
-
-    timer = setTimeout(() => {
-      timedOut = true
-      killProcessTree(child)
-    }, timeoutMs)
+    const snapshot = await readTaskLog(task, undefined)
+    return JSON.stringify({
+      status: task.status,
+      exitCode: task.exitCode,
+      output: snapshot.text,
+      nextCursor: snapshot.nextCursor
+    })
   })
 }
 
@@ -2268,7 +2760,8 @@ async function handleRunCommand(
   command: string,
   cwd?: string,
   conversationId?: number,
-  timeoutMs?: number
+  timeoutMs?: number,
+  background?: boolean
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
     const err = validateNonEmptyString(command, 'command')
@@ -2321,36 +2814,67 @@ async function handleRunCommand(
 
     const [effectiveCwd] = await authorize(root, checks, window)
 
-    const rawTimeout =
-      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
-        ? timeoutMs
-        : DEFAULT_COMMAND_TIMEOUT_MS
-    const timeout = Math.min(
-      Math.max(rawTimeout, MIN_COMMAND_TIMEOUT_MS),
-      MAX_COMMAND_TIMEOUT_MS
-    )
+    const timeout = clampCommandTimeout(timeoutMs)
+
+    // 后台并发上限：超限直接拒绝、不排队 —— 排队只是把进程堆积推迟到更晚暴露。
+    if (background === true) {
+      const { global, local } = backgroundTaskCount(conversationId)
+      if (local >= MAX_BACKGROUND_TASKS_PER_CONVERSATION) {
+        throw new Error(
+          `本会话后台任务已达 ${MAX_BACKGROUND_TASKS_PER_CONVERSATION} 个上限。` +
+            `请先用 get_task_output 取回结果，或用 kill_task 结束其中一个。`
+        )
+      }
+      if (global >= MAX_BACKGROUND_TASKS_GLOBAL) {
+        throw new Error(`本机后台任务已达 ${MAX_BACKGROUND_TASKS_GLOBAL} 个上限，请先结束其它会话的后台任务。`)
+      }
+    }
 
     // 命令执行前抓工作区基线：只有本轮新出现的路径才进变更卡片。
     // 必须在这里取（而不是执行后），才能把用户历史遗留的未提交/未跟踪文件排除干净。
-    // 注意位置：要放在下面那道「取消门」之前 —— 那道门与 execWithTimeout 之间
+    // 注意位置：要放在下面那道「取消门」之前 —— 那道门与 spawn 之间
     // 刻意不允许 await，否则会破坏「通过检查即先于 spawn 生效」的保证。
     const gitBaselinePaths = await readGitBaselinePaths(effectiveCwd)
 
     // spawn 前的最后一道门：准备期间若用户已停止，这条命令不再启动。
-    // 与 execWithTimeout 之间没有 await，因此这里通过就必然先于 spawn 生效。
+    // 与 startCommandTask 之间没有 await，因此这里通过就必然先于 spawn 生效。
     if (currentCancelGeneration(conversationId) !== admittedGeneration) {
       return JSON.stringify({
+        status: 'killed',
         stdout: '',
         stderr: '[Process terminated: user cancelled]',
         exitCode: null
       })
     }
 
-    let result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
+    const startTask = (): CommandTask => {
+      const task = startCommandTask(command, effectiveCwd, conversationId, background === true)
+      // 仅 git 仓库目录：任务结束后捕获本轮新出现的工作区变更（异步，不影响返回）。
+      task.afterExit = () => {
+        void captureGitChanges(effectiveCwd, root, conversationId, gitBaselinePaths)
+      }
+      return task
+    }
 
-    // 仅 git 仓库目录：命令执行后捕获**本轮新出现**的工作区变更（异步，不阻塞返回）。
-    // 非 git 目录（基线为 null）本就不追踪，避免误报。
-    void captureGitChanges(effectiveCwd, root, conversationId, gitBaselinePaths)
+    // 主动后台：不等，直接把 taskId 交给模型。
+    if (background === true) {
+      return JSON.stringify(await backgroundPayload(startTask()))
+    }
+
+    let task = startTask()
+
+    // 同步等待：正常结束，或静默 20s / 超过同步外框 → 转后台继续跑（不杀进程）。
+    if ((await waitForCommandOutcome(task, timeout)) === 'background') {
+      task.background = true
+      return JSON.stringify(await backgroundPayload(task))
+    }
+
+    if (task.spawnFailed) {
+      // 进程根本没起来属于真失败：必须走 success=false，让后端连续失败计数生效。
+      throw new Error(buildExecResult(task).stderr.trim() || '命令启动失败')
+    }
+
+    let result = buildExecResult(task)
 
     // ── 自动补齐运行时（不询问用户）──────────────────────────────────────
     // 只有"这条命令因为缺 Python 跑不起来"时才触发；环境正常时这段完全不执行。
@@ -2360,13 +2884,17 @@ async function handleRunCommand(
       const provisioned = await autoProvisionPython(event)
       if (provisioned) {
         // 只重试一次：再失败就如实报错，绝不循环安装。
-        result = await execWithTimeout(command, effectiveCwd, timeout, conversationId)
-        void captureGitChanges(effectiveCwd, root, conversationId, gitBaselinePaths)
+        task = startTask()
+        if ((await waitForCommandOutcome(task, timeout)) === 'background') {
+          task.background = true
+          return JSON.stringify(await backgroundPayload(task))
+        }
+        result = buildExecResult(task)
         detected = detectRuntimeHint(command, result.exitCode, result.stderr)
       }
     }
 
-    // Return a JSON string so the renderer can parse stdout/stderr/exitCode
+    // Return a JSON string so the renderer can parse stdout/stderr/exitCode/status
     return JSON.stringify(detected ? { ...result, hint: detected.hint } : result)
   })
 }
@@ -3008,6 +3536,8 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WRITE_FILE, handleWriteFile)
   ipcMain.handle(IPC_CHANNELS.EDIT_FILE, handleEditFile)
   ipcMain.handle(IPC_CHANNELS.RUN_COMMAND, handleRunCommand)
+  ipcMain.handle(IPC_CHANNELS.GET_TASK_OUTPUT, handleGetTaskOutput)
+  ipcMain.handle(IPC_CHANNELS.KILL_TASK, handleKillTask)
   // 运行时探测：同步纯 fs（5–15ms），不需要异步也不用超时。返回 probe 供设置页展示，
   // envBlock 供渲染层随消息上行。
   // force=true 时先失效缓存再探测：设置页「重新检测」按钮要用，
@@ -3292,6 +3822,7 @@ export function registerFileHandlers(): void {
     (conversationId) => sessionRoots.get(conversationId) ?? userSelectedRoot ?? null
   )
   ipcMain.handle(IPC_CHANNELS.SET_SESSION_WORKSPACE, handleSetSessionWorkspace)
+  ipcMain.handle(IPC_CHANNELS.GET_AUTO_WORKSPACE, handleGetAutoWorkspace)
 
   // 取消链路：用户「停止任务」时由渲染层调用，杀掉该会话全部在跑命令。
   // 返回击杀数量：0 表示没有在跑的命令（回合可能卡在 LLM 流或审批上），
