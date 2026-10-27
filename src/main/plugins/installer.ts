@@ -23,6 +23,8 @@ const ARCHIVE_HOSTS = new Set(['codeload.github.com', 'github.com'])
 const MCP_COMMANDS = new Set(['npx', 'uvx'])
 
 const SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+/** 专家 code 允许下划线/点/连字符（与后端 Tool 名、扫描器的字符集保持一致）。 */
+const AGENT_CODE_RE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/
 
 function marketRoot(userId: number): string {
   return join(app.getPath('userData'), 'market', String(userId), getDeviceId())
@@ -114,28 +116,52 @@ async function installSkill(
   }
 }
 
-/** 专家：把 manifest 里的定义落成 AGENT.md（执行链路见后端子代理，后续接入）。 */
+/** 专家安装索引：pluginId → 实际落盘的 code，供卸载精确清理（避免留下孤儿定义）。 */
+const AGENT_INDEX_FILE = '.installed.json'
+
+async function readAgentIndex(agentsDir: string): Promise<Record<string, string>> {
+  try {
+    const raw = JSON.parse(await readFile(join(agentsDir, AGENT_INDEX_FILE), 'utf-8'))
+    return raw && typeof raw === 'object' ? (raw as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
+async function writeAgentIndex(agentsDir: string, index: Record<string, string>): Promise<void> {
+  await writeFile(join(agentsDir, AGENT_INDEX_FILE), JSON.stringify(index, null, 2), 'utf-8')
+}
+
+/** 专家：把定义落成 agents/&lt;code&gt;.md（与 Trae/Claude Code 的 subagent 文件布局一致）。 */
 async function installAgent(
   userId: number,
+  pluginId: string,
   code: string,
   manifest: PluginManifest
 ): Promise<PluginInstallResult> {
-  if (!SKILL_NAME_RE.test(code)) throw new Error('专家 code 非法')
+  if (!AGENT_CODE_RE.test(code) || code.length > 64) throw new Error('专家 code 非法')
   const content = String(manifest.content ?? '')
   if (!content) throw new Error('清单缺少专家定义')
-  const dir = ensureInside(join(marketRoot(userId), 'agents'), code)
-  await mkdir(dir, { recursive: true })
+  const agentsDir = join(marketRoot(userId), 'agents')
+  await mkdir(agentsDir, { recursive: true })
   const front = [
     '---',
     `name: ${manifest.name ?? code}`,
     `description: ${String(manifest.description ?? '').replace(/\s+/g, ' ')}`,
-    `model: ${manifest.model ?? 'deepseek'}`,
+    ...(manifest.model ? [`model: ${manifest.model}`] : []),
+    ...(Array.isArray(manifest.tools) && manifest.tools.length > 0
+      ? [`tools: ${manifest.tools.map(String).join(', ')}`]
+      : []),
     '---',
     '',
     content
   ].join('\n')
-  await writeFile(join(dir, 'AGENT.md'), front, 'utf-8')
-  return { ok: true, path: dir }
+  const file = join(agentsDir, `${code}.md`)
+  await writeFile(file, front, 'utf-8')
+  const index = await readAgentIndex(agentsDir)
+  index[pluginId] = code
+  await writeAgentIndex(agentsDir, index)
+  return { ok: true, path: file }
 }
 
 /** MCP：把 server 配置合并进 mcp.json，然后热重载 MCP 管理器。 */
@@ -178,7 +204,7 @@ export async function installPlugin(
     if (kind === 'skill') {
       result = await installSkill(userId, pluginName, manifest)
     } else if (kind === 'agent') {
-      result = await installAgent(userId, String(manifest.code ?? pluginName), manifest)
+      result = await installAgent(userId, pluginId, String(manifest.code ?? pluginName), manifest)
     } else if (kind === 'mcp') {
       result = await installMcp(pluginName, manifest)
     } else {
@@ -207,8 +233,23 @@ export async function uninstallPlugin(
     if (kind === 'skill' && SKILL_NAME_RE.test(pluginName)) {
       await rm(ensureInside(join(root, 'skills'), pluginName), { recursive: true, force: true })
     }
-    if (kind === 'agent' && SKILL_NAME_RE.test(pluginName)) {
-      await rm(ensureInside(join(root, 'agents'), pluginName), { recursive: true, force: true })
+    if (kind === 'agent') {
+      const agentsDir = join(root, 'agents')
+      // 优先按安装索引精确清理（code 可能与目录名 / 展示名不同）。
+      const index = await readAgentIndex(agentsDir)
+      const code = index[pluginId]
+      if (code) {
+        await rm(ensureInside(agentsDir, `${code}.md`), { force: true })
+        await rm(ensureInside(agentsDir, code), { recursive: true, force: true })
+        delete index[pluginId]
+        await writeAgentIndex(agentsDir, index)
+      }
+      // 兜底：新旧两种布局都按名称再清一次（覆盖旧版安装留下的文件）。
+      // 展示名可能是中文，只有符合 code 字符集时才按名称清。
+      if (SKILL_NAME_RE.test(pluginName)) {
+        await rm(ensureInside(agentsDir, `${pluginName}.md`), { force: true })
+        await rm(ensureInside(agentsDir, pluginName), { recursive: true, force: true })
+      }
     }
     if (kind === 'mcp') {
       const configPath = join(app.getPath('userData'), 'mcp.json')

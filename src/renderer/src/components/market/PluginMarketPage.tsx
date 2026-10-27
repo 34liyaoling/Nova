@@ -3,6 +3,7 @@ import { ArrowLeft, Check, RefreshCw, Search } from 'lucide-react'
 import { Spinner, Tabs, showToast } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
+import { useAgentStore } from '@/stores/agentStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { describeLoadError } from '@/services/api'
 import { loadMcpTools } from '@/services/mcp'
@@ -96,12 +97,14 @@ export function PluginMarketPage(): JSX.Element {
 
   const installedInTab = catalog.filter((item) => installed.has(item.id)).length
 
-  /** 安装/卸载后刷新对应加载器：技能重扫、MCP 重拉工具清单、专家暂只落盘。 */
+  /** 安装/卸载后刷新对应加载器：技能重扫、MCP 重拉工具清单、专家重扫定义。 */
   const refreshLoader = async (type: PluginType): Promise<void> => {
     if (type === 'skill') {
       await useSkillStore.getState().scan(projectPath, user?.userId ?? null)
     } else if (type === 'mcp') {
       await loadMcpTools()
+    } else if (type === 'agent') {
+      await useAgentStore.getState().scan(user?.userId ?? null)
     }
   }
 

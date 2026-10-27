@@ -3,7 +3,8 @@ import { mkdir, rm } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { getDeviceId } from '../deviceId'
 import { installPlugin, uninstallPlugin } from '../plugins/installer'
-import type { PluginInstallResult, PluginManifest } from '../../shared/types'
+import { scanAgentsDir } from '../plugins/agents'
+import type { AgentDefinition, PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /**
  * 插件隔离目录：<userData>/market/<user_id>/<device_id>/
@@ -83,9 +84,32 @@ async function handleRemoveInstall(
   }
 }
 
+/**
+ * 扫描本用户 × 本设备下已安装的市场专家。
+ *
+ * <p>服务端在正式产品中是远端服务器，读不到这里的文件；因此必须由客户端扫描
+ * 并随聊天请求上送。兼容两种布局：</p>
+ * <ul>
+ *   <li>新布局：agents/&lt;code&gt;.md</li>
+ *   <li>旧布局：agents/&lt;code&gt;/AGENT.md</li>
+ * </ul>
+ */
+async function handleScanAgents(
+  _event: Electron.IpcMainInvokeEvent,
+  userId: unknown
+): Promise<{ ok: boolean; agents?: AgentDefinition[]; error?: string }> {
+  try {
+    const agents = await scanAgentsDir(join(marketRoot(userId), 'agents'))
+    return { ok: true, agents }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
 export function registerPluginHandlers(): void {
   ipcMain.handle('plugins:prepare-install', handlePrepareInstall)
   ipcMain.handle('plugins:remove-install', handleRemoveInstall)
+  ipcMain.handle('plugins:scan-agents', handleScanAgents)
   ipcMain.handle('plugins:get-device-id', () => getDeviceId())
 
   // 真正的安装/卸载：下载 → 校验 → 落盘 → 注册到加载器。

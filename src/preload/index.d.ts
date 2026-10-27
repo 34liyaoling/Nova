@@ -28,6 +28,7 @@ import {
   PluginInstallResult,
   PluginManifest,
   PluginType,
+  AgentScanResult,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -300,6 +301,8 @@ interface PluginsApi {
   getDeviceId(): Promise<string>
   prepareInstall(userId: number, pluginId: string, version: string): Promise<PluginDirResult>
   removeInstall(userId: number, pluginId: string): Promise<PluginDirResult>
+  /** 扫描本用户 × 本设备下已安装的市场专家（供聊天请求上送）。 */
+  scanAgents(userId: number): Promise<AgentScanResult>
   /** 下载 → 校验 → 落盘 → 注册到加载器。 */
   install(payload: {
     userId: number

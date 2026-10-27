@@ -496,6 +496,13 @@ export interface SendMessageRequest {
   images?: ImagePayload[]
   /** 本次可用的技能元数据（客户端扫描本地技能目录后携带，已按启用状态与同名去重过滤）。 */
   skills?: SkillMeta[]
+  /**
+   * 本次可用的市场专家定义（客户端扫描本地已安装专家后携带）。
+   *
+   * <p>服务端只在本次请求内使用：暴露为 sub_agent__&lt;code&gt; 并在派发时作为系统提示词，
+   * 请求结束即丢弃。不落库、不读客户端目录。</p>
+   */
+  agents?: AgentDefinition[]
   /** 用户显式 /name 调用时指定的技能名，可空。 */
   forcedSkill?: string
   /**
@@ -522,6 +529,28 @@ export interface SkillMeta {
 export interface SkillInfo extends SkillMeta {
   scope: SkillScope
   dir: string
+}
+
+/**
+ * 市场专家定义（客户端扫描本地已安装专家后随请求上行）。
+ *
+ * <p>与内置子代理的区别只有来源：不放数据库，不落服务端，仅在单次请求内生效。</p>
+ */
+export interface AgentDefinition {
+  code: string
+  name: string
+  description: string
+  content: string
+  model?: string
+  /** 工具白名单；为空表示沿用「无白名单」的兼容行为。 */
+  tools?: string[]
+}
+
+/** 客户端扫描已安装专家的结果。 */
+export interface AgentScanResult {
+  ok: boolean
+  agents?: AgentDefinition[]
+  error?: string
 }
 
 /** 技能管理操作（新建/保存/删除）的结果。 */
@@ -1072,6 +1101,8 @@ export interface PluginManifest {
   avatar?: string
   model?: string
   content?: string
+  /** 专家：可选工具白名单（工具名数组）。 */
+  tools?: string[]
   /** MCP：启动命令。 */
   command?: string
   args?: string[]

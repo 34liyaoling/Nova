@@ -3,6 +3,7 @@ import { streamMessage, type SSECallbacks } from '@/services/sse'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSkillStore } from '@/stores/skillStore'
+import { useAgentStore } from '@/stores/agentStore'
 import {
   cancelConversation,
   submitToolResult as apiSubmitToolResult,
@@ -1612,6 +1613,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       //（previewUrl 与 dataBase64 体积相当，带上会把请求体白翻一倍）
       images: options?.images?.map(toImagePayload),
       skills: useSkillStore.getState().enabledSkills(),
+      // 市场专家定义在用户本地（服务端读不到），由客户端扫描后随请求上送；
+      // 无专家时不带该字段，保持与旧行为完全一致。
+      ...(useAgentStore.getState().agents.length > 0
+        ? { agents: useAgentStore.getState().agents }
+        : {}),
       forcedSkill: options?.forcedSkill,
       // 本机环境事实块：启动时已预取，这里通常命中缓存（≈0ms）。
       // 取不到就传 undefined —— 环境块是加分项，不能因为探测失败让消息发不出去。

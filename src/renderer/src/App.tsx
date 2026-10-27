@@ -13,6 +13,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
+import { useAgentStore } from '@/stores/agentStore'
 import { useChatStore } from '@/stores/chatStore'
 import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
 import { primeRuntimeEnv } from '@/services/runtimeEnv'
@@ -70,6 +71,16 @@ function MainApp(): JSX.Element {
     if (!isAuthenticated) return
     void useSkillStore.getState().scan(projectPath || null, userId ?? null)
   }, [isAuthenticated, projectPath, userId])
+
+  // 市场专家扫描：定义在用户本地（user × device 隔离），登录后读一次；
+  // 服务端读不到这些文件，聊天时由 chatStore 随请求上送。
+  useEffect(() => {
+    if (!isAuthenticated) {
+      useAgentStore.getState().reset()
+      return
+    }
+    void useAgentStore.getState().scan(userId ?? null)
+  }, [isAuthenticated, userId])
 
   // MCP 工具发现：主进程异步拉起本地 server（如 windows-mcp），可能晚于本效应就绪，
   // 首次为空时按间隔重试几次；server 始终起不来则工具集退回「内置 + 前端固定工具」。

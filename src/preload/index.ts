@@ -29,6 +29,7 @@ import type {
   PluginInstallResult,
   PluginManifest,
   PluginType,
+  AgentScanResult,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -571,6 +572,13 @@ const nova = {
     /** 删除本机隔离目录下的整个插件目录。 */
     removeInstall: (userId: number, pluginId: string): Promise<PluginDirResult> =>
       ipcRenderer.invoke('plugins:remove-install', userId, pluginId),
+    /**
+     * 扫描本用户 × 本设备下已安装的市场专家。
+     *
+     * <p>服务端读不到客户端文件，因此由这里读出定义，聊天时随请求上送。</p>
+     */
+    scanAgents: (userId: number): Promise<AgentScanResult> =>
+      ipcRenderer.invoke('plugins:scan-agents', userId),
     /** 下载 → 校验 → 落盘 → 注册到加载器（技能复制、专家落盘、MCP 写配置并重载）。 */
     install: (payload: {
       userId: number
