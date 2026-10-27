@@ -25,6 +25,10 @@ import type {
   SandboxOpKind,
   SandboxRule,
   SandboxConfirmRequest,
+  PluginDirResult,
+  PluginInstallResult,
+  PluginManifest,
+  PluginType,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -168,17 +172,18 @@ const nova = {
 
   // ── Agent Skills（本地技能，绕过项目沙箱；技能目录可能在 home 下） ──────
   /** 扫描全局 + 局部技能目录，返回合并去重后的技能元数据。 */
-  scanSkills: (projectPath?: string | null): Promise<SkillInfo[]> =>
-    ipcRenderer.invoke('skill:scan', projectPath),
+  scanSkills: (projectPath?: string | null, userId?: number | null): Promise<SkillInfo[]> =>
+    ipcRenderer.invoke('skill:scan', projectPath, userId),
 
   /** 读取技能正文或附加文件（file 缺省为 SKILL.md），走工具回填链路。 */
   runSkill: (
     name: string,
     file?: string,
     conversationId?: number,
-    projectPath?: string | null
+    projectPath?: string | null,
+    userId?: number | null
   ): Promise<ToolExecutionResult> =>
-    ipcRenderer.invoke('skill:run', name, file, conversationId, projectPath),
+    ipcRenderer.invoke('skill:run', name, file, conversationId, projectPath, userId),
 
   /** 写回技能 SKILL.md（编辑器保存）。 */
   writeSkillFile: (
@@ -548,6 +553,39 @@ const nova = {
     cancelQuit: (): Promise<void> => ipcRenderer.invoke('app:cancel-quit'),
     /** 取应用版本号。 */
     getVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version')
+  },
+
+  // 插件市场：设备标识 + 本机隔离目录。
+  // 安装关系走 /api/plugins（见 renderer/services/plugins.ts），这里只负责
+  // 「同机不同账号 / 同账号不同设备互不可见」的文件侧准备与清理。
+  plugins: {
+    /** 本机设备 UUID（首次调用时生成并持久化到 userData/device-id）。 */
+    getDeviceId: (): Promise<string> => ipcRenderer.invoke('plugins:get-device-id'),
+    /** 在 <userData>/market/<userId>/<deviceId>/<pluginId>/<version>/ 下建目录。 */
+    prepareInstall: (
+      userId: number,
+      pluginId: string,
+      version: string
+    ): Promise<PluginDirResult> =>
+      ipcRenderer.invoke('plugins:prepare-install', userId, pluginId, version),
+    /** 删除本机隔离目录下的整个插件目录。 */
+    removeInstall: (userId: number, pluginId: string): Promise<PluginDirResult> =>
+      ipcRenderer.invoke('plugins:remove-install', userId, pluginId),
+    /** 下载 → 校验 → 落盘 → 注册到加载器（技能复制、专家落盘、MCP 写配置并重载）。 */
+    install: (payload: {
+      userId: number
+      pluginId: string
+      version: string
+      name: string
+      manifest: PluginManifest
+    }): Promise<PluginInstallResult> => ipcRenderer.invoke('plugins:install', payload),
+    /** 卸载：删隔离目录，技能/专家连带删加载路径，MCP 删除配置并重载。 */
+    uninstall: (payload: {
+      userId: number
+      pluginId: string
+      name: string
+      kind?: PluginType
+    }): Promise<PluginInstallResult> => ipcRenderer.invoke('plugins:uninstall', payload)
   }
 }
 

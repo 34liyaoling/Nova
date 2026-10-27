@@ -51,7 +51,7 @@ export interface SkillState {
   error: string | null
 
   /** 扫描全局 + 局部技能目录；不上报后端，仅本地发现。 */
-  scan: (projectPath?: string | null) => Promise<void>
+  scan: (projectPath?: string | null, userId?: number | null) => Promise<void>
   /** 切换某技能的启停。 */
   toggleEnabled: (scope: SkillScope, name: string) => void
   /** 该技能当前是否启用。 */
@@ -64,7 +64,8 @@ export interface SkillState {
     name: string,
     file?: string,
     conversationId?: number,
-    projectPath?: string | null
+    projectPath?: string | null,
+    userId?: number | null
   ) => Promise<{ ok: boolean; data?: string; error?: string }>
   saveSkill: (
     name: string,
@@ -91,14 +92,14 @@ export const useSkillStore = create<SkillState>((set, get) => ({
   scanning: false,
   error: null,
 
-  scan: async (projectPath) => {
+  scan: async (projectPath, userId) => {
     if (!window.nova?.scanSkills) {
       set({ skills: [], scanning: false, error: null })
       return
     }
     set({ scanning: true, error: null })
     try {
-      const skills = await window.nova.scanSkills(projectPath ?? null)
+      const skills = await window.nova.scanSkills(projectPath ?? null, userId ?? null)
       set({ skills, scanning: false })
     } catch (e) {
       set({
@@ -125,9 +126,15 @@ export const useSkillStore = create<SkillState>((set, get) => ({
       .skills.filter((s) => !get().disabled.includes(keyOf(s.scope, s.name)))
       .map((s) => ({ name: s.name, description: s.description })),
 
-  readSkill: async (name, file, conversationId, projectPath) => {
+  readSkill: async (name, file, conversationId, projectPath, userId) => {
     if (!window.nova?.runSkill) return { ok: false, error: '当前环境不支持技能读取' }
-    const res = await window.nova.runSkill(name, file, conversationId, projectPath ?? null)
+    const res = await window.nova.runSkill(
+      name,
+      file,
+      conversationId,
+      projectPath ?? null,
+      userId ?? null
+    )
     return res.success
       ? { ok: true, data: res.data }
       : { ok: false, error: res.error ?? '读取技能失败' }

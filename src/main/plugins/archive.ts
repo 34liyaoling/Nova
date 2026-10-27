@@ -1,0 +1,56 @@
+import AdmZip from 'adm-zip'
+import { mkdirSync, writeFileSync } from 'fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+
+/**
+ * 从 GitHub 归档里抽取指定子目录（纯函数，不依赖 Electron，便于单测）。
+ *
+ * <p>归档根目录名带 commit（如 `skills-<sha>/`），所以不能按固定前缀切；
+ * 这里用 `/子目录/` 作为标记定位，再把标记之后的部分当作相对路径。</p>
+ *
+ * <p>安全约束：只写 `targetDir` 之内的文件；任何 `..` 片段、绝对路径一律跳过，
+ * 防止恶意归档把文件写到目录外。</p>
+ *
+ * @returns 实际写出的文件数（0 表示归档里没有这个子目录）
+ */
+export function extractSubdir(
+  archivePath: string,
+  subPath: string,
+  targetDir: string
+): number {
+  const normalized = subPath.replace(/^\/+|\/+$/g, '')
+  if (!normalized || normalized.split('/').some((seg) => seg === '..')) return 0
+
+  const marker = `/${normalized}/`
+  const zip = new AdmZip(archivePath)
+  let written = 0
+
+  for (const entry of zip.getEntries()) {
+    if (entry.isDirectory) continue
+    const full = entry.entryName.replace(/\\/g, '/')
+    const idx = full.indexOf(marker)
+    if (idx === -1) continue
+
+    const rel = full.slice(idx + marker.length)
+    if (!rel) continue
+    const segments = rel.split('/').filter(Boolean)
+    if (segments.length === 0 || segments.some((seg) => seg === '..')) continue
+
+    const dest = resolve(targetDir, ...segments)
+    const inside = relative(resolve(targetDir), dest)
+    if (inside === '' || inside === '.' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      continue
+    }
+
+    mkdirSync(dirname(dest), { recursive: true })
+    writeFileSync(dest, entry.getData())
+    written += 1
+  }
+
+  return written
+}
+
+/** 测试/调用方偶尔需要拼归档内路径；保持与抽取规则一致。 */
+export function subdirMarker(subPath: string): string {
+  return `/${subPath.replace(/^\/+|\/+$/g, '')}/`
+}

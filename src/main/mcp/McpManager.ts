@@ -12,7 +12,7 @@ import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/typ
 import { crashLog } from '../log'
 
 /** 配置里声明的单个 server。 */
-interface McpServerConfig {
+export interface McpServerConfig {
   /** 可执行文件（如 uvx / npx / 绝对路径）。 */
   command: string
   args?: string[]
@@ -124,7 +124,7 @@ export function shouldAttemptRecovery(
  *
  * 供应链约束：依赖一律**固定到 exact 版本**（不用隐式 latest），便于追溯与回滚。
  */
-function defaultConfig(): McpConfig {
+export function defaultConfig(): McpConfig {
   return {
     servers: {
       // callTimeoutMs 收紧到 60s：截图/浏览器类调用本来几秒就该返回，默认的 600s
@@ -350,7 +350,18 @@ export class McpManager {
   }
 
   /**
-   * 重建某个 server（超时杀树后调用）。
+   * 动态重载：插件市场安装/卸载 MCP server 后调用。
+   *
+   * <p>先 stop 再 start：会短暂断开现有 server，但这是用户主动安装时的操作，
+   * 且 start 本身是幂等的；重载完成后新配置里的 server 才会出现在工具清单里。</p>
+   */
+  async reload(): Promise<McpStatusInfo> {
+    this.stop()
+    await this.start()
+    return this.statusInfo()
+  }
+
+  /** 重建某个 server（超时杀树后调用）。
    *
    * 只重建这一个：其它 server 与已有会话不受影响。复用**同一个 client 对象**
    * 原地重启：重建期间该 client 的调用会排队等待，重建成功后进入「半开」，

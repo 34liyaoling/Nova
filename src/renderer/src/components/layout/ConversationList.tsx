@@ -53,6 +53,8 @@ export function ConversationList() {
     deleteConversation,
   } = useConversationStore()
   const currentProjectPath = useWorkspaceStore((s) => s.projectPath)
+  // 插件市场占据主画布时，点任意会话都要切回聊天。
+  const closeMarket = useWorkspaceStore((s) => s.closeMarket)
   // 折叠的分组 key 集合；默认全展开。
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   // 正在播放退出动效的会话 id：动效结束后才真正从 store 移除。
@@ -322,7 +324,10 @@ export function ConversationList() {
                       key={conversation.id}
                       conversation={conversation}
                       isActive={currentConversation?.id === conversation.id}
-                      onClick={() => selectConversation(conversation.id)}
+                      onClick={() => {
+                        closeMarket()
+                        selectConversation(conversation.id)
+                      }}
                       onDelete={() => handleDelete(conversation.id)}
                       removing={removingId === conversation.id}
                     />

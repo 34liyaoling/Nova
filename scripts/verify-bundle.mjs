@@ -56,4 +56,44 @@ if (problems > 0) {
   process.exit(1)
 }
 
+// ── 插件资产熔断：安装包里一个插件文件都不许出现 ──────────────────────────
+// 插件（技能 / 专家 / MCP）必须由用户在插件市场按需下载，落在 userData 下；
+// 一旦 build/extraResources 把它们带进产物，安装包会无谓变大且无法按用户隔离。
+// 这里只拦「插件本体」特征，不拦 resources/vendor 里的 uv 运行时。
+const FORBIDDEN_DIRS = new Set(['market', 'plugins', 'skills'])
+const FORBIDDEN_FILES = new Set(['SKILL.md', 'AGENT.md'])
+
+function scanPluginAssets(dir, base = dir) {
+  if (!existsSync(dir)) return
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    const rel = full.slice(base.length + 1)
+    if (entry.isDirectory()) {
+      if (FORBIDDEN_DIRS.has(entry.name)) {
+        problems += 1
+        console.error(`[verify-bundle] ✗ 产物里出现了插件目录：${rel}`)
+      } else {
+        scanPluginAssets(full, base)
+      }
+      continue
+    }
+    if (entry.isFile() && FORBIDDEN_FILES.has(entry.name)) {
+      problems += 1
+      console.error(`[verify-bundle] ✗ 产物里出现了插件文件：${rel}`)
+    }
+  }
+}
+
+scanPluginAssets(join(root, 'out'))
+scanPluginAssets(join(root, 'resources'))
+
+if (problems > 0) {
+  console.error(
+    '[verify-bundle] 插件必须走市场按需下载，不能进安装包；已阻止打包。\n' +
+      '    检查 package.json 的 build.files / build.extraResources 是否误带了 skills、plugins、market 目录。'
+  )
+  process.exit(1)
+}
+
 console.log(`[verify-bundle] ✓ 渲染层产物自检通过（${files.length} 个 js 文件）`)
+console.log('[verify-bundle] ✓ 安装包内无插件资产（技能 / 专家 / MCP 均按需下载）')

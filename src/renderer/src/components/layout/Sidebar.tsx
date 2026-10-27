@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Plus, Sun, Moon, Palette, Monitor, UserRound, Settings, LogOut } from 'lucide-react'
+import { Blocks, Plus, Sun, Moon, Palette, Monitor, UserRound, Settings, LogOut } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -17,12 +17,18 @@ interface NavItem {
   label: string
   icon: ReactNode
   /** When set, this nav item performs a real action instead of a toast. */
-  action?: 'new-conversation'
+  action?: 'new-conversation' | 'open-market'
 }
 
-/** Primary navigation — creates a conversation. */
+/** Primary navigation — creates a conversation / opens the plugin market. */
 const NAV_ITEMS: NavItem[] = [
   { key: 'new', label: '新建任务', icon: <Plus className="h-4 w-4" />, action: 'new-conversation' },
+  {
+    key: 'market',
+    label: '插件市场',
+    icon: <Blocks className="h-4 w-4" />,
+    action: 'open-market',
+  },
 ]
 
 /**
@@ -54,6 +60,9 @@ export function Sidebar() {
   const settingsSection = useWorkspaceStore((s) => s.settingsSection)
   const openSettings = useWorkspaceStore((s) => s.openSettings)
   const closeSettings = useWorkspaceStore((s) => s.closeSettings)
+  // 插件市场占据主画布：入口固定在「新建任务」下方，新建/切会话时自动让位。
+  const openMarket = useWorkspaceStore((s) => s.openMarket)
+  const closeMarket = useWorkspaceStore((s) => s.closeMarket)
   // 钱包弹窗：用户菜单里的「钱包」入口打开；余额不足（402）时也会被全局事件唤起。
   const [walletOpen, setWalletOpen] = useState(false)
 
@@ -68,11 +77,17 @@ export function Sidebar() {
   const handleNewConversation = () => {
     // 只清空当前会话，回到空状态；真正创建延迟到发送第一条消息时（ChatInput）
     startNewConversation()
+    // 市场页占着主画布：新建任务即回到聊天。
+    closeMarket()
   }
 
   const handleNavClick = (item: NavItem) => {
     if (item.action === 'new-conversation') {
       handleNewConversation()
+      return
+    }
+    if (item.action === 'open-market') {
+      openMarket()
       return
     }
     showToast('info', '该功能开发中，敬请期待')

@@ -1,7 +1,8 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises'
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import { homedir } from 'os'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
+import { getDeviceId } from '../deviceId'
 import type {
   SkillInfo,
   SkillOpResult,
@@ -37,8 +38,16 @@ interface SkillRoot {
 }
 
 /** 两档技能根目录；未设置项目根时只有全局档。 */
-function skillRoots(projectPath?: string | null): SkillRoot[] {
+function skillRoots(projectPath?: string | null, userId?: number | null): SkillRoot[] {
   const roots: SkillRoot[] = [{ scope: 'global', dir: join(homedir(), SKILL_DIR) }]
+  // 插件市场安装的技能：按 user × device 隔离，独立于 ~/.nova/skills，
+  // 避免同一台电脑上不同 Nova 账号互相看到对方的技能。
+  if (typeof userId === 'number' && Number.isInteger(userId) && userId > 0) {
+    roots.push({
+      scope: 'global',
+      dir: join(app.getPath('userData'), 'market', String(userId), getDeviceId(), 'skills')
+    })
+  }
   if (projectPath && projectPath.trim()) {
     roots.push({ scope: 'local', dir: join(projectPath.trim(), SKILL_DIR) })
   }
@@ -122,9 +131,12 @@ async function readSkillMeta(
 }
 
 /** 全量收集（不去重）：同一 name 在不同档会各留一条，供按 scope 定向管理。 */
-async function collectSkills(projectPath?: string | null): Promise<SkillInfo[]> {
+async function collectSkills(
+  projectPath?: string | null,
+  userId?: number | null
+): Promise<SkillInfo[]> {
   const out: SkillInfo[] = []
-  for (const root of skillRoots(projectPath)) {
+  for (const root of skillRoots(projectPath, userId)) {
     let entries: import('fs').Dirent[]
     try {
       entries = await readdir(root.dir, { withFileTypes: true })
@@ -153,8 +165,11 @@ function dedupeSkills(all: SkillInfo[]): SkillInfo[] {
   )
 }
 
-async function scanSkills(projectPath?: string | null): Promise<SkillInfo[]> {
-  return dedupeSkills(await collectSkills(projectPath))
+async function scanSkills(
+  projectPath?: string | null,
+  userId?: number | null
+): Promise<SkillInfo[]> {
+  return dedupeSkills(await collectSkills(projectPath, userId))
 }
 
 /** 词法越界校验：target 必须落在 baseDir 之内（含自身）。 */
@@ -194,10 +209,11 @@ function fail(error: string): SkillOpResult {
 
 async function handleScan(
   _event: Electron.IpcMainInvokeEvent,
-  projectPath?: string | null
+  projectPath?: string | null,
+  userId?: number | null
 ): Promise<SkillInfo[]> {
   try {
-    return await scanSkills(projectPath)
+    return await scanSkills(projectPath, userId)
   } catch {
     return []
   }
@@ -215,7 +231,8 @@ async function handleRun(
   name: string,
   file?: string,
   conversationId?: number,
-  projectPath?: string | null
+  projectPath?: string | null,
+  userId?: number | null
 ): Promise<ToolExecutionResult> {
   const started = Date.now()
   try {
@@ -234,7 +251,7 @@ async function handleRun(
         root = null
       }
     }
-    const all = await scanSkills(root)
+    const all = await scanSkills(root, userId)
     const skill = all.find((s) => s.name === name)
     if (!skill) {
       return { success: false, error: `未找到技能：${name}` }

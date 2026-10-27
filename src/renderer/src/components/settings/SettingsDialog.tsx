@@ -1,10 +1,9 @@
 import { useEffect, useState, type ComponentType, type ReactElement } from 'react'
-import { Cpu, RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Cpu, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { Modal } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ModelSettingsPanel } from './ModelSettingsPanel'
 import { SandboxSettingsPanel } from './SandboxSettingsPanel'
-import { SkillSettingsPanel } from './SkillSettingsPanel'
 import { RuntimeSettingsPanel } from './RuntimeSettingsPanel'
 import { UpdateSettingsPanel } from '@/components/update/UpdateSettingsPanel'
 
@@ -22,12 +21,6 @@ const SECTIONS: SettingsSection[] = [
     label: '模型设置',
     icon: SlidersHorizontal,
     render: () => <ModelSettingsPanel />
-  },
-  {
-    id: 'skills',
-    label: '技能',
-    icon: Sparkles,
-    render: () => <SkillSettingsPanel />
   },
   {
     id: 'runtime',
@@ -74,7 +67,7 @@ export function SettingsDialog({ isOpen, onClose, initialSection }: SettingsDial
       onClose={onClose}
       size="3xl"
       title="设置"
-      // 固定高度：四个设置页内容长度差很多（技能页只有两行、权限页五个区块），
+      // 固定高度：几个设置页内容长度差很多（更新页只有两行、权限页五个区块），
       // 面板若按内容撑高，切标签时整块弹窗会忽高忽低。定高后面板尺寸只由窗口决定，
       // 内容再多也只是内部滚动。
       //

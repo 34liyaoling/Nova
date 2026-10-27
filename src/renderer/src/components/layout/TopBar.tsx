@@ -31,6 +31,8 @@ export function TopBar() {
   const previewPaneWidth = usePreviewPaneWidth()
   // 左栏折叠态：左格宽度需随之联动（展开对齐侧栏 250px，折叠收缩为内容宽度）。
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)
+  // 插件市场占据主画布时右栏被隐藏，顶栏占位同步归零，避免右侧空出一格。
+  const marketOpen = useWorkspaceStore((s) => s.marketOpen)
   const isMac = window.nova?.platform === 'darwin'
 
   return (
@@ -74,7 +76,7 @@ export function TopBar() {
       {/* ── Right: 宽度对齐右栏（仅占位，不画分界线）──────────────────── */}
       {/* 宽度和过渡与 PreviewPane 的 aside 完全一致，开合/拖拽都不会错位。 */}
       <div
-        style={{ width: previewPaneWidth }}
+        style={{ width: marketOpen ? 0 : previewPaneWidth }}
         className={cn(
           'shrink-0',
           !previewResizing && 'transition-[width] duration-base ease-standard'

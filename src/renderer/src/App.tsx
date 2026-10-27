@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { Sidebar, TopBar, TaskSearchModal, PreviewResizer } from '@/components/layout'
 import { ChatView } from '@/components/chat/ChatView'
+import { PluginMarketPage } from '@/components/market/PluginMarketPage'
 import { LoginPage } from '@/components/auth/LoginPage'
 import { PreviewPane } from '@/components/preview'
 import { Modal, ToastContainer } from '@/components/ui'
@@ -24,7 +25,10 @@ function MainApp(): JSX.Element {
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
   const { loadConversations, reset: resetConversations } = useConversationStore()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  const userId = useAuthStore((s) => s.user?.userId)
   const projectPath = useWorkspaceStore((s) => s.projectPath)
+  // 插件市场占据主画布：打开时右栏（步骤检视器）与拖拽条一并让位，保持整页观感。
+  const marketOpen = useWorkspaceStore((s) => s.marketOpen)
 
   // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
   // 会话/模型数据 —— 现在未登录也停在主界面，不清空就会把它们暴露在界面上。
@@ -64,8 +68,8 @@ function MainApp(): JSX.Element {
   // 项目根变化时重扫，以把该项目下的局部技能纳入（局部覆盖同名全局）。
   useEffect(() => {
     if (!isAuthenticated) return
-    void useSkillStore.getState().scan(projectPath || null)
-  }, [isAuthenticated, projectPath])
+    void useSkillStore.getState().scan(projectPath || null, userId ?? null)
+  }, [isAuthenticated, projectPath, userId])
 
   // MCP 工具发现：主进程异步拉起本地 server（如 windows-mcp），可能晚于本效应就绪，
   // 首次为空时按间隔重试几次；server 始终起不来则工具集退回「内置 + 前端固定工具」。
@@ -238,14 +242,22 @@ function MainApp(): JSX.Element {
             未登录时这张画布不再放行对话：整块让给 <LoginPage />，登录成功后
             isAuthenticated 变化，自动切回 <ChatView />。 */}
         <main className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
-          {isAuthenticated ? <ChatView /> : <LoginPage />}
+          {isAuthenticated ? (
+            marketOpen ? (
+              <PluginMarketPage />
+            ) : (
+              <ChatView />
+            )
+          ) : (
+            <LoginPage />
+          )}
         </main>
 
         {/* 聊天画布 / 右栏之间的零宽拖拽分隔条（右栏保持无容器观感，见组件注释） */}
-        <PreviewResizer />
+        {!marketOpen && <PreviewResizer />}
 
         {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步 */}
-        <PreviewPane />
+        {!marketOpen && <PreviewPane />}
       </div>
 
       {/* Toast Notifications */}

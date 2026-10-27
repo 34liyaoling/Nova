@@ -24,6 +24,10 @@ import {
   SandboxOpKind,
   SandboxRule,
   SandboxConfirmRequest,
+  PluginDirResult,
+  PluginInstallResult,
+  PluginManifest,
+  PluginType,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -82,13 +86,14 @@ interface NovaAPI {
   cancelRunningCommands(conversationId: number): Promise<{ killed: number }>
   listDirectory(path: string, conversationId?: number): Promise<ToolExecutionResult>
   /** 扫描全局 + 局部技能目录（合并去重，局部覆盖全局）。 */
-  scanSkills(projectPath?: string | null): Promise<SkillInfo[]>
+  scanSkills(projectPath?: string | null, userId?: number | null): Promise<SkillInfo[]>
   /** 读取技能正文或附加文件（file 缺省为 SKILL.md）。 */
   runSkill(
     name: string,
     file?: string,
     conversationId?: number,
-    projectPath?: string | null
+    projectPath?: string | null,
+    userId?: number | null
   ): Promise<ToolExecutionResult>
   /** 写回技能 SKILL.md。 */
   writeSkillFile(
@@ -247,6 +252,7 @@ interface NovaAPI {
   updater: UpdaterApi
   /** 应用级菜单动作（顶栏编辑 / 查看 / 帮助）。 */
   app: AppApi
+  plugins: PluginsApi
 }
 
 /** 网页登录的结果：成功 / 失败（带原因） */
@@ -286,6 +292,29 @@ interface AppApi {
   cancelQuit(): Promise<void>
   /** 取应用版本号。 */
   getVersion(): Promise<string>
+}
+
+/** 插件市场：本机设备标识 + 隔离目录（安装关系走后端 /api/plugins）。 */
+interface PluginsApi {
+  /** 本机设备 UUID（首次调用时生成并持久化）。 */
+  getDeviceId(): Promise<string>
+  prepareInstall(userId: number, pluginId: string, version: string): Promise<PluginDirResult>
+  removeInstall(userId: number, pluginId: string): Promise<PluginDirResult>
+  /** 下载 → 校验 → 落盘 → 注册到加载器。 */
+  install(payload: {
+    userId: number
+    pluginId: string
+    version: string
+    name: string
+    manifest: PluginManifest
+  }): Promise<PluginInstallResult>
+  /** 卸载并清理加载路径 / MCP 配置。 */
+  uninstall(payload: {
+    userId: number
+    pluginId: string
+    name: string
+    kind?: PluginType
+  }): Promise<PluginInstallResult>
 }
 
 interface TokenStore {

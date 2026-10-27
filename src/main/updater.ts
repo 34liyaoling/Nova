@@ -111,6 +111,14 @@ let currentSource: CheckSource = 'auto'
 /** 防抖：checkForUpdates 进行中不重复触发。 */
 let checking = false
 /**
+ * 更新器是否真正启用（清单存在 + 已通过打包/dev 开关检查）。
+ *
+ * <p>为什么要这个标志：`initUpdater` 在 dev 下会提前 return，但 IPC handler 仍然注册着，
+ * 手动检查会走到 `doCheck`；而 electron-updater 在 dev 里找不到 `app-update.yml` 时
+ * 会直接把 ENOENT 抛到设置页。所有检查入口统一用本标志挡掉，dev 下给可读提示。</p>
+ */
+let updaterEnabled = false
+/**
  * 联调模式（NOVA_FAKE_UPDATE）：只注入「有新版本」状态，没有真实 feed。
  * 此时任何下载/安装动作都必须显式失败，而不是让 electron-updater 在未配置的
  * feed 上抛一个用户看不懂的错。
@@ -296,7 +304,7 @@ async function checkDiskSpace(neededBytes: number): Promise<boolean> {
 }
 
 async function doCheck(source: CheckSource): Promise<void> {
-  if (!canUpdate() || checking) return
+  if (!updaterEnabled || !canUpdate() || checking) return
 
   // 终态守卫：「已下载待安装」是终态。若此时再发起检查并广播 checking，会把
   // downloaded 覆盖成 checking/available —— 而 installNow 只在 downloaded 态生效，
@@ -520,6 +528,21 @@ export function initUpdater(): void {
     console.info('[updater] dev 联调模式：清单来自 dev-app-update.yml')
   }
 
+  // dev 下显式钉住清单路径：electron-updater 在未打包时会按自己的规则回落到
+  // `resources/app-update.yml`，该文件在 dev 不存在，ENOENT 会直接冒到设置页
+  //（用户看到的就是那条红字）。打包态保持 electron-updater 默认路径不变 ——
+  // 安装包里 app-update.yml 由 electron-builder 生成，缺失属于打包错误，
+  // 不应由这里静默吞掉。
+  if (!app.isPackaged) {
+    const devConfig = join(app.getAppPath(), 'dev-app-update.yml')
+    if (!existsSync(devConfig)) {
+      console.warn('[updater] 未找到 dev-app-update.yml，dev 自动更新停用:', devConfig)
+      return
+    }
+    autoUpdater.updateConfigPath = devConfig
+  }
+  updaterEnabled = true
+
   loadPrefs()
 
   autoUpdater.allowDowngrade = false
@@ -616,6 +639,17 @@ export function initUpdater(): void {
 // ---------------------------------------------------------------------------
 
 export function manualCheck(): void {
+  if (fakeUpdateMode) return
+  // dev（未打包且未设 NOVA_DEV_UPDATE=1）不启用更新器：给可读文案，
+  // 而不是把 electron-updater 的 ENOENT 原样抛到设置页。
+  if (!updaterEnabled) {
+    broadcast({
+      phase: 'error',
+      retriable: false,
+      message: '当前为开发版（未打包），自动更新只在安装版中启用。'
+    })
+    return
+  }
   // 用户在启动 5s 内先点了「检查更新」：取消随后的首次自动检查，避免连续查两次。
   if (firstCheckTimer) {
     clearTimeout(firstCheckTimer)

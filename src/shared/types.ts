@@ -1024,3 +1024,69 @@ export interface Toast {
   type: 'success' | 'error' | 'info' | 'warning'
   message: string
 }
+
+// ==================== Plugin Market Types ====================
+
+/** 插件类型：技能 / 专家 / 应用接入（MCP）。 */
+export type PluginType = 'skill' | 'agent' | 'mcp'
+
+/** GET /api/plugins/catalog 返回的单条目录项（全局，不按用户隔离）。 */
+export interface PluginCatalogItem {
+  id: string
+  type: PluginType
+  name: string
+  displayName: string
+  author: string
+  description: string
+  category: string
+  version: string
+  official: boolean
+}
+
+/** 安装关系（user × device）：GET /api/plugins/installed 与安装接口共用。 */
+export interface PluginInstallItem {
+  pluginId: string
+  version: string
+  status: 'installed' | 'uninstalled'
+}
+
+/** 主进程隔离目录操作结果。 */
+export interface PluginDirResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
+/** 插件清单：安装时按类型决定下载地址 / 启动命令。 */
+export interface PluginManifest {
+  kind?: PluginType
+  /** 技能：归档地址 + 哈希 + 大小 + 归档内子目录。 */
+  archiveUrl?: string
+  archiveSha256?: string
+  archiveSize?: number
+  path?: string
+  /** 专家：定义正文与元数据。 */
+  code?: string
+  name?: string
+  description?: string
+  avatar?: string
+  model?: string
+  content?: string
+  /** MCP：启动命令。 */
+  command?: string
+  args?: string[]
+  transport?: string
+  runner?: string
+}
+
+/** GET /api/plugins/{id} 返回：目录字段 + 解析后的清单。 */
+export interface PluginDetail extends PluginCatalogItem {
+  manifest: PluginManifest
+}
+
+/** 安装 / 卸载结果。 */
+export interface PluginInstallResult {
+  ok: boolean
+  path?: string
+  error?: string
+}

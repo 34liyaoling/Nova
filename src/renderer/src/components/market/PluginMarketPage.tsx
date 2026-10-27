@@ -1,0 +1,351 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, Check, RefreshCw, Search } from 'lucide-react'
+import { Spinner, Tabs, showToast } from '@/components/ui'
+import { useAuthStore } from '@/stores/authStore'
+import { useSkillStore } from '@/stores/skillStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { describeLoadError } from '@/services/api'
+import { loadMcpTools } from '@/services/mcp'
+import {
+  getInstalledPlugins,
+  getPluginCatalog,
+  getPluginDetail,
+  installPlugin,
+  uninstallPlugin
+} from '@/services/plugins'
+import { cn } from '@/utils/cn'
+import type { PluginCatalogItem, PluginType } from '@shared/types'
+import { MARKET_TABS, iconFor } from './marketData'
+
+/**
+ * 插件市场 —— 替换主画布整页展示（不是弹窗）。
+ *
+ * 目录来自后端 plugin_catalog（全局），安装状态按 user × device 隔离：
+ * 同一台电脑换账号、同一账号换设备，看到的「已添加」都不同。
+ *
+ * 安装链路：取 manifest → 主进程下载/校验/落盘 → 再写 DB 安装关系。
+ * 技能落 <userData>/market/<userId>/<deviceId>/skills 并被技能扫描纳入；
+ * MCP 写 mcp.json 后热重载；专家的定义先落盘（执行链路待接入）。
+ */
+export function PluginMarketPage(): JSX.Element {
+  const closeMarket = useWorkspaceStore((s) => s.closeMarket)
+  const projectPath = useWorkspaceStore((s) => s.projectPath)
+  const user = useAuthStore((s) => s.user)
+
+  const [tab, setTab] = useState<PluginType>('skill')
+  const [query, setQuery] = useState('')
+  const [catalog, setCatalog] = useState<PluginCatalogItem[]>([])
+  const [installed, setInstalled] = useState<Set<string>>(() => new Set())
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const activeTab = MARKET_TABS.find((t) => t.value === tab) ?? MARKET_TABS[0]
+
+  const loadCatalog = useCallback(async (type: PluginType): Promise<void> => {
+    setLoading(true)
+    setError(null)
+    try {
+      setCatalog(await getPluginCatalog(type))
+    } catch (e) {
+      setCatalog([])
+      setError(describeLoadError(e, '插件目录加载失败，请稍后重试'))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadCatalog(tab)
+  }, [tab, loadCatalog])
+
+  // 已安装列表按「当前账号 + 当前设备」拉取；切账号时重新拉，登出则清空。
+  useEffect(() => {
+    const userId = user?.userId
+    if (!userId) {
+      setInstalled(new Set())
+      return
+    }
+    let alive = true
+    void getInstalledPlugins()
+      .then((rows) => {
+        if (!alive) return
+        setInstalled(
+          new Set(rows.filter((r) => r.status === 'installed').map((r) => r.pluginId))
+        )
+      })
+      .catch((e) => {
+        // 安装态加载失败不阻塞目录浏览：只在控制台留痕，卡片按「未安装」展示。
+        console.warn('[market] 已安装列表加载失败:', e)
+      })
+    return () => {
+      alive = false
+    }
+  }, [user?.userId])
+
+  const items = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    if (!keyword) return catalog
+    return catalog.filter((item) =>
+      [item.displayName, item.name, item.author, item.description, item.category]
+        .join(' ')
+        .toLowerCase()
+        .includes(keyword)
+    )
+  }, [catalog, query])
+
+  const installedInTab = catalog.filter((item) => installed.has(item.id)).length
+
+  /** 安装/卸载后刷新对应加载器：技能重扫、MCP 重拉工具清单、专家暂只落盘。 */
+  const refreshLoader = async (type: PluginType): Promise<void> => {
+    if (type === 'skill') {
+      await useSkillStore.getState().scan(projectPath, user?.userId ?? null)
+    } else if (type === 'mcp') {
+      await loadMcpTools()
+    }
+  }
+
+  const handleToggle = async (item: PluginCatalogItem): Promise<void> => {
+    if (!user) {
+      showToast('info', '请先登录后再安装插件')
+      return
+    }
+    if (busyIds.has(item.id)) return
+
+    const added = installed.has(item.id)
+    setBusyIds((prev) => new Set(prev).add(item.id))
+    const bridge = window.nova?.plugins
+    try {
+      if (added) {
+        // 先落库（权威状态），再清本机文件/配置；本机清理失败只提示，不回滚状态。
+        await uninstallPlugin(item.id)
+        if (bridge) {
+          const local = await bridge.uninstall({
+            userId: user.userId,
+            pluginId: item.id,
+            name: item.name,
+            kind: item.type
+          })
+          if (!local.ok) {
+            showToast('error', `已从账号移除，但本机清理失败：${local.error ?? '未知原因'}`)
+          }
+        }
+        setInstalled((prev) => {
+          const next = new Set(prev)
+          next.delete(item.id)
+          return next
+        })
+        await refreshLoader(item.type)
+        showToast('info', `已移除 ${item.displayName}`)
+      } else {
+        // 1) 取清单（下载地址 / 启动命令）
+        const detail = await getPluginDetail(item.id)
+        // 2) 本机下载 → 校验 → 落盘（技能复制到隔离目录、MCP 写配置并重载）
+        if (bridge) {
+          const local = await bridge.install({
+            userId: user.userId,
+            pluginId: item.id,
+            version: item.version,
+            name: item.name,
+            manifest: detail.manifest
+          })
+          if (!local.ok) throw new Error(local.error || '安装失败')
+          if (local.error) {
+            // 配置已写但 server 未启动：如实提示，不当作成功。
+            showToast('warning', local.error)
+          }
+        }
+        // 3) 落库（user × device）。失败则回滚本机文件，保持两端口径一致。
+        try {
+          await installPlugin(item.id)
+        } catch (e) {
+          if (bridge) {
+            await bridge.uninstall({
+              userId: user.userId,
+              pluginId: item.id,
+              name: item.name,
+              kind: item.type
+            })
+          }
+          throw e
+        }
+        setInstalled((prev) => new Set(prev).add(item.id))
+        await refreshLoader(item.type)
+        showToast('success', `已添加 ${item.displayName}`)
+      }
+    } catch (e) {
+      showToast(
+        'error',
+        describeLoadError(e, added ? '移除失败，请稍后重试' : '添加失败，请稍后重试')
+      )
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {/* ── Header：返回 + 标题 + 搜索 + 分区页签 ──────────────────────── */}
+      <header className="shrink-0 px-8 pt-6">
+        <div className="flex items-start justify-between gap-6">
+          <div className="min-w-0">
+            <button
+              type="button"
+              onClick={closeMarket}
+              className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-muted-foreground transition-colors duration-fast ease-standard hover:text-foreground"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回任务
+            </button>
+            <h1 className="mt-3 font-serif text-[22px] font-semibold leading-7 text-foreground">
+              插件市场
+            </h1>
+            <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{activeTab.hint}</p>
+          </div>
+
+          <div className="relative mt-1 w-[248px] shrink-0">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索技能、专家或 MCP 服务"
+              spellCheck={false}
+              className={cn(
+                'h-9 w-full rounded-lg border border-border bg-surface-sunken pl-9 pr-3 text-[13px] text-foreground',
+                'placeholder:text-muted-foreground/70',
+                'outline-none transition-colors duration-fast ease-standard focus:border-border-strong focus:bg-card'
+              )}
+            />
+          </div>
+        </div>
+
+        <Tabs
+          className="mt-5"
+          tabs={MARKET_TABS.map((t) => ({ label: t.label, value: t.value }))}
+          value={tab}
+          onChange={(value) => setTab(value as PluginType)}
+        />
+      </header>
+
+      {/* ── 卡片网格：整块独立滚动，页签与搜索框固定 ────────────────── */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-5">
+        <div className="mb-3 flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>{items.length} 个条目</span>
+          <span>
+            {installedInTab} 个已添加
+            {user ? '' : ' · 登录后可安装'}
+          </span>
+        </div>
+
+        {error ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
+            <span className="text-[13px] text-foreground">插件目录加载失败</span>
+            <span className="max-w-[420px] text-[12px] text-muted-foreground">{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadCatalog(tab)}
+              className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground shadow-elevation-1 transition-colors hover:bg-accent/60"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重试
+            </button>
+          </div>
+        ) : loading && catalog.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 py-20 text-[12px] text-muted-foreground">
+            <Spinner size="sm" />
+            正在加载插件目录…
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-1.5 py-20 text-center">
+            <span className="text-[13px] text-foreground">没有匹配的条目</span>
+            <span className="text-[12px] text-muted-foreground">
+              换个关键词试试，或清空搜索框查看全部
+            </span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(264px,1fr))] gap-4">
+            {items.map((item) => {
+              const Icon = iconFor(item.id, item.type)
+              const added = installed.has(item.id)
+              const busy = busyIds.has(item.id)
+              return (
+                <article
+                  key={item.id}
+                  className={cn(
+                    'flex min-h-[164px] flex-col rounded-xl border border-border bg-card p-4',
+                    'transition-colors duration-fast ease-standard',
+                    'hover:border-border-strong hover:bg-accent/30'
+                  )}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-sunken text-foreground">
+                      <Icon className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <h2 className="truncate text-[14px] font-semibold leading-5 text-foreground">
+                          {item.displayName}
+                        </h2>
+                        {item.official && (
+                          <span className="shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                            官方
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                        {item.author}
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="mt-3 line-clamp-2 text-[12px] leading-5 text-muted-foreground">
+                    {item.description}
+                  </p>
+
+                  <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {item.category || item.type}
+                      </span>
+                      <span className="truncate text-[10px] text-muted-foreground/70">
+                        {item.name} · v{item.version}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggle(item)}
+                      aria-pressed={added}
+                      disabled={busy}
+                      className={cn(
+                        'inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium',
+                        'transition-colors duration-fast ease-standard',
+                        'disabled:opacity-60',
+                        added
+                          ? 'border border-border text-muted-foreground hover:bg-accent hover:text-foreground'
+                          : 'bg-foreground text-background hover:opacity-90'
+                      )}
+                    >
+                      {busy ? (
+                        '处理中…'
+                      ) : (
+                        <>
+                          {added && <Check className="h-3 w-3" />}
+                          {added ? '已添加' : '添加'}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

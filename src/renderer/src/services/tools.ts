@@ -1,6 +1,7 @@
 import type { ToolExecutionResult } from '@shared/types'
 import { isMcpTool } from '@/services/mcp'
 import { tryAcquire } from '@/services/toolAdmission'
+import { useAuthStore } from '@/stores/authStore'
 
 // Note: `window.nova` is typed globally by src/preload/index.d.ts
 // (interface NovaAPI). The preload exposes it via contextBridge when
@@ -103,7 +104,11 @@ export async function executeTool(
           return await window.nova.runSkill(
             (args?.name as string) ?? '',
             (args?.file as string) ?? undefined,
-            conversationId
+            conversationId,
+            null,
+            // 市场安装的技能按 user × device 隔离：这里带上当前登录用户，
+            // 主进程才能把 <userData>/market/<userId>/<deviceId>/skills 纳入扫描。
+            useAuthStore.getState().user?.userId ?? null
           )
         default:
           return { success: false, error: `Unknown tool: ${toolName}` }

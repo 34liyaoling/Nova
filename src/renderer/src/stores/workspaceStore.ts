@@ -46,6 +46,14 @@ export interface WorkspaceState {
   openSettings: (section?: string) => void
   closeSettings: () => void
 
+  /**
+   * 插件市场是否占据主画布。放在 store 里是因为它替换的是 App 的主内容区，
+   * 侧栏入口和「切换会话 / 新建任务」都要能关掉它。
+   */
+  marketOpen: boolean
+  openMarket: () => void
+  closeMarket: () => void
+
   loadSystems: () => Promise<void>
   loadModels: () => Promise<void>
   /**
@@ -181,6 +189,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   searchOpen: false,
   settingsOpen: false,
   settingsSection: null,
+  marketOpen: false,
 
   reset: () => {
     ++systemsGeneration
@@ -372,6 +381,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   openSettings: (section) => set({ settingsOpen: true, settingsSection: section ?? null }),
 
   closeSettings: () => set({ settingsOpen: false, settingsSection: null }),
+
+  openMarket: () => set({ marketOpen: true }),
+
+  closeMarket: () => set({ marketOpen: false }),
 
   getClientTools: (): ToolDefinition[] =>
     // 固定的 6 个前端工具 + 运行期发现的 MCP 工具（未连接 server 时为空）。
