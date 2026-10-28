@@ -165,12 +165,14 @@ function buildSummary(arg: string | undefined, label: string): {
 
 function buildResultSummary(
   raw?: string,
-  status?: ToolCallStatus
+  status?: ToolCallStatus,
+  toolName?: string
 ): { short?: string; long?: string } {
   if (!raw || raw.trim().length === 0) return {}
   const text = raw.trim()
 
-  // run_command returns JSON { status, stdout, stderr, exitCode, hint?, taskId? }.
+  // run_command 返回 { status, stdout, exitCode, hint?, taskId? }；
+  // get_task_output / kill_task 也带 status，但**语义不同**，见下面分支。
   try {
     const obj = JSON.parse(text)
     if (obj && typeof obj === 'object') {
@@ -180,6 +182,27 @@ function buildResultSummary(
       const stdoutLen =
         typeof obj.stdout === 'string' ? obj.stdout.trim().length : 0
       if (taskStatus === 'running') {
+        // running 的含义随工具而变，一律翻成「已转后台」会误导判断：
+        // - run_command：同步等待到期，命令被转后台继续跑 → 确实是「已转后台」；
+        // - get_task_output：本次轮询到期、**所查任务**仍在跑 → 工具自己没被转后台，
+        //   它只是「等到了时限、先交出当前快照」；
+        // - kill_task：已发出终止，进程还没收尾。
+        if (toolName === 'get_task_output') {
+          const polled =
+            typeof (obj as { output?: unknown }).output === 'string'
+              ? (obj as { output: string }).output.trim().length
+              : 0
+          return {
+            short:
+              polled > 0
+                ? `任务仍在运行 · 取得 ${polled} 字符`
+                : '任务仍在运行 · 暂无新输出',
+            long: text
+          }
+        }
+        if (toolName === 'kill_task') {
+          return { short: '正在终止任务', long: text }
+        }
         return {
           short:
             stdoutLen > 0
@@ -189,10 +212,16 @@ function buildResultSummary(
         }
       }
       if (taskStatus === 'killed') {
-        return { short: '已终止', long: text }
+        return {
+          short: toolName === 'get_task_output' ? '所查任务已终止' : '已终止',
+          long: text
+        }
       }
       if (taskStatus === 'timeout') {
-        return { short: '已超时终止', long: text }
+        return {
+          short: toolName === 'get_task_output' ? '所查任务已超时终止' : '已超时终止',
+          long: text
+        }
       }
 
       const exitKey = 'exitCode' in obj ? String(obj.exitCode) : undefined
@@ -298,8 +327,8 @@ export function ToolCallCard({
     [event.arguments, label]
   )
   const resultSummary = useMemo(
-    () => buildResultSummary(result, status),
-    [result, status]
+    () => buildResultSummary(result, status, event.toolName),
+    [result, status, event.toolName]
   )
 
   const hasArgs = args.length > 0
