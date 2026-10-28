@@ -3,12 +3,33 @@ import { basename } from 'path'
 import { pathToFileURL } from 'url'
 import { crashLog } from '../log'
 
+/**
+ * MCP 工具注解（2025-03-26 版规范引入）。
+ *
+ * <p><b>全部是 hint，不是承诺</b>：规范明确要求客户端把来自**不可信 server** 的注解
+ * 当作未声明处理。默认值刻意取最坏 —— 没写的工具视为"非只读 + 可能破坏 +
+ * 非幂等 + 开放世界"。所以这里只负责如实搬运，采信与否由上层按 server 信任级别决定。</p>
+ */
+export interface McpToolAnnotations {
+  title?: string
+  /** true = 不修改环境。默认 false。 */
+  readOnlyHint?: boolean
+  /** true = 可能做破坏性更新（覆盖/删除）；false = 只增。默认 **true**。 */
+  destructiveHint?: boolean
+  /** true = 同参数重复调用无额外影响。默认 false。 */
+  idempotentHint?: boolean
+  /** true = 会与开放世界的外部实体交互。默认 **true**。 */
+  openWorldHint?: boolean
+}
+
 /** tools/list 返回的工具描述（最小集）。 */
 export interface McpToolDef {
   name: string
   description?: string
   /** 工具的 JSON Schema（MCP 字段名 inputSchema）。 */
   inputSchema?: Record<string, unknown>
+  /** server 自报的行为注解；可能缺失。**不可信**。 */
+  annotations?: McpToolAnnotations
 }
 
 /** 一次进行中的 JSON-RPC 请求。 */

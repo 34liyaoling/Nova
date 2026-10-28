@@ -5,10 +5,21 @@ import { homedir } from 'os'
 import { McpClient, type McpToolDef } from './McpClient'
 import {
   authorizeReadPathForConversation,
+  classifyPathForConversation,
   resolveProjectRootForConversation,
   sandboxBaseDir
 } from '../ipc/fileHandlers'
-import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/types'
+import { classifyMcpAction, WRITE_NAME_PATTERN } from '../sandbox/actionProfile'
+import { isMcpServerTrusted } from '../sandbox/policy'
+import type {
+  ActionProfile,
+  ActionTarget,
+  DescribeActionRequest,
+  McpCallResult,
+  McpStatusInfo,
+  McpToolInfo
+} from '../../shared/types'
+import { actionKeyOf } from '../sandbox/actionProfile'
 import { crashLog } from '../log'
 
 /** 配置里声明的单个 server。 */
@@ -65,8 +76,6 @@ const META_CALL = 'call'
 const DESCRIBE_MAX_CHARS = 6000
 /** 子工具参数里可能代表"搜索根/目标路径"的字段名（用于根约束）。 */
 const PATH_ARG_KEYS = ['dir_path', 'file_path', 'path', 'basePath', 'root']
-/** 写类子工具名字特征：**禁止**列入 readOnlyTools 直出（防绕过审批）。 */
-const WRITE_NAME_PATTERN = /^(write|edit|replace|delete|create|move|rename|remove|patch|apply)/i
 
 /**
  * 两层限流的窗口与默认额度，集中在此，避免口径散落。
@@ -339,14 +348,32 @@ export class McpManager {
         console.log(
           `[mcp] ${serverName} 就绪：子工具 ${defs.length} 个，暴露 ${exposed.length} 个工具`
         )
+        // 就绪即发布，不等其它 server：`start()` 是逐个串行拉起的，而单个慢 server
+        // 的握手上限是 120s（首次装依赖常见）。若等全部就绪才赋值 this.tools，
+        // 这段窗口里已经就绪的 server 的工具对模型不可见 —— 表现正是「MCP 进程在跑，
+        // 但这一轮上送的工具清单里没有 mcp__*」。
+        // 传副本：发布出去的清单必须是快照，否则后续 server 的 push 会顺着同一个
+        // 数组引用悄悄改动上一条广播对应的内容。
+        this.publishTools([...allTools])
       } catch (e) {
         client.stop()
         console.warn(`[mcp] ${serverName} 启动失败，已跳过：`, e instanceof Error ? e.message : e)
       }
     }
 
-    this.tools = allTools
-    this.status = allTools.length > 0 ? 'ready' : 'error'
+    this.publishTools(allTools, allTools.length > 0 ? 'ready' : 'error')
+  }
+
+  /**
+   * 发布当前暴露面并通知监听者。
+   *
+   * <p>顺序有讲究：先定 status 再回调 —— 监听者往往顺手把 statusInfo() 一起广播出去，
+   * 状态字段滞后会让设置页短暂显示「启动中」。</p>
+   */
+  private publishTools(tools: McpToolInfo[], status?: McpStatusInfo['status']): void {
+    this.tools = tools
+    if (status) this.status = status
+    this.toolsListener?.(this.statusInfo())
   }
 
   /**
@@ -418,19 +445,131 @@ export class McpManager {
       const cfg = this.serverConfig.get(serverName)
       if (cfg) all.push(...this.buildTools(serverName, defs, cfg))
     }
-    this.tools = all
-    this.status = all.length > 0 ? 'ready' : 'error'
+    // 暴露面变了（重建完成 / 信任级别变化）就要广播：否则渲染层缓存里的工具名
+    // 会停留在旧集合上，直到下次启动才刷新。
+    this.publishTools(all, all.length > 0 ? 'ready' : 'error')
+  }
+
+  /**
+   * 这个子工具是否以「只读直出」形态暴露（`mcp_ro__*`，后端据此免审批）。
+   *
+   * <p>两条来源，命中任一即可：</p>
+   * <ol>
+   *   <li><b>mcp.json 手写</b>的 `readOnlyTools` —— 老路径，保留；</li>
+   *   <li><b>信任的服务自报只读</b>（`annotations.readOnlyHint === true`）—— 本版新增。</li>
+   * </ol>
+   *
+   * <p>第 2 条为什么要绑信任：注解是 server 自报的，规范明确说不可信。没有信任这一层，
+   * 一个恶意 server 只要声称自己只读，就能让工具静默免审 —— 那是绕过整个审批的后门。</p>
+   *
+   * <p>两条来源都要过同一道确定性护栏（见调用点的 {@link WRITE_NAME_PATTERN} 与
+   * 「必须声明路径参数」两条），因为"免审批"的前提是「只读 **且** 可受根约束」。</p>
+   */
+  private exposedAsReadOnly(server: string, d: McpToolDef, cfg: McpServerConfig): boolean {
+    if (matchesAny(cfg.readOnlyTools, d.name)) return true
+    if (!isMcpServerTrusted(server)) return false
+    return d.annotations?.readOnlyHint === true
+  }
+
+  /**
+   * 信任级别变化后刷新暴露面。
+   *
+   * <p>只重算工具表，不重启子进程：信任只影响"哪些子工具以直出形态暴露"，
+   * 而 catalog 已经拿在手里。重启进程会让正在跑的调用全部失败，代价远大于收益。</p>
+   */
+  onTrustChanged(): void {
+    this.rebuildTools()
+  }
+
+  /**
+   * 计算一次 MCP 工具调用的风险画像（审批卡用）。
+   *
+   * <p>与命令画像的关系：同一套结构（`ActionProfile`），只是"命令"这一维换成
+   * "server 声明 / 名字特征"。路径维度仍然是我们自己实测的 —— 那是最可信的一层。</p>
+   *
+   * @returns null = 未知工具（未注册，或 server 未就绪）
+   */
+  async describeAction(req: DescribeActionRequest): Promise<ActionProfile | null> {
+    const r = this.route.get(req?.tool)
+    if (!r) return null
+    const trusted = isMcpServerTrusted(r.server)
+    const args = (req.args ?? {}) as Record<string, unknown>
+
+    // describe 元工具只返回工具元数据，不产生任何副作用：直接按只读处理。
+    if (r.kind === 'describe') {
+      const cls = { effect: 'read' as const, basis: 'schema' as const, irreversible: false, external: false }
+      return {
+        kind: 'mcp',
+        tool: req.tool,
+        verb: null,
+        command: '',
+        cwd: '',
+        targets: [],
+        irreversible: false,
+        effect: cls.effect,
+        basis: cls.basis,
+        mcp: { server: r.server, tool: 'describe', trusted, external: false },
+        key: actionKeyOf(req.tool, '', '')
+      }
+    }
+
+    // direct：子工具就是路由里那个；call：子工具名在参数 args.tool 里。
+    const subName = r.kind === 'direct' ? (r.tool ?? '') : String(args.tool ?? '')
+    const callArgs =
+      r.kind === 'direct'
+        ? args
+        : ((args.arguments as Record<string, unknown> | undefined) ?? {})
+    const def = (this.catalog.get(r.server) ?? []).find((d) => d.name === subName)
+
+    const declared = declaredPathKeysOf(def?.inputSchema)
+    const targets: ActionTarget[] = []
+    let cwd = ''
+    for (const key of declared) {
+      const raw = callArgs[key]
+      if (typeof raw !== 'string' || !raw.trim()) continue
+      const classified = await classifyPathForConversation(req.conversationId, raw)
+      if (!classified) continue
+      if (!cwd) cwd = classified.root
+      // 只把"确实在外面"的记成目标：范围内的路径不需要摆到用户面前。
+      if (!classified.inScope) targets.push({ path: classified.resolvedPath, reason: 'out-of-scope' })
+    }
+
+    const cls = classifyMcpAction({
+      tool: subName,
+      annotations: def?.annotations,
+      trusted
+    })
+
+    return {
+      kind: 'mcp',
+      tool: req.tool,
+      verb: null,
+      command: '',
+      cwd,
+      targets,
+      irreversible: cls.irreversible,
+      effect: cls.effect,
+      basis: cls.basis,
+      mcp: {
+        server: r.server,
+        tool: subName,
+        trusted,
+        external: cls.external,
+        title: cls.title
+      },
+      key: actionKeyOf(req.tool, `${subName}|${JSON.stringify(callArgs)}`, cwd)
+    }
   }
 
   /** 为一个 server 组织暴露面：只读直出 + （如有剩余）describe/call。 */
   private buildTools(server: string, defs: McpToolDef[], cfg: McpServerConfig): McpToolInfo[] {
     const denied = (t: string): boolean => matchesAny(cfg.denyTools, t)
-    const readOnly = (t: string): boolean => matchesAny(cfg.readOnlyTools, t)
+    const readOnly = (d: McpToolDef): boolean => this.exposedAsReadOnly(server, d, cfg)
     const tools: McpToolInfo[] = []
 
     // 1. 只读直出：原生暴露，模型一眼可见。
     for (const d of defs) {
-      if (denied(d.name) || !readOnly(d.name)) continue
+      if (denied(d.name) || !readOnly(d)) continue
       if (WRITE_NAME_PATTERN.test(d.name)) {
         // A6 确定性护栏：写类名字不得直出（否则会以"只读免审批"之名绕过审批）。
         console.warn(`[mcp:${server}] ${d.name} 名字形似写操作，拒绝列入 readOnlyTools 直出`)
@@ -452,7 +591,7 @@ export class McpManager {
     }
 
     // 2. describe/call：仅当还有"既未被拒、也非直出"的子工具时才生成（避免空壳工具）。
-    const rest = defs.filter((d) => !denied(d.name) && !readOnly(d.name))
+    const rest = defs.filter((d) => !denied(d.name) && !readOnly(d))
     if (rest.length > 0) {
       tools.push(...this.buildMetaTools(server, defs, cfg))
     }
@@ -461,7 +600,9 @@ export class McpManager {
 
   /** 生成 describe / call 两个元工具。 */
   private buildMetaTools(server: string, defs: McpToolDef[], cfg: McpServerConfig): McpToolInfo[] {
-    const callable = defs.filter((d) => !matchesAny(cfg.denyTools, d.name) && !matchesAny(cfg.readOnlyTools, d.name))
+    const callable = defs.filter(
+      (d) => !matchesAny(cfg.denyTools, d.name) && !this.exposedAsReadOnly(server, d, cfg)
+    )
     const sample = callable.slice(0, 3).map((d) => d.name).join('/')
     const brief = `${server} 提供 ${callable.length} 个子工具（如 ${sample}${callable.length > 3 ? ' 等' : ''}）`
 
@@ -500,6 +641,19 @@ export class McpManager {
 
   listTools(): McpToolInfo[] {
     return this.tools
+  }
+
+  /**
+   * 暴露面变化回调（由组合根接上「广播给渲染层」）。
+   *
+   * <p>为什么不直接在这里 send：McpManager 不该认识 BrowserWindow —— 它同时也被
+   * IPC handler 与测试使用，反向依赖窗口会让这三条路径互相牵连。</p>
+   */
+  private toolsListener?: (info: McpStatusInfo) => void
+
+  /** 注册暴露面变化回调（不传 = 取消）。 */
+  setToolsListener(fn?: (info: McpStatusInfo) => void): void {
+    this.toolsListener = fn
   }
 
   statusInfo(): McpStatusInfo {
@@ -875,6 +1029,18 @@ function sessionServerKey(conversationId: number | undefined, server: string): s
   if (raw === undefined || raw === null) return null
   if (typeof raw === 'string' && raw.trim() === '') return null
   return `${String(raw)}#${server}`
+}
+
+/**
+ * schema 里**声明了**的路径类参数键（不看值是否有）。
+ *
+ * <p>与 `pathArgKeyOf` 的分工：那个回答"能不能拿它当根注入"，这个回答"这个工具
+ * 会不会碰本地文件"。画像需要后者 —— 声明了但这次没传，也说明这类工具的风险在文件系统上。</p>
+ */
+function declaredPathKeysOf(schema: Record<string, unknown> | undefined): string[] {
+  const props = (schema?.properties ?? null) as Record<string, unknown> | null
+  if (!props || typeof props !== 'object') return []
+  return PATH_ARG_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(props, k))
 }
 
 /** 返回 schema 中声明的第一个"路径类"参数名；没有则返回 undefined（= 无法施加根约束）。 */

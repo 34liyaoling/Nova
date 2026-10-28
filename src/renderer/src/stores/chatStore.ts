@@ -494,8 +494,14 @@ export interface ChatState {
     toolCallId: string,
     approved: boolean,
     data?: string,
-    /** 'always' = 本轮内不再询问该工具（审批卡上的「本轮内允许」）。 */
-    remember?: 'always'
+    /**
+     * 记忆范围（只到本轮）：
+     * - `always` = 本轮内不再询问该工具；
+     * - `command:<首词>` = 本轮内不再询问该首词的命令（run_command 的「本轮内允许」）。
+     */
+    remember?: 'always' | `command:${string}`,
+    /** true = 审批卡倒计时归零触发的自动拒绝（此时 approved 必须为 false）。 */
+    expired?: boolean
   ) => Promise<boolean>
 
   /** 重置某个会话的运行态（切分支 / 重发前用）。 */
@@ -946,7 +952,12 @@ function createStreamCallbacks(
           get().runs[conversationId]?.abortController?.signal
         )
       } catch {
-        // 提交失败：中止本轮并报错（子代理路径则是静默，见 onAgentToolExecute）
+        // 提交失败时先看回合还在不在：工具可能比回合"活得久"——模型已经给出最终回答、
+        // 回合已收尾（done/error/cancelled），这条迟到的工具结果才刚执行完。
+        // 后端此时返回 400（没有等待中的流上下文）是**正确行为**，但前端若照旧 abort + 标红，
+        // 就会把一份已经完整显示的最终回答翻成红色错误（线上实测：答案在上、红字在下）。
+        // 回合已收尾 = 这次提交本来就没人接，静默丢弃即可。
+        if (!get().runs[conversationId]?.isStreaming) return
         const controller = get().runs[conversationId]?.abortController
         controller?.abort()
         patch({
@@ -1854,12 +1865,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // ──────────────────────────────────────────────────────────────────────
   // submitApproval
   // ──────────────────────────────────────────────────────────────────────
-  submitApproval: async (conversationId, toolCallId, approved, data, remember) => {
+  submitApproval: async (conversationId, toolCallId, approved, data, remember, expired = false) => {
     const req: ApprovalRequest = {
       toolCallId,
       approved,
       data,
       ...(remember ? { remember } : {}),
+      ...(expired ? { expired: true } : {}),
     }
 
     try {
@@ -1884,7 +1896,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const run = state.runs[conversationId] ?? EMPTY_RUN
       return withRun(state, conversationId, {
         pendingApproval: null,
-        approvalExpired: false,
+        // 倒计时归零上报的是「超时」，卡片要留在原位显示「已超时自动拒绝」。
+        approvalExpired: expired,
         ...(run.isStreaming ? { status: 'streaming' as const } : {}),
       })
     })

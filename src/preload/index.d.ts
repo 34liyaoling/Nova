@@ -24,6 +24,10 @@ import {
   SandboxOpKind,
   SandboxRule,
   SandboxConfirmRequest,
+  ActionProfile,
+  DescribeActionResult,
+  DescribeActionRequest,
+  Decision,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -159,6 +163,36 @@ interface NovaAPI {
   /** 主进程单方面结束（超时/窗口关闭）：收起卡片。 */
   onSandboxConfirmClose(cb: (payload: { id: string }) => void): () => void
   replySandboxConfirm(id: string, approved: boolean): Promise<{ ok: boolean; expired: boolean }>
+  /**
+   * 计算一次动作的风险画像（命令首词 / 目标路径 / 不可逆性）。
+   * 审批卡渲染前调用；失败时卡面退回原文展示，不阻塞审批。
+   */
+  describeSandboxAction(req: DescribeActionRequest): Promise<DescribeActionResult>
+  /**
+   * 点「允许」后登记该动作已批准（一次性）。返回 `ok:false` 不算错误，
+   * 只表示执行侧仍会按原有流程再确认一次。
+   */
+  registerSandboxApproval(key: string, conversationId: number): Promise<{ ok: boolean }>
+  /** 「我的授权」：全部生效决策（目录授权 / 规则 / 会话级确认）+ 已信任的 MCP 服务。 */
+  listSandboxDecisions(): Promise<{ decisions: Decision[]; trustedMcpServers: string[] }>
+  /** 按 id 撤销一条决策；返回撤销后的快照。 */
+  removeSandboxDecision(
+    id: string
+  ): Promise<{ ok: boolean; decisions: Decision[]; trustedMcpServers: string[] }>
+  /**
+   * 设置某台 MCP server 的信任级别。开启方向会弹系统确认框，取消时 `ok:false`。
+   */
+  setSandboxMcpTrust(
+    server: string,
+    trusted: boolean
+  ): Promise<{ ok: boolean; changed?: boolean; status: SandboxStatus }>
+  /**
+   * 把卡上列出的越界目录持久化为授权。只接受画像 key，授予范围等于卡上列出的位置。
+   */
+  grantSandboxActionTargets(
+    key: string,
+    conversationId: number
+  ): Promise<{ ok: boolean; granted: number }>
   setSessionWorkspace(
     conversationId: number,
     projectPath?: string | null

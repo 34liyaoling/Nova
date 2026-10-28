@@ -85,6 +85,11 @@ function ConfirmCard({
           {req.note ? (
             <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">{req.note}</p>
           ) : null}
+          {req.workspace ? (
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/70">
+              当前工作目录：<span className="font-mono">{req.workspace}</span>
+            </p>
+          ) : null}
         </div>
       </div>
 

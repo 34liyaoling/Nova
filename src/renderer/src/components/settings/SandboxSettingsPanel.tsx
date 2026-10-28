@@ -1,21 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import {
-  AlertTriangle,
-  FolderLock,
-  Gauge,
-  Plus,
-  RotateCcw,
-  ShieldCheck,
-  Trash2
-} from 'lucide-react'
+import { AlertTriangle, FolderLock, Gauge, RotateCcw } from 'lucide-react'
 import { Badge, Button, Input, SectionLabel, Spinner, showToast } from '@/components/ui'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import type {
-  SandboxApprovalPolicy,
-  SandboxFileAccess,
-  SandboxOpKind,
-  SandboxStatus
-} from '@shared/types'
+import { GrantedAuthorizations } from './GrantedAuthorizations'
+import type { SandboxApprovalPolicy, SandboxFileAccess, SandboxStatus } from '@shared/types'
 
 /**
  * 设置 →「权限」：权限中心。
@@ -28,8 +16,8 @@ import type {
  * <ol>
  *   <li><b>文件访问</b>：只读 / 可写 —— 本地沙箱边界，决定 AI 能不能改盘；</li>
  *   <li><b>工具审批</b>：每次确认 / 仅危险操作 / 全部免确认 —— 决定后端要不要弹审批卡；</li>
- *   <li><b>自动批准规则</b>：细粒度覆盖审批强度（只减少打扰，不扩大访问范围）；</li>
- *   <li><b>已记住的授权</b>：越界访问给过的放行，逐条可见、可撤销；</li>
+ *   <li><b>我的授权</b>：一张表列出全部生效决策（目录 / 规则 / 命令首词 / 会话级确认），
+ *       带作用对象与时效，逐条可撤销 —— 回答「下次还问不问」（见 GrantedAuthorizations）；</li>
  *   <li><b>两个超时</b>：本机可调，后端只读展示 —— 分开写，避免"改了没生效"。</li>
  * </ol>
  *
@@ -59,7 +47,9 @@ const APPROVAL_OPTIONS: Array<{ key: SandboxApprovalPolicy; label: string; desc:
   {
     key: 'danger-only',
     label: '仅危险操作',
-    desc: '只在删除、执行命令、MCP 调用时问你（写文件由本地授权把关）'
+    desc:
+      '只在删除、执行命令、MCP 调用时问你。写文件不弹卡 —— 它的路径写在参数里，' +
+      '本地逐个校验，越界时才确认'
   },
   {
     key: 'never',
@@ -67,21 +57,6 @@ const APPROVAL_OPTIONS: Array<{ key: SandboxApprovalPolicy; label: string; desc:
     desc: '不再逐次审批；访问工作目录外时仍会确认'
   }
 ]
-
-const KIND_LABEL: Record<SandboxOpKind, string> = {
-  read: '读取',
-  write: '写入',
-  command: '命令'
-}
-
-function formatTime(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`
-}
 
 export function SandboxSettingsPanel(): JSX.Element {
   const [status, setStatus] = useState<SandboxStatus | null>(null)
@@ -160,45 +135,6 @@ export function SandboxSettingsPanel(): JSX.Element {
 
   /** 恢复默认要**立即落盘**：只把输入框改成 120 而不保存，用户会以为已经生效。 */
   const restoreDefaultTimeout = (): Promise<void> => persistTimeout(120)
-
-  const removeRule = async (tool: string, commandPrefix?: string): Promise<void> => {
-    try {
-      const res = await window.nova.removeSandboxRule(tool, commandPrefix)
-      setStatus((cur) => (cur ? { ...cur, rules: res.rules } : cur))
-    } catch {
-      showToast('error', '删除规则失败，请重试')
-    }
-  }
-
-  const clearRules = async (): Promise<void> => {
-    try {
-      const res = await window.nova.clearSandboxRules()
-      setStatus((cur) => (cur ? { ...cur, rules: res.rules } : cur))
-      showToast('success', '已清空规则')
-    } catch {
-      showToast('error', '清空规则失败，请重试')
-    }
-  }
-
-  const revokeGrant = async (root: string): Promise<void> => {
-    try {
-      const res = await window.nova.revokeSandboxGrant(root)
-      setStatus((cur) => (cur ? { ...cur, grants: res.grants } : cur))
-      showToast('success', '已撤销该路径的授权')
-    } catch {
-      showToast('error', '撤销失败，请重试')
-    }
-  }
-
-  const revokeAll = async (): Promise<void> => {
-    try {
-      const res = await window.nova.revokeAllSandboxGrants()
-      setStatus((cur) => (cur ? { ...cur, grants: res.grants } : cur))
-      showToast('success', '已撤销全部越界授权')
-    } catch {
-      showToast('error', '撤销失败，请重试')
-    }
-  }
 
   if (loading) {
     return (
@@ -288,6 +224,10 @@ export function SandboxSettingsPanel(): JSX.Element {
               决定哪些工具调用需要你点「允许」。放宽会弹出系统确认框，收紧不需要。
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">
+              判据是「能不能提前看清它要碰什么」：命令与 MCP 调用无从预判，所以问；
+              写文件的路径写在参数里，本地校验就能把关，因此不占一张卡。
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/70">
               范围：客户端的文件 / 命令工具与 MCP 工具。服务端的检索、记忆类工具由服务端
               白名单控制，不经过这张审批卡。
             </p>
@@ -331,108 +271,12 @@ export function SandboxSettingsPanel(): JSX.Element {
         </div>
       </div>
 
-      {/* ── 自动批准规则 ─────────────────────────────────────────────────
-          规则只从授权卡上的「不再审核」产生，所以没有规则时这里**什么都不渲染**。
-          一块永远空白、只有两段说明的卡片，放再多文字也没有信息量——
-          空状态直接消失，比"告诉用户这里为什么是空的"更干净。 */}
-      {status.rules.length > 0 ? (
-        <div className="rounded-lg border border-border p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-foreground" />
-              <div className="text-[13px] font-medium text-foreground">自动批准规则</div>
-            </div>
-            <Button size="sm" variant="ghost" onClick={() => void clearRules()}>
-              清空
-            </Button>
-          </div>
-          <ul className="mt-3 space-y-1.5">
-            {status.rules.map((r) => (
-              <li
-                key={`${r.tool}|${r.commandPrefix ?? ''}`}
-                className="flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2"
-              >
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground">
-                  {r.commandPrefix ? `${r.tool}（${r.commandPrefix}）` : r.tool}
-                </span>
-                <Badge variant={r.action === 'allow' ? 'default' : 'error'}>
-                  {r.action === 'allow'
-                    ? r.commandPrefix
-                      ? '免审批 · 命令前缀'
-                      : '免审批'
-                    : '始终询问'}
-                </Badge>
-                <button
-                  type="button"
-                  onClick={() => void removeRule(r.tool, r.commandPrefix)}
-                  aria-label={`删除规则 ${r.tool}${r.commandPrefix ? `（${r.commandPrefix}）` : ''}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {/* ── 已记住的授权 ───────────────────────────────────────────────── */}
-      <div className="rounded-lg border border-border p-4">
-        <div className="flex items-start gap-2.5">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-foreground" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-[13px] font-medium text-foreground">已记住的授权</div>
-              {status.grants.length > 0 ? (
-                <Button size="sm" variant="ghost" onClick={() => void revokeAll()}>
-                  全部撤销
-                </Button>
-              ) : null}
-            </div>
-            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-              你在越界确认里点过「允许」的<strong className="font-medium text-foreground">目录</strong>。
-              授权按操作类型记录：允许过读取，不代表也能写入。切换到「只读」或更换工作目录会清空这里的记录。
-            </p>
-
-            {status.grants.length === 0 ? (
-              <p className="mt-3 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-                还没有对工作目录之外授权过任何操作。
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-1.5">
-                {status.grants.map((g) => (
-                  <li
-                    key={g.root}
-                    className="flex items-start gap-2 rounded-lg border border-border/70 px-3 py-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-[12px] text-foreground">{g.root}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        {g.kinds.map((k) => (
-                          <Badge key={k} variant="default">
-                            {KIND_LABEL[k]}
-                          </Badge>
-                        ))}
-                        <span className="text-[11px] text-muted-foreground">
-                          {formatTime(g.grantedAt)}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void revokeGrant(g.root)}
-                      aria-label={`撤销 ${g.root} 的授权`}
-                      className="mt-0.5 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      </div>
+      {/* ── 我的授权 ─────────────────────────────────────────────────────
+          原来是「自动批准规则」+「已记住的授权」两个抽屉。分开列是对的，但合起来
+          仍然回答不了用户唯一关心的问题 ——「我刚才同意过，下次还问不问」，
+          因为答案藏在"哪一类记忆命中了这条动作"里，而类别被拆在了两个盒子中。
+          现在四类记忆同属一个决策库（v5），于是能一张表列全，并标出作用对象与时效。 */}
+      <GrantedAuthorizations />
 
       {/* ── 两个超时 ───────────────────────────────────────────────────── */}
       <div className="rounded-lg border border-border p-4">

@@ -16,8 +16,16 @@ function harness({ unavailable = false } = {}) {
         const resolvedPath = path.win32.resolve(root, target)
         return resolvedPath === root || resolvedPath.startsWith(root + '\\')
           ? { ok: true, resolvedPath } : { ok: false, error: 'outside root' }
-      }, sandboxBaseDir: () => 'D:\\work-mode-projects'
-    }
+      }, sandboxBaseDir: () => 'D:\\work-mode-projects',
+      // 审批统一化：画像只要纯分类结果，本组用例不涉及审批，按最小实现注入。
+      classifyPathForConversation: async () => null
+    },
+    '../sandbox/actionProfile': {
+      classifyMcpAction: () => ({ effect: 'unknown', basis: 'none', irreversible: false, external: true }),
+      WRITE_NAME_PATTERN: /^(write|edit|delete|create)/i,
+      actionKeyOf: () => 'test-key'
+    },
+    '../sandbox/policy': { isMcpServerTrusted: () => false }
   }).mcpManager
   manager.clients.set('search', { callTool: async (_tool, args) => { calls.push(args); return { text: 'result', isError: false } } })
   // glob's actual path parameter is dir_path; the server strips unknown aliases.

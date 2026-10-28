@@ -74,6 +74,10 @@ test('background conversation tools must retain their own selected project', asy
       removeRule: () => [],
       clearRules: () => [],
       listRules: () => [],
+      // v5 决策库：会话级目标记忆取代了原来的 uncertainMemory。
+      addTargetDecision: () => {},
+      targetDecisionOf: () => null,
+      clearSessionDecisions: () => {},
       splitLegacyPermission: () => ({ fileAccess: 'write', approvalPolicy: 'danger-only' })
     },
     '../sandbox/confirm': {
@@ -81,6 +85,19 @@ test('background conversation tools must retain their own selected project', asy
       newConfirmId: () => 'test-confirm',
       registerSandboxConfirmIpc: () => {},
       cancelConfirmsFor: () => {}
+    },
+    // 审批统一化：画像与批准登记表。本用例验证的是「会话绑定自己的根」，
+    // 不经过审批卡，所以登记表恒为空 —— 执行侧行为与改造前一致。
+    '../sandbox/fileRules': { matchFileRule: () => null },
+    '../sandbox/actionProfile': {
+      actionKeyOf: () => 'test-action-key',
+      commandVerbOf: () => null,
+      isIrreversibleCommand: () => false
+    },
+    '../sandbox/approvalRegistry': {
+      issueActionProfile: () => {},
+      registerApproval: () => false,
+      takeApproval: () => null
     },
     // 运行时探测/注入是纯本地读取与 env 拼装，不参与会话绑定自己的项目根这条断言，
     // 因此给最小空实现（真实逻辑由 Electron 侧集成验证，不在本用例范围）。
