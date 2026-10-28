@@ -305,7 +305,10 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
     return []
   }, [steps, collapsed])
 
-  // 本轮耗时：按该轮最后一条 assistant 消息 id 回查本地记录
+  // 本轮耗时：按该轮最后一条 assistant 消息 id 回查本地记录。
+  // durationEpoch 是「耗时刚写进 localStorage」的信号：回合结束瞬间气泡可能先于写入
+  // 挂载，只依赖 messages 的话读到 null 后再也不会更新（会一直显示「已完成」）。
+  const durationEpoch = useConversationStore((s) => s.durationEpoch)
   const durationMs = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]
@@ -314,7 +317,7 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
       }
     }
     return null
-  }, [messages])
+  }, [messages, durationEpoch])
 
   // 折叠行摘要：思考 N 段 · M 个工具 · K 个子代理
   const processSummary = useMemo(() => {

@@ -11,7 +11,7 @@ import {
 import { ArrowDown, MessageSquare } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { groupRunsByTurn } from '@/utils/subAgentRuns'
-import { useConversationStore } from '@/stores/conversationStore'
+import { useConversationStore, hasPersistedAnswer } from '@/stores/conversationStore'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
@@ -57,6 +57,8 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const topSentinelRef = useRef<HTMLDivElement | null>(null)
+  // 消息内容列：用于观察「提交之后还在长高」的高度变化（见下方 ResizeObserver）。
+  const contentRef = useRef<HTMLDivElement | null>(null)
   // 上滑加载历史前的 scrollHeight，用于前插内容后补回高度差（见下方 useLayoutEffect）。
   const prevScrollHeightRef = useRef<number | null>(null)
 
@@ -120,7 +122,19 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // that turn is excluded from the message list so we never show it twice and
   // the streaming bubble simply "定格" into the ended state instead of being
   // re-rendered from reloaded data.
-  const liveTurnActive = streamingStatus !== 'idle'
+  //
+  // 例外（正常完成的回合）：落库副本一旦进列表，就让持久化回合立刻接管。
+  // 理由有两个，都跟「结束之后」有关：
+  //  1) 复制 / 消耗明细 / 由 AI 生成这些操作条只挂在持久化助手上，流式气泡定格态
+  //     不渲染它们 —— 只认运行态的话，用户要等到发下一条消息才能看到；
+  //  2) 接管判据用 hasPersistedAnswer（与解封运行态同源），所以即使解封链路晚到
+  //     一步，界面也不会出现「气泡还定格、消息已经落库」的两套状态并存。
+  // 中断 / 出错不接管：那时气泡还要承载「继续」，且停止时的过程态比折叠后的回放更有信息量。
+  const persistedAnswerReady = useMemo(
+    () => streamingStatus === 'done' && hasPersistedAnswer(messages),
+    [streamingStatus, messages]
+  )
+  const liveTurnActive = streamingStatus !== 'idle' && !persistedAnswerReady
   const showStreaming = liveTurnActive
 
   const displayItems = useMemo(() => {
@@ -334,6 +348,30 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     // Re-run whenever messages change or streaming content grows.
   }, [messages.length, streamingSteps, isStreaming, scrollToBottom])
 
+  // 内容/视口尺寸变化时补一次贴底。
+  //
+  // 为什么单靠上面的 effect 不够：DOM 提交时的高度不等于最终高度。静态渲染里的
+  // 代码高亮、图片、KaTeX、卡片展开、以及「流式气泡换成落库消息」的重排，都会在
+  // commit **之后**才把内容撑高。上面那次赋值因此落在长高之前，之后没有新的
+  // messages.length / steps 变化来重试，视口就停在离底部一段距离的地方不动了。
+  // ResizeObserver 按布局后的真实高度回调，正好补这个缺口。
+  //
+  // 仍然只在读者贴底时才动：ref 是「读者意图」的镜像，离开底部后任何尺寸变化都不抢滚动权。
+  useEffect(() => {
+    const scroller = scrollRef.current
+    const content = contentRef.current
+    if (!scroller || !content || typeof ResizeObserver === 'undefined') return
+    const stick = (): void => {
+      if (!isNearBottomRef.current) return
+      scroller.scrollTop = scroller.scrollHeight
+    }
+    const observer = new ResizeObserver(stick)
+    observer.observe(content)
+    // 视口本身也会变（窗口缩放、输入框/浮层挤压）：贴底时高度变了也要重新贴底。
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [conversationId])
+
   // 提示：同样只看内容增长。读者已经移开视线（ref 为 false）时，新内容只在按钮上
   // 做提示，不抢滚动权。
   useEffect(() => {
@@ -460,6 +498,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
         {/* Rendered messages。列宽由 ChatView 下发的 --nova-content-max 决定
               （宽屏放宽、窄屏仍是 768）；外层 px-6 的最小留白下限始终生效。 */}
         <div
+          ref={contentRef}
           className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4"
           style={{ maxWidth: 'var(--nova-content-max, 48rem)' }}
         >

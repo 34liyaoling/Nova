@@ -17,6 +17,7 @@ import {
 import { cn } from '@/utils/cn'
 import type { PluginCatalogItem, PluginType } from '@shared/types'
 import { MARKET_TABS, iconFor } from './marketData'
+import { QqOnboarding } from './QqOnboarding'
 
 /**
  * 插件市场 —— 替换主画布整页展示（不是弹窗）。
@@ -40,6 +41,8 @@ export function PluginMarketPage(): JSX.Element {
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** QQ 卡片的一键接入向导：安装成功后自动打开，也可以从卡片再进来。 */
+  const [qqSetupOpen, setQqSetupOpen] = useState(false)
 
   const activeTab = MARKET_TABS.find((t) => t.value === tab) ?? MARKET_TABS[0]
 
@@ -175,6 +178,8 @@ export function PluginMarketPage(): JSX.Element {
         setInstalled((prev) => new Set(prev).add(item.id))
         await refreshLoader(item.type)
         showToast('success', `已添加 ${item.displayName}`)
+        // QQ 光有工具跑不起来：协议端还没装。装完立刻把一键接入向导带到用户面前。
+        if (item.id === 'mcp.qq') setQqSetupOpen(true)
       }
     } catch (e) {
       showToast(
@@ -318,6 +323,16 @@ export function PluginMarketPage(): JSX.Element {
                       <span className="truncate text-[10px] text-muted-foreground/70">
                         {item.name} · v{item.version}
                       </span>
+                      {/* QQ 需要额外接入协议端：已添加后给一个直达向导的入口，别让用户猜。 */}
+                      {added && item.id === 'mcp.qq' && (
+                        <button
+                          type="button"
+                          onClick={() => setQqSetupOpen(true)}
+                          className="shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-foreground/20"
+                        >
+                          接入向导
+                        </button>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -349,6 +364,8 @@ export function PluginMarketPage(): JSX.Element {
           </div>
         )}
       </div>
+
+      <QqOnboarding isOpen={qqSetupOpen} onClose={() => setQqSetupOpen(false)} />
     </div>
   )
 }

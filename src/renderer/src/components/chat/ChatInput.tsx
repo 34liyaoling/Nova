@@ -32,6 +32,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
+import { useAgentStore } from '@/stores/agentStore'
 import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
 import { Dropdown, showToast, type DropdownItem } from '@/components/ui'
 
@@ -94,6 +95,9 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 斜杠菜单的数据源：已扫描到的技能 + 启停黑名单（与 skillStore 的键口径一致）。
   const skills = useSkillStore((s) => s.skills)
   const disabledSkills = useSkillStore((s) => s.disabled)
+  // 市场专家同样进这个菜单，但语义不同：选中后写入「请使用某专家」的指令，
+  // 由模型按工具清单里的 sub_agent__<code> 派发；专家不是 /命令，不能补全成 /name。
+  const agents = useAgentStore((s) => s.agents)
 
   const [value, setValue] = useState('')
   // 已附加的文本/代码文件（随本条消息上传，发送后清空）。
@@ -160,16 +164,39 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const visionEnabled = currentModel?.vision === true
 
   // ── 斜杠建议菜单 ────────────────────────────────────────────────────────
-  // 只在输入「/ + 命令片段」时出现；一旦带上空格（开始写任务）就不再匹配，菜单自然收起。
-  const slashQuery = /^\/([a-zA-Z0-9-]*)$/.exec(value)?.[1]
-  const slashItems = useMemo(() => {
+  // 只在输入「/ + 片段」时出现；一旦带上空格（开始写任务）就不再匹配，菜单自然收起。
+  // 片段放宽到非空白字符：专家名/标识可能是中文或含下划线。
+  const slashQuery = /^\/([^\s]*)$/.exec(value)?.[1]
+  type SlashItem =
+    | { kind: 'skill'; key: string; name: string; description: string }
+    | { kind: 'agent'; key: string; name: string; description: string; code: string }
+
+  const slashItems = useMemo<SlashItem[]>(() => {
     if (slashQuery === undefined) return []
     const q = slashQuery.toLowerCase()
-    return skills
+    const skillItems: SlashItem[] = skills
       .filter((s) => !disabledSkills.includes(`${s.scope}:${s.name}`))
       .filter((s) => s.name.toLowerCase().includes(q))
-      .slice(0, 8)
-  }, [slashQuery, skills, disabledSkills])
+      .map((s) => ({
+        kind: 'skill',
+        key: `skill:${s.scope}:${s.name}`,
+        name: s.name,
+        description: s.description,
+      }))
+    const agentItems: SlashItem[] = agents
+      .filter(
+        (a) => a.name.toLowerCase().includes(q) || a.code.toLowerCase().includes(q)
+      )
+      .map((a) => ({
+        kind: 'agent',
+        key: `agent:${a.code}`,
+        name: a.name,
+        description: a.description,
+        code: a.code,
+      }))
+    // 专家排在技能前面：市场专家是用户刚安装、最想看到的内容；技能仍在同一菜单里。
+    return [...agentItems, ...skillItems].slice(0, 10)
+  }, [slashQuery, skills, disabledSkills, agents])
 
   const slashOpen =
     !isInputDisabled && !slashDismissed && slashQuery !== undefined && slashItems.length > 0
@@ -185,9 +212,13 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     setSlashIndex((i) => (i >= slashItems.length ? 0 : i))
   }, [slashItems.length])
 
-  // 选中候选项：补全为 `/技能名 `，把焦点交还输入框继续写任务。
-  const selectSlashSkill = useCallback((name: string) => {
-    setValue(`/${name} `)
+  // 选中候选项：技能补全为 `/技能名 `；专家写入一条明确的派发指令，再交还焦点写任务。
+  const selectSlashItem = useCallback((item: SlashItem) => {
+    if (item.kind === 'skill') {
+      setValue(`/${item.name} `)
+    } else {
+      setValue(`请使用「${item.name}」专家完成任务：`)
+    }
     requestAnimationFrame(() => textareaRef.current?.focus())
   }, [])
 
@@ -686,7 +717,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && !e.nativeEvent.isComposing) {
           e.preventDefault()
           const pick = slashItems[slashIndex] ?? slashItems[0]
-          if (pick) selectSlashSkill(pick.name)
+          if (pick) selectSlashItem(pick)
           return
         }
         if (e.key === 'Escape') {
@@ -701,7 +732,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
         void handleSend()
       }
     },
-    [handleSend, slashOpen, slashItems, slashIndex, selectSlashSkill]
+    [handleSend, slashOpen, slashItems, slashIndex, selectSlashItem]
   )
 
   const modelItems = models.map((m) => ({
@@ -753,16 +784,16 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
             dragActive && 'border-primary/70 ring-2 ring-primary/20'
           )}
         >
-          {/* 斜杠建议菜单：贴在输入框上方，候选为「已启用技能 ∩ 当前片段」。 */}
+          {/* 斜杠建议菜单：技能（/命令）与已安装市场专家（派发指令）。 */}
           {slashOpen && (
             <div
               role="listbox"
-              aria-label="可用技能"
+              aria-label="可用技能与专家"
               className="motion-pop-in absolute bottom-full left-0 right-0 z-50 mb-1 max-h-64 origin-bottom-left overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-elevation-3"
             >
               {slashItems.map((s, i) => (
                 <button
-                  key={`${s.scope}:${s.name}`}
+                  key={s.key}
                   type="button"
                   role="option"
                   aria-selected={i === slashIndex}
@@ -770,7 +801,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                   onMouseDown={(e) => {
                     // 阻止默认抢焦点，让补全后焦点留在输入框里继续写任务。
                     e.preventDefault()
-                    selectSlashSkill(s.name)
+                    selectSlashItem(s)
                   }}
                   className={cn(
                     'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left transition-colors duration-fast ease-standard',
@@ -779,7 +810,16 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
                       : 'text-foreground hover:bg-accent hover:text-accent-foreground'
                   )}
                 >
-                  <span className="shrink-0 font-mono text-[13px] font-medium">/{s.name}</span>
+                  {s.kind === 'skill' ? (
+                    <span className="shrink-0 font-mono text-[13px] font-medium">/{s.name}</span>
+                  ) : (
+                    <>
+                      <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        专家
+                      </span>
+                      <span className="shrink-0 text-[13px] font-medium">{s.name}</span>
+                    </>
+                  )}
                   <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
                     {s.description || '—'}
                   </span>

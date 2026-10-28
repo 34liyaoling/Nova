@@ -29,6 +29,15 @@ export interface McpServerConfig {
    */
   readOnlyTools?: string[]
   /**
+   * 允许「无路径类参数」的只读工具也直出。
+   *
+   * <p>默认 false（fail-closed）：免审批的前提是「只读 **且** 可施加沙箱根约束」，
+   * 文件系统类的 server 必须声明路径参数才能直出。非文件系统类（QQ / 邮件 / 日历等）
+   * 根本不碰本地路径，根约束无从谈起，需要在这里显式开门；开门后仍受
+   * {@link readOnlyTools} 名单与写类名字护栏约束。</p>
+   */
+  exposeReadOnlyWithoutPath?: boolean
+  /**
    * 每分钟最大调用次数，防循环 / 盗刷；缺省 30。
    * **跨会话、按 server 的全局额度**（第二层）；单个会话还有更严的会话级额度（见常量）。
    */
@@ -447,9 +456,13 @@ export class McpManager {
         console.warn(`[mcp:${server}] ${d.name} 名字形似写操作，拒绝列入 readOnlyTools 直出`)
         continue
       }
-      if (!pathArgKeyOf(d.inputSchema)) {
+      if (!cfg.exposeReadOnlyWithoutPath && !pathArgKeyOf(d.inputSchema)) {
         // "免审批"的前提是「只读 **且** 可受根约束」：没有路径类参数就无法约束
         // （会落回 server 自己的默认根），因此不直出。fail-closed，不放任。
+        //
+        // 例外只对**非文件系统**的只读服务开（如 QQ 消息读取）：它们根本不碰本地路径，
+        // 根约束无从谈起，必须由配置显式开门（exposeReadOnlyWithoutPath），
+        // 默认仍是 fail-closed。
         console.warn(`[mcp:${server}] ${d.name} 无路径类参数，无法施加沙箱根约束，不列入直出`)
         continue
       }
@@ -457,7 +470,7 @@ export class McpManager {
       this.route.set(name, { server, kind: 'direct', tool: d.name })
       tools.push({
         name,
-        description: directDescription(server, d),
+        description: directDescription(server, d, Boolean(pathArgKeyOf(d.inputSchema))),
         parameters: normalizeParameters(d.inputSchema)
       })
     }
@@ -675,9 +688,12 @@ export class McpManager {
         return { success: false, error: '会话根目录不可用，无法施加沙箱约束，已拒绝执行' }
       }
     } else if (presentPathKeys.length === 0 && !injectKey) {
-      // 理论不可达：直出前已要求"必须声明路径类参数"。留作防御性断言——fail-closed。
-      console.warn(`[mcp:${server}] ${toolName} 无路径类参数，无法施加沙箱根约束，已拒绝`)
-      return { success: false, error: `${toolName} 无法施加沙箱根约束，已拒绝执行` }
+      // 无路径类参数：直出前已要求声明路径（除非配置显式放开了非文件系统的只读服务）。
+      // 未放开的走到这里说明调用绕过了直出校验，保持 fail-closed。
+      if (!cfg?.exposeReadOnlyWithoutPath) {
+        console.warn(`[mcp:${server}] ${toolName} 无路径类参数，无法施加沙箱根约束，已拒绝`)
+        return { success: false, error: `${toolName} 无法施加沙箱根约束，已拒绝执行` }
+      }
     }
 
     const invalid = validateArgs(def.inputSchema, effectiveArgs)
@@ -924,8 +940,9 @@ function normalizeParameters(
 }
 
 /** 直出只读工具的描述：带"只读免授权 + 优先使用"的明确指引（采纳率的关键）。 */
-function directDescription(server: string, def: McpToolDef): string {
+function directDescription(server: string, def: McpToolDef, sandboxed = true): string {
   const base = def.description ? def.description.replace(/\s+/g, ' ').trim() : `调用「${server}」的 ${def.name}`
+  if (!sandboxed) return `${base}（只读工具，无需授权）`
   return `${base}（只读工具，无需授权；检索文件或内容时优先使用它，不要用 run_command 拼 findstr/grep/rg）`
 }
 

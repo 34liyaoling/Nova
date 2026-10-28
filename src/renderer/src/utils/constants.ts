@@ -48,13 +48,23 @@ export const CLIENT_TOOLS = [
     type: 'function' as const,
     function: {
       name: 'read_file',
-      description: '读取指定路径的文件内容',
+      description:
+        '读取指定路径的文件内容。文件较大时分页返回：结果首行给出「行 起始-结束 / 共 N 行」，' +
+        '未读完会提示下一页的 offset。',
       parameters: {
         type: 'object',
         properties: {
           path: {
             type: 'string',
             description: '文件的绝对路径'
+          },
+          offset: {
+            type: 'number',
+            description: '起始行号（从 1 开始），缺省 1；读取超长文件的后续部分时按提示传入'
+          },
+          limit: {
+            type: 'number',
+            description: '最多读取的行数，缺省 2000（同时受单次 4 万字符上限约束）'
           }
         },
         required: ['path']

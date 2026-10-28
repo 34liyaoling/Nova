@@ -8,7 +8,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
-import { useConversationStore } from '@/stores/conversationStore'
+import { useConversationStore, hasPersistedAnswer } from '@/stores/conversationStore'
 import {
   useChatStore,
   useRun,
@@ -453,11 +453,16 @@ export const PreviewPane: FC = () => {
   const messages = currentConversation?.messages ?? EMPTY_MESSAGES
 
   // 末尾那一轮由流式气泡承接时的步骤序列（键固定 'live'）。见 deriveArtifacts 的说明：
-  // 状态停在 `done` 也算 —— 那时正文仍由流式气泡定格渲染，落库副本不进列表。
+  // 状态停在 `done` 也算 —— 但只在落库副本还没进列表时才算：消息列表已改成「落库即接管」，
+  // 这边必须跟着同一判据，否则正文是持久化回合、产物卡片却按流式序号定位，点下去会错位。
+  const persistedAnswerReady = useMemo(
+    () => run.status === 'done' && hasPersistedAnswer(messages),
+    [run.status, messages]
+  )
   const liveTurn = useMemo(() => {
-    if (run.status === 'idle') return null
+    if (run.status === 'idle' || persistedAnswerReady) return null
     return { steps: buildStreamingSteps(streamingSteps, streamingToolResults) }
-  }, [run.status, streamingSteps, streamingToolResults])
+  }, [run.status, streamingSteps, streamingToolResults, persistedAnswerReady])
 
   // 子代理索引提到这里（原本只在 ArtifactSummary 内部）：
   // `resolved` 也要用它把步骤序列解析成与卡片序号**同一套**的形状。

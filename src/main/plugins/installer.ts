@@ -17,7 +17,12 @@ import type { PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /** 归档大小上限，防被清单里的超大文件拖死。 */
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-/** 只允许 https 的归档来源；当前只放行 GitHub 归档域名。 */
+/**
+ * 只允许 https 的归档来源。
+ *
+ * <p>内容完整性由清单里的 sha256 与大小双重钉死（{@link ensureArchive}），所以宿主白名单
+ * 只作为"别从奇怪来源拉数据"的第二道闸：GitHub 归档 + 清单显式声明的自家 CDN。</p>
+ */
 const ARCHIVE_HOSTS = new Set(['codeload.github.com', 'github.com'])
 /** MCP 允许的启动命令（市场条目只收这两个；本机自定义命令不走这里）。 */
 const MCP_COMMANDS = new Set(['npx', 'uvx'])
@@ -40,11 +45,13 @@ function ensureInside(base: string, target: string): string {
   return abs
 }
 
-function assertHttpsArchive(url: unknown): string {
+function assertHttpsArchive(url: unknown, extraHosts: string[] = []): string {
   if (typeof url !== 'string' || !url) throw new Error('缺少下载地址')
   const parsed = new URL(url)
   if (parsed.protocol !== 'https:') throw new Error('下载地址必须是 https')
-  if (!ARCHIVE_HOSTS.has(parsed.hostname)) throw new Error(`不允许的下载域名：${parsed.hostname}`)
+  const allowed = new Set(ARCHIVE_HOSTS)
+  for (const host of extraHosts) allowed.add(host)
+  if (!allowed.has(parsed.hostname)) throw new Error(`不允许的下载域名：${parsed.hostname}`)
   return url
 }
 
@@ -56,7 +63,8 @@ async function sha256File(file: string): Promise<string> {
 
 /** 下载并校验归档，返回本地缓存路径；已有同哈希缓存则直接复用。 */
 async function ensureArchive(manifest: PluginManifest): Promise<string> {
-  const url = assertHttpsArchive(manifest.archiveUrl)
+  const extraHosts = Array.isArray(manifest.archiveHosts) ? manifest.archiveHosts.map(String) : []
+  const url = assertHttpsArchive(manifest.archiveUrl, extraHosts)
   const expected = String(manifest.archiveSha256 ?? '').toLowerCase()
   if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error('清单缺少合法的 sha256')
   const expectedSize = Number(manifest.archiveSize ?? 0)
@@ -165,11 +173,55 @@ async function installAgent(
 }
 
 /** MCP：把 server 配置合并进 mcp.json，然后热重载 MCP 管理器。 */
-async function installMcp(serverName: string, manifest: PluginManifest): Promise<PluginInstallResult> {
+async function installMcp(
+  userId: number,
+  serverName: string,
+  manifest: PluginManifest
+): Promise<PluginInstallResult> {
   if (!SKILL_NAME_RE.test(serverName)) throw new Error('MCP server 名非法')
-  const command = String(manifest.command ?? '')
-  if (!MCP_COMMANDS.has(command)) throw new Error(`不允许的 MCP 启动命令：${command || '(空)'}`)
-  const args = Array.isArray(manifest.args) ? manifest.args.map(String) : []
+  let command = String(manifest.command ?? '')
+  let args = Array.isArray(manifest.args) ? manifest.args.map(String) : []
+  let installDir: string | null = null
+
+  if (manifest.archiveUrl) {
+    // 自有分发通道：归档 → 校验 → 解压到 market/<uid>/<device>/mcp/<name>，再用 node 跑 entry。
+    // 与技能同构（同一套 sha256 + 安全解压），好处是完全可控、可灰度、可下架。
+    const subPath = String(manifest.path ?? '').replace(/^\/+|\/+$/g, '')
+    if (!subPath || subPath.includes('..')) throw new Error('MCP 归档缺少合法的子目录')
+    const archivePath = await ensureArchive(manifest)
+    const mcpRoot = join(marketRoot(userId), 'mcp')
+    const target = ensureInside(mcpRoot, serverName)
+    const temp = join(mcpRoot, `.${serverName}.tmp-${Date.now()}`)
+    await mkdir(temp, { recursive: true })
+    try {
+      const written = extractSubdir(archivePath, subPath, temp)
+      if (written === 0) throw new Error(`归档里找不到目录：${subPath}`)
+      await rm(target, { recursive: true, force: true })
+      await rename(temp, target)
+    } catch (e) {
+      await rm(temp, { recursive: true, force: true }).catch(() => undefined)
+      throw e
+    }
+    const entry = ensureInside(target, String(manifest.entry ?? 'src/index.mjs'))
+    if (!existsSync(entry)) throw new Error(`归档里找不到入口文件：${manifest.entry ?? 'src/index.mjs'}`)
+    command = 'node'
+    args = [entry]
+    installDir = target
+  } else {
+    // npm / uvx 通道：包已经在公共仓库里，客户端只写启动命令，运行时由 npx/uvx 拉取。
+    // runner=local 是给「还没发布、但要在本机走通安装流程」的本地包留的口子：
+    // 只接受 node + 一个**已存在**的绝对脚本路径，别的一律拒绝，避免把市场条目
+    // 变成"任意可执行文件"的投放通道。
+    const localEntry =
+      manifest.runner === 'local' &&
+      command === 'node' &&
+      args.length > 0 &&
+      isAbsolute(args[0]) &&
+      existsSync(args[0])
+    if (!MCP_COMMANDS.has(command) && !localEntry) {
+      throw new Error(`不允许的 MCP 启动命令：${command || '(空)'}`)
+    }
+  }
 
   const configPath = join(app.getPath('userData'), 'mcp.json')
   let config: { servers: Record<string, McpServerConfig> }
@@ -179,13 +231,24 @@ async function installMcp(serverName: string, manifest: PluginManifest): Promise
   } catch {
     config = defaultConfig()
   }
-  config.servers[serverName] = { command, args, enabled: true }
+  config.servers[serverName] = {
+    command,
+    args,
+    enabled: true,
+    // 只读直出与开放项必须一起写：否则装完能连上，但模型看不到工具（只剩 describe/call）。
+    ...(Array.isArray(manifest.readOnlyTools)
+      ? { readOnlyTools: manifest.readOnlyTools.map(String) }
+      : {}),
+    ...(Array.isArray(manifest.denyTools) ? { denyTools: manifest.denyTools.map(String) } : {}),
+    ...(manifest.exposeReadOnlyWithoutPath ? { exposeReadOnlyWithoutPath: true } : {}),
+    ...(typeof manifest.callTimeoutMs === 'number' ? { callTimeoutMs: manifest.callTimeoutMs } : {})
+  }
   await writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8')
 
   const status = await mcpManager.reload()
   return {
     ok: true,
-    path: configPath,
+    path: installDir ?? configPath,
     error: status.status === 'ready' ? undefined : '配置已写入，但 server 未能启动（检查 Node / uv 是否可用）'
   }
 }
@@ -206,7 +269,7 @@ export async function installPlugin(
     } else if (kind === 'agent') {
       result = await installAgent(userId, pluginId, String(manifest.code ?? pluginName), manifest)
     } else if (kind === 'mcp') {
-      result = await installMcp(pluginName, manifest)
+      result = await installMcp(userId, pluginName, manifest)
     } else {
       throw new Error(`未知的插件类型：${String(kind)}`)
     }
@@ -265,6 +328,8 @@ export async function uninstallPlugin(
       } catch {
         // 配置文件不存在/损坏：没有可移除的 server，按成功处理。
       }
+      // 归档通道装下来的代码目录也要清掉，避免卸载后残留可执行脚本。
+      await rm(ensureInside(join(root, 'mcp'), pluginName), { recursive: true, force: true })
     }
     await rm(ensureInside(root, pluginId), { recursive: true, force: true })
     return { ok: true }

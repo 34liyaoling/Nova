@@ -67,8 +67,19 @@ export async function executeTool(
       }
 
       switch (toolName) {
-        case 'read_file':
-          return await window.nova.readFile(pathArg() ?? '', conversationId)
+        case 'read_file': {
+          // 分页参数容忍字符串（部分模型会把数字写成字符串），非法值交给主进程按缺省处理。
+          const num = (v: unknown): number | undefined => {
+            const n = typeof v === 'string' ? Number(v) : v
+            return typeof n === 'number' && Number.isFinite(n) ? n : undefined
+          }
+          return await window.nova.readFile(
+            pathArg() ?? '',
+            conversationId,
+            num(args?.offset),
+            num(args?.limit)
+          )
+        }
         case 'write_file':
           return await window.nova.writeFile(
             pathArg() ?? '',

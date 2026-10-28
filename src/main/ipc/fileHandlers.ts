@@ -1803,10 +1803,74 @@ async function handleGetAutoWorkspace(): Promise<{
 // Handler: tool:read-file
 // ---------------------------------------------------------------------------
 
+/** 单次 read_file 返回的字符上限：留在后端单条 5 万字符硬限之内，避免被二次「头+尾」裁剪。 */
+const MAX_READ_CHARS = 40_000
+/** 单次 read_file 返回的行数上限（超长行的兜底）。 */
+const MAX_READ_LINES = 2_000
+
+/**
+ * 按行分页切出可返回的一段。
+ *
+ * <p>存在的理由：后端对单条工具结果有 5 万字符/单条 token 硬限，超了会被裁成「头 70% + 尾 30%」。
+ * 一旦文件超过这个体积，模型每次 read_file 拿到的都是同一份内容，它没有办法读到中间 ——
+ * 只能原参数再读一次，于是撞上「相同工具 + 相同参数」重复护栏，整个子代理回合被终止。
+ * 分页返回后模型能拿到明确的下一页 offset，第二次调用的参数就变了。</p>
+ *
+ * <p>小文件保持原样返回：不插入任何头部，避免给常规读取和逐字编辑加噪音。</p>
+ */
+function sliceTextByLines(text: string, offset?: number, limit?: number): string {
+  if (text.length === 0) return ''
+  const lines = text.split(/\r?\n/)
+  const total = lines.length
+  const hasPaging = offset != null || limit != null
+  const oversize = text.length > MAX_READ_CHARS || total > MAX_READ_LINES
+  if (!hasPaging && !oversize) return text
+
+  const startLine =
+    typeof offset === 'number' && Number.isFinite(offset) && offset >= 1
+      ? Math.floor(offset)
+      : 1
+  const maxLines =
+    typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
+      ? Math.min(Math.floor(limit), MAX_READ_LINES)
+      : MAX_READ_LINES
+
+  if (startLine > total) {
+    return `[行 ${startLine} 超出范围：文件共 ${total} 行]`
+  }
+
+  const kept: string[] = []
+  let chars = 0
+  let index = startLine - 1
+  for (; index < total && kept.length < maxLines; index++) {
+    const line = lines[index]
+    const cost = line.length + 1
+    if (kept.length > 0 && chars + cost > MAX_READ_CHARS) break
+    if (kept.length === 0 && cost > MAX_READ_CHARS) {
+      // 单行就超预算（压缩/生成产物）：只给前 MAX_READ_CHARS 字符，但仍推进一行，
+      // 保证下一页 offset 一定前进 —— 否则模型会在这里原地重读。
+      kept.push(line.slice(0, MAX_READ_CHARS))
+      chars = MAX_READ_CHARS
+      index++
+      break
+    }
+    kept.push(line)
+    chars += cost
+  }
+
+  const endLine = Math.max(startLine, index)
+  const header = `[行 ${startLine}-${endLine} / 共 ${total} 行]`
+  const more =
+    endLine < total ? `\n…[未读完：继续读取请传 offset=${endLine + 1}]` : ''
+  return `${header}\n${kept.join('\n')}${more}`
+}
+
 async function handleReadFile(
   event: Electron.IpcMainInvokeEvent,
   filePath: string,
-  conversationId?: number
+  conversationId?: number,
+  offset?: number,
+  limit?: number
 ): Promise<ToolExecutionResult> {
   return safeExecute(async () => {
     const err = validateNonEmptyString(filePath, 'filePath')
@@ -1829,7 +1893,7 @@ async function handleReadFile(
           `请改用命令行查看（如 certutil/type 预览），或读取对应的源文件。`
       )
     }
-    return decodeFileText(buf)
+    return sliceTextByLines(decodeFileText(buf), offset, limit)
   })
 }
 

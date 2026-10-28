@@ -180,6 +180,15 @@ export interface ConversationState {
   appendLocalUserMessage: (message: Message) => void
 
   /**
+   * 耗时落盘代次：每成功写入一条「用时 X 秒」就 +1。
+   *
+   * <p>存在的理由：耗时存在 localStorage 里，不是响应式数据。回合刚结束时气泡可能先于
+   * 写入挂载，挂载那一刻读到 null 就再也不会自己更新（useMemo 只认 messages 引用）。
+   * 让气泡把这个代次纳入依赖，写入完成即触发一次重算。</p>
+   */
+  durationEpoch: number
+
+  /**
    * 撤销一条乐观追加的消息（按 id 匹配）。
    *
    * 用于「发送彻底失败」：请求压根没到服务端时那条乐观气泡并不存在真实的落库对应物，
@@ -243,6 +252,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   fileChanges: null,
   fileChangesByTurn: {},
   fileChangesLegacyTurns: {},
+  durationEpoch: 0,
 
   reset: () => {
     // 作废所有在途的会话详情/分页/刷新响应
@@ -939,18 +949,7 @@ if (typeof window !== 'undefined') {
 
     if (isActive) {
       // 耗时须在 refreshCurrentMessages 之后写：只有刷新后才能拿到已落库消息的真实 id。
-      void store.refreshCurrentMessages().then(() => {
-        const conv = useConversationStore.getState()
-        const messages =
-          conv.currentConversation?.id === conversationId
-            ? conv.currentConversation.messages
-            : null
-        // 落库内容已到位：解除流式气泡定格，改由持久化回合渲染，
-        // 末尾的复制 / 消耗明细 / 由 AI 生成操作条才会立刻出现（原先要再发一轮才出现）。
-        void persistRunDuration(conversationId, messages).then(() =>
-          settleCompletedTurn(conversationId, messages)
-        )
-      })
+      void settleAfterTurnCompletes(conversationId)
       void store.loadCheckpoints(conversationId)
       // 任务结束：拉取该会话的文件变更（末尾汇总卡 + 按轮挂到对应消息的明细卡）
       void store.loadFileChanges(conversationId)
@@ -997,6 +996,9 @@ async function persistRunDuration(
     const message = messages[i]
     if (message.role === 'assistant' && message.content) {
       saveRunDuration(message.id, durationMs)
+      // 耗时是 localStorage 里的非响应式数据：通知已经挂载的气泡重算一次，
+      // 否则「先挂载、后写入」的顺序会让这一轮永远显示不出「用时 X 秒」。
+      useConversationStore.setState((state) => ({ durationEpoch: state.durationEpoch + 1 }))
       break
     }
   }
@@ -1009,7 +1011,56 @@ async function persistRunDuration(
  * 这些操作条（那些只挂在持久化助手上），必须等下一轮或重启才出现。这里在落库刷新完成后
  * 把运行态收成 idle，让消息列表重新接管当前回合。</p>
  *
- * <p>落库判据见 {@link hasPersistedAnswer}；中断 / 出错不解除（流式气泡还要承载「继续」）。</p>
+ * <p><b>这里刻意做成「有界重试 + 全链路兜底」，而不是一次 then 链</b>：早先的写法是
+ * 「refresh → 写耗时 → settle」单向串联，任何一环没拿到落库内容（详情被并发刷新作废、
+ * 接口抖动、或者写耗时那步抛错）都会静默停在定格态 —— 表现就是「回合结束不出现
+ * 复制/消耗条，要再发一条消息才出现」。用重试与兜底换确定性，代价只是最多几帧延迟。</p>
+ */
+async function settleAfterTurnCompletes(conversationId: number): Promise<void> {
+  try {
+    await useConversationStore.getState().refreshCurrentMessages()
+
+    let messages = currentMessagesOf(conversationId)
+    // 耗时对**任何终态**都落盘（中断回合也要回显「用时 X 秒」），与是否接管无关。
+    try {
+      await persistRunDuration(conversationId, messages)
+    } catch {
+      /* 静默：耗时是展示细节，不参与接管判断 */
+    }
+
+    // 只有正常完成的回合才需要接管：中断 / 出错要让流式气泡继续承载「继续」入口。
+    const { useChatStore } = await import('@/stores/chatStore')
+    if (useChatStore.getState().runs[conversationId]?.status !== 'done') return
+
+    // 第一次没拉到本轮回答时，按固定间隔再试几次：done 事件发出时后端已提交，
+    // 拉不到通常只是「这次刷新被并发请求作废」或一次网络抖动，不是真的没落库。
+    if (!messages || !hasPersistedAnswer(messages)) {
+      const landed = await useConversationStore
+        .getState()
+        .refreshUntilTurnLands(conversationId, { attempts: 6, delayMs: 350 })
+      if (!landed) return
+      messages = currentMessagesOf(conversationId)
+    }
+    await settleCompletedTurn(conversationId, messages)
+  } catch {
+    // 兜底：任何异常都不该把回合永久留在定格态（气泡里的「继续」只属于中断/出错）。
+    // 拿不到落库内容就不动 —— 此时流式内容还在屏幕上，凭空切换会让正文消失。
+  }
+}
+
+/** 当前会话的消息（不是本会话则返回 null）。 */
+function currentMessagesOf(conversationId: number): Message[] | null {
+  const conv = useConversationStore.getState()
+  return conv.currentConversation?.id === conversationId
+    ? conv.currentConversation.messages
+    : null
+}
+
+/**
+ * 解除流式气泡的「定格」，交给持久化消息渲染。
+ *
+ * <p>落库判据见 {@link hasPersistedAnswer}；中断 / 出错不解除（流式气泡还要承载「继续」）。
+ * 调用时机与失败重试由 {@link settleAfterTurnCompletes} 负责。</p>
  */
 async function settleCompletedTurn(
   conversationId: number,
@@ -1023,8 +1074,11 @@ async function settleCompletedTurn(
 /**
  * 本轮回答是否已落库：最后一条 user 消息拿到真实 id（乐观消息 id 为负数），且其后已有
  * assistant / tool 消息。刷新失败或落库未完成时返回 false，保留流式内容，避免正文凭空消失。
+ *
+ * <p>导出给消息列表用：界面是否该由持久化回合接管，判据必须与这里的解封判据**同源**，
+ * 否则会出现「消息层已经能渲染、运行层却还没解封」这类两边各说各话的中间态。</p>
  */
-function hasPersistedAnswer(messages: Message[]): boolean {
+export function hasPersistedAnswer(messages: Message[]): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role !== 'user') continue
     if (messages[i].id <= 0) return false
