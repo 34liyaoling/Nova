@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.9",
+  "latestVersion": "1.0.10",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.9",
-    "title": "1.0.9 版本发布",
-    "body": "新增：run_command 后台模式——长命令不再超时失败，超 20 秒无输出自动转后台，可随时增量查看输出或终止任务；预计超 2 分钟的命令可直接后台运行。新增：工具准入限流，防止模型反复拉起子进程拖垮电脑；MCP 调用超时与取消更稳。修复：新会话首条消息发送后有明确的「正在发送」状态，不再像没反应；崩溃日志落盘便于排查。",
-    "url": "https://www.thenova.fun/release-notes/1.0.9"
+    "id": "rel-1.0.10",
+    "title": "1.0.10 版本发布",
+    "body": "审批体验统一：审批卡一次看清要碰哪些位置、是否不可逆，批准后不再重复弹窗；新增「我的授权」面板可逐条撤销；MCP 工具可信只读调用免逐次审批。修复 MCP 工具不显示在工具清单、长任务进度被误标为已转后台的问题。",
+    "url": "https://www.thenova.fun/release-notes/1.0.10"
   }
 }
