@@ -32,6 +32,10 @@ import type {
   AgentScanResult,
   NapcatStatus,
   NapcatActionResult,
+  ActionProfile,
+  DescribeActionResult,
+  DescribeActionRequest,
+  Decision,
 } from '../shared/types'
 import type { UpdateStatus } from '../shared/update'
 
@@ -313,6 +317,62 @@ const nova = {
       ipcRenderer.removeListener('sandbox:confirm-close', listener)
     }
   },
+
+  /**
+   * 计算一次动作的风险画像（命令首词 / 目标路径 / 是否不可逆）。
+   *
+   * <p>审批卡渲染前调用。失败时卡面退回原文展示 —— 画像只是呈现增强，
+   * 不应因为算不出来就阻塞审批。</p>
+   */
+  describeSandboxAction: (req: DescribeActionRequest): Promise<DescribeActionResult> =>
+    ipcRenderer.invoke('sandbox:describe-action', req),
+
+  /**
+   * 用户在卡上点「允许」：登记该动作已批准（一次性，按画像 key 绑定）。
+   *
+   * <p>执行侧据此跳过对同一批目标的二次询问。`ok:false` 不是错误 ——
+   * 只意味着这一次仍会按原有流程再确认一次。</p>
+   */
+  registerSandboxApproval: (key: string, conversationId: number): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('sandbox:register-approval', key, conversationId),
+
+  /**
+   * 「我的授权」：全部生效决策（目录授权 / 规则 / 会话级确认）。
+   *
+   * <p>一份平铺的表，而不是 grants 与 rules 各拉一份 —— 用户要回答的是
+   * 「下次还问不问」，答案只在合并后才有。</p>
+   */
+  listSandboxDecisions: (): Promise<{ decisions: Decision[]; trustedMcpServers: string[] }> =>
+    ipcRenderer.invoke('sandbox:list-decisions'),
+
+  /** 按 id 撤销一条决策；返回撤销后的快照。 */
+  removeSandboxDecision: (
+    id: string
+  ): Promise<{ ok: boolean; decisions: Decision[]; trustedMcpServers: string[] }> =>
+    ipcRenderer.invoke('sandbox:remove-decision', id),
+
+  /**
+   * 设置某台 MCP server 的信任级别。
+   *
+   * <p>信任 = 采信该服务自报的「只读」注解，其只读子工具会以免审批形态暴露。
+   * **开启方向会弹系统确认框**；用户取消时 `ok:false`，状态不变。</p>
+   */
+  setSandboxMcpTrust: (
+    server: string,
+    trusted: boolean
+  ): Promise<{ ok: boolean; changed?: boolean; status: SandboxStatus }> =>
+    ipcRenderer.invoke('sandbox:set-mcp-trust', server, trusted),
+
+  /**
+   * 把这张卡上列出的越界目录持久化为授权（「不再审核」的路径侧）。
+   *
+   * <p>只接受画像 key，不接受路径数组 —— 授予范围严格等于卡上列出的那几个位置。</p>
+   */
+  grantSandboxActionTargets: (
+    key: string,
+    conversationId: number
+  ): Promise<{ ok: boolean; granted: number }> =>
+    ipcRenderer.invoke('sandbox:grant-action-targets', key, conversationId),
 
   replySandboxConfirm: (
     id: string,

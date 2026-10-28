@@ -1,4 +1,4 @@
-import {
+﻿import {
   readFile,
   writeFile,
   mkdir,
@@ -12,8 +12,10 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
   type WriteStream
 } from 'fs'
@@ -48,7 +50,11 @@ import type {
   ToolExecutionResult,
   FileChangeSummary,
   AttachmentFile,
-  SelectFilesResult
+  SelectFilesResult,
+  ActionProfile,
+  ActionTarget,
+  DescribeActionResult,
+  DescribeActionRequest
 } from '../../shared/types'
 import { COMMAND_DENIED_PREFIX } from '../../shared/types'
 import {
@@ -72,13 +78,33 @@ import {
   listRules,
   MAX_RULE_TOOL_LEN,
   splitLegacyPermission,
+  // v5 决策库：静态不可校验目标的会话记忆也并进来了，不再有单独的 uncertainMemory。
+  addTargetDecision,
+  targetDecisionOf,
+  clearSessionDecisions,
+  listDecisions,
+  removeDecision,
+  setMcpServerTrusted,
   type ApprovalPolicy,
   type ApprovalRule,
   type FileAccess,
   type SandboxOpKind,
   type SandboxPermission
 } from '../sandbox/policy'
-import { askConfirm, newConfirmId, registerSandboxConfirmIpc } from '../sandbox/confirm'
+import {
+  askConfirm,
+  newConfirmId,
+  registerSandboxConfirmIpc,
+  type ConfirmOutcome
+} from '../sandbox/confirm'
+import { actionKeyOf, commandVerbOf, isIrreversibleCommand } from '../sandbox/actionProfile'
+import { matchFileRule, type FileOp } from '../sandbox/fileRules'
+import {
+  issueActionProfile,
+  issuedProfileOf,
+  registerApproval,
+  takeApproval
+} from '../sandbox/approvalRegistry'
 
 /**
  * 命令同步等待的出厂时长（120 秒）。
@@ -110,8 +136,23 @@ const BACKGROUND_TASK_MAX_MS = 30 * 60_000
 /** 单任务日志上限：超过就停止写入并追加说明，任务继续跑。 */
 const MAX_TASK_LOG_BYTES = 20 * 1024 * 1024
 
-/** 任务结束后日志/状态保留多久，供最后一次取输出（之后删文件、移出内存表）。 */
-const TASK_RETENTION_MS = 10 * 60_000
+/**
+ * 已结束任务最多保留多少个（按结束时间 LRU 淘汰更早的）。
+ *
+ * <p><b>为什么不用"保留 N 分钟"</b>：2026-10-26 的 15 分钟长任务实测暴露了分钟数的问题——
+ * 主任务跑 900 秒期间起的短任务（180 秒）在 10 分钟保留期到点被清理，等主任务结束再回头取，
+ * 拿到「任务不存在」，一次正常的回看被判成工具失败。分钟数无论取多少都只是"下一个会被踩中的长度"。</p>
+ *
+ * <p>对照业界（2026-10 查证）：Claude Code 的后台任务由 `/tasks` 列出、**随会话存活**，
+ * 公开文档里没有任何墙钟过期时间；Trae / WorkBuddy 的公开文档同样不发布保留时长。
+ * 也就是说业界口径是「与会话同生命周期 + 按资源淘汰」，而不是凭一个分钟数猜。
+ * 这里据此改为：**会话内一直可读**，只在已结束任务超过 {@link MAX_RETAINED_FINISHED_TASKS}
+ * 个时，按结束时间淘汰最老的（日志文件一并删除）。内存与磁盘都由数量封顶，不靠时间。</p>
+ */
+const MAX_RETAINED_FINISHED_TASKS = 20
+
+/** 启动时清理上次会话遗留的日志：只删超过这个年龄的文件，避免崩溃残留无限堆积。 */
+const STALE_TASK_LOG_MAX_AGE_MS = 24 * 60 * 60_000
 
 /** `get_task_output` 的等待参数边界：默认 60 秒，最长 600 秒。 */
 const DEFAULT_TASK_WAIT_MS = 60_000
@@ -356,6 +397,41 @@ export const IPC_CHANNELS = {
   SET_SESSION_WORKSPACE: 'sandbox:set-session-workspace',
   /** 读取「自动创建」目录根（未手选文件夹的会话共用）。 */
   GET_AUTO_WORKSPACE: 'sandbox:get-auto-workspace',
+  /**
+   * 计算一次「动作」的风险画像（命令首词 / 目标路径 / 不可逆性）。
+   *
+   * <p>审批卡在**渲染前**调用：卡面要写的是结论（"会删掉 D 盘这两个目录"），
+   * 不是让用户自己去读命令行原文。这是「一次动作 = 一次决策」的第一步。</p>
+   */
+  DESCRIBE_ACTION: 'sandbox:describe-action',
+  /**
+   * 用户在审批卡上点了「允许」：登记该动作已批准（一次性，按画像键绑定）。
+   * 执行侧 `authorize` 据此跳过对同一批目标的二次询问。
+   */
+  REGISTER_ACTION_APPROVAL: 'sandbox:register-approval',
+  /**
+   * 「我的授权」面板：一次拉全所有生效决策（目录授权 / 规则 / 会话级确认）。
+   *
+   * <p>替代原来两个割裂的 IPC（grants 与 rules 各拉一份）—— 用户要回答的是
+   * 「下次还问不问」，那就得在一张表里看到全部，而不是在两个抽屉之间对照。</p>
+   */
+  LIST_DECISIONS: 'sandbox:list-decisions',
+  /** 按 id 撤销一条决策：目录 / 规则 / 会话级目标统一入口。 */
+  REMOVE_DECISION: 'sandbox:remove-decision',
+  /**
+   * 把某张卡上列出的越界目录**持久化**为授权。
+   *
+   * <p>用户点「不再审核 X」时的语义是"以后别再问我这件事"—— 那就不能只写一条命令规则、
+   * 却让路径维度继续逐次询问。授予范围严格取自主进程下发的画像，不接受任意路径。</p>
+   */
+  GRANT_ACTION_TARGETS: 'sandbox:grant-action-targets',
+  /**
+   * 设置某台 MCP server 的信任级别。
+   *
+   * <p>这是一条**放宽**通道：信任之后，该服务自报的「只读」注解会被采信，只读工具
+   * 不再逐次询问。所以开启方向必须过原生确认（渲染层的点击可被伪造）。</p>
+   */
+  SET_MCP_TRUST: 'sandbox:set-mcp-trust',
   GET_FILE_CHANGES: 'tracking:get-file-changes',
   /** 按轮返回变更元数据（渲染层据此把卡片挂到对应消息下面）。 */
   GET_FILE_CHANGES_BY_TURN: 'tracking:get-file-changes-by-turn',
@@ -420,7 +496,7 @@ export const IPC_CHANNELS = {
 type OpKind = 'read' | 'write' | 'command'
 
 /** 交给 `authorize` 的一次路径范围检查（单文件操作 1 条；命令可多条）。 */
-interface ScopeCheck {
+export interface ScopeCheck {
   target: string
   kind: OpKind
   /** 越界被拒时的错误文案（缺省用 checkPathInScope 的 error）。 */
@@ -457,22 +533,16 @@ let projectSelectionGeneration = 0
 const sessionRoots = new Map<number, string>()
 
 /**
- * 命令扫描层「静态不确定目标」的会话记忆。
+ * 命令扫描层「静态不确定目标」的会话记忆 —— **已并入决策库**。
  *
- * 这类目标（`%USERPROFILE%\x`、内联脚本里的绝对路径）不是「确知越界」，而是
- * 「推不出来」——授权不该被放大成整棵树，所以它们**不写入 policy 的 grants**，
- * 只按 token 记住「已确认 / 已拒绝」，切档位或换工作目录即复位。
+ * <p>这类目标（`%USERPROFILE%\x`、内联脚本里的绝对路径）不是「确知越界」，而是
+ * 「推不出来」——授权不该被放大成整棵树，所以它们**不写成 path 决策**，只按 token
+ * 记一条 `kind:'target'`、`scope:'session'` 的决策（见 policy.addTargetDecision）。</p>
  *
- * 记「已拒绝」的用途：模型被拒后最常见的行为是原样重试，不记就会反复弹同一个框。
+ * <p>v5 之前这里是一个独立的 Set 对，与 grants / rules 各记一套 —— 于是同一次
+ * 「我同意过了」在三个维度上分别失效。现在只剩一份记忆，切档位 / 换根一律走
+ * {@link clearSessionDecisions} 统一复位。</p>
  */
-const uncertainMemory = {
-  confirmed: new Set<string>(),
-  denied: new Set<string>(),
-  reset(): void {
-    this.confirmed.clear()
-    this.denied.clear()
-  }
-}
 
 // 沙箱可配置项（确认框等待时长）与档位持久化已并入 `sandbox/policy.ts`：
 // 档位、超时、授权清单本来就是同一份用户决策，分三个文件落盘意味着可以出现
@@ -1071,6 +1141,19 @@ async function validateUserRoot(
 }
 
 /**
+ * 一次授权能覆盖的最浅层级：至少两级（`C:////dir`）。
+ *
+ * <p>比这更浅就是盘符根，一旦被记成授权等于**整盘放行**。实测数据里真的出现过一条
+ * `root: "\\"`（命令授权）—— 用户点了一次"允许"，换来的却是全盘免问。
+ * 加了这条护栏后，宁可只授权这一个文件，也不退到盘。</p>
+ */
+function isTooShallowToGrant(scope: string): boolean {
+  const normalized = resolve(scope).replace(/[\\/]+$/, '')
+  if (!normalized) return true
+  return /^[A-Za-z]:$/.test(normalized)
+}
+
+/**
  * 一次越界放行的**作用域**：文件记它所在的目录，目录记它自己。
  *
  * <p>为什么不记工作目录（改造前的做法）：那等于「允许过一次越界命令，之后这个
@@ -1082,15 +1165,18 @@ async function validateUserRoot(
  * 反复点允许。目录是"用户心里的一个地方"，也是最接近浏览器「允许此站点」的粒度。</p>
  */
 async function grantScopeOf(target: string): Promise<string> {
+  let scope = dirname(resolve(target))
   try {
     const st = await stat(target)
     // 越界的是目录本身（如 list_directory）：授权这个目录，而不是它的父目录 ——
-    // 否则「允许看 D:\logs」会变成「允许看 D:\」，那是另一回事。
-    if (st.isDirectory()) return target
+    // 否则「允许看 D://logs」会变成「允许看 D://」，那是另一回事。
+    if (st.isDirectory()) scope = resolve(target)
   } catch {
     // 目标还不存在（写一个新文件）：退到父目录。
   }
-  return dirname(target)
+  // 退到盘符根就**不退**：宁可只授权这一个文件，也不能把整个盘放开。
+  if (isTooShallowToGrant(scope)) return resolve(target)
+  return scope
 }
 
 /**
@@ -1104,10 +1190,11 @@ async function grantScopeOf(target: string): Promise<string> {
  *  - full：越界处理与 standard 相同；区别只在文案——这是用户主动选的「完全访问」，
  *          对话框会明确说明。保留两档是为了让用户清楚自己处在哪种状态。
  */
-async function authorize(
+export async function authorize(
   root: string,
   checks: ScopeCheck[],
-  window: BrowserWindow | null
+  window: BrowserWindow | null,
+  preApproval?: ActionProfile | null
 ): Promise<string[]> {
   // 文件访问是**本地**的边界：只读时读写命令一律拒。与后端审批强度无关。
   const fileAccess = getFileAccess()
@@ -1130,11 +1217,35 @@ async function authorize(
         : checkPathInScope(root, c.target, c.kind)
     )
   )
+
+  /**
+   * 路径规则表优先于范围判定。
+   *
+   * <p>规则表达的是**例外**：`~/.ssh` 连读都要问、`.env` 不许静默读、`~/.aws` 读可以改不行。
+   * 它和"在不在工作目录内"是两个正交的问题 —— 项目里的 `.env` 也在工作目录内，
+   * 但它照样是密钥。所以规则先判，判不出结论（null）才落到范围逻辑。</p>
+   */
+  const opOf = (kind: OpKind): FileOp => (kind === 'read' ? 'read' : 'write')
+  const ruleOf = (c: ScopeCheck): ReturnType<typeof matchFileRule> =>
+    matchFileRule(c.target, opOf(c.kind))
+
+  // ① deny：直接拒，不给"问一次"的机会 —— 被拒绝的位置本来就不该有替代路径。
+  const deniedCheck = checks.find((c) => ruleOf(c)?.verdict === 'deny')
+  if (deniedCheck) {
+    const hit = ruleOf(deniedCheck)
+    throw new Error(
+      `该路径被安全规则拒绝（${hit?.rule.note ?? '敏感位置'}）：${deniedCheck.target}`
+    )
+  }
+
   const violations = results
     .map((res, i) => ({ res, check: checks[i] }))
     .filter((v) => v.res.error !== null)
 
-  if (violations.length === 0) return results.map((r) => r.safePath)
+  // ② ask：即使在工作目录内也要问（`.env`、`~/.ssh` 这类）。
+  const ruleAsk = checks.filter((c) => ruleOf(c)?.verdict === 'ask')
+
+  if (violations.length === 0 && ruleAsk.length === 0) return results.map((r) => r.safePath)
 
   // 两类违规必须分开处理：
   //  - hard：确定在根外（绝对路径、上跳、盘符穿越）—— 维持原有策略，越过权限就拒；
@@ -1142,46 +1253,90 @@ async function authorize(
   const hard = violations.filter((v) => !v.check.uncertain)
   const soft = violations.filter((v) => v.check.uncertain)
 
+  /**
+   * 审批卡上已经批准过的目标：不再问第二遍。
+   *
+   * <p>只对**这一次动作**生效（登记表一次性消费，键含命令全文与工作目录）。
+   * 路径是否越界的判定没有被跳过 —— 上面已经算完了；这里省的只是"再问一遍"。</p>
+   */
+  const preApprovedTarget = preApproval
+    ? (target: string): boolean => {
+        const key = normalizeForCompare(target)
+        return preApproval.targets.some((t) => normalizeForCompare(t.path) === key)
+      }
+    : null
+
+  /** 待确认清单：规则要求问的 + 越界且规则未明确放行的。 */
+  const pending: { kind: SandboxOpKind; target: string; fromRule: boolean }[] = []
+
+  for (const c of ruleAsk) {
+    pending.push({ kind: c.kind as SandboxOpKind, target: c.target, fromRule: true })
+  }
+
   if (hard.length > 0) {
     // 只读档：越界一律拒。只读没有「可授权的空间」，问了也没意义。
     if (fileAccess === 'readonly') {
       const v = hard[0]
       throw new Error(v.check.denyMessage ?? v.res.error ?? '文件超出沙箱范围')
     }
-    // standard / full：越界改为「问一次」而不是直接拒。
-    // 实际工作中访问工作目录外是常态（看日志、读全局配置、跨项目引用），
-    // 一律硬拒会把用户卡死；改为把目标和风险摆出来，由用户决定。
-    //
-    // 授权的粒度是**越界目标所在目录 + 操作类型**（见 grantScopeOf）：
-    //  - 旧实现按工作目录记，等于「允许过一次越界命令，之后该工作目录下任何越界命令
-    //    都不再问」—— 一次放行被放大成整棵树，弹框文案都不敢写清楚；
-    //  - 也不能按具体文件记：同一个目录下的日志天天换名字，用户会被反复问。
+    for (const v of hard) {
+      const hit = ruleOf(v.check)
+      if (hit?.verdict === 'allow') continue
+      // 产品决定：读越界且没有规则明确要求问 → 不打扰（见 AUTHORIZATION 文档 15.1）。
+      if (v.check.kind === 'read' && !hit) continue
+      pending.push({ kind: v.check.kind as SandboxOpKind, target: v.check.target, fromRule: false })
+    }
+  }
+
+  // 同一个目标可能既是「规则要求问」又是「越界」：只问一次，且按规则项处理
+  // （规则项不写目录授权，否则一次允许就把整个目录永久放开）。
+  const uniquePending = new Map<string, (typeof pending)[number]>()
+  for (const item of pending) {
+    const key = `${item.kind}|${normalizeForCompare(item.target)}`
+    const prev = uniquePending.get(key)
+    if (!prev || (!prev.fromRule && item.fromRule)) uniquePending.set(key, item)
+  }
+  const todo = Array.from(uniquePending.values())
+
+  if (todo.length > 0) {
+    // 同一次调用里同一个目录会重复出现（命令串里多个文件）：按目录归一后再问。
     const scoped = await Promise.all(
-      hard.map(async (v) => ({
-        v,
-        kind: v.check.kind as SandboxOpKind,
-        scope: await grantScopeOf(v.check.target)
-      }))
+      todo.map(async (p) => ({ ...p, scope: await grantScopeOf(p.target) }))
     )
-    const missing = scoped.filter((s) => !hasGrant(s.scope, s.kind))
+    const missing = scoped.filter(
+      (s) => !hasGrant(s.scope, s.kind) && !preApprovedTarget?.(s.target)
+    )
+
     if (missing.length > 0) {
       const missingKinds = Array.from(new Set(missing.map((s) => s.kind)))
-      const confirmed = await confirmEscape(
+      const anyRule = missing.some((s) => s.fromRule)
+      const outcome = await confirmEscape(
         window,
-        missing.map((s) => ({ kind: s.kind, target: s.v.check.target })),
+        missing.map((s) => ({ kind: s.kind, target: s.target })),
         getApprovalPolicy(),
-        missingKinds
+        missingKinds,
+        preApproval ? 'new-target' : 'no-card',
+        root,
+        anyRule
+          ? '这里出现在安全规则里（例如私钥目录、.env），所以每次都会确认一次，不会被记住。'
+          : undefined
       )
-      if (!confirmed) {
+      if (!outcome.approved) {
+        // 超时和主动拒绝必须分开报：前者是「没人来得及点」，提示用户后重试是正当的；
+        // 后者是用户明确否掉，再试只会重复弹框。
         throw new Error(
-          `用户拒绝了越界操作：${hard[0].check.target}。\n` +
-            `如需访问工作目录外的内容，请先向用户说明用途，` +
-            `或请用户把工作目录切换到该路径后重试。`
+          outcome.expired
+            ? approvalWaitExpiredMessage(missing[0].target, approvalWaitMs())
+            : `用户拒绝了越界操作：${missing[0].target}。\n` +
+                `如需访问工作目录外的内容，请先向用户说明用途，` +
+                `或请用户把工作目录切换到该路径后重试。`
         )
       }
-      // 同一目录下的多个目标合并成一次写入：addGrant 每次都落盘，别为同一个目录写多遍。
+      // 只有"范围越界"的放行才写成目录授权；规则命中项**不记** ——
+      // 否则一次点「允许」就把整个 ~/.ssh 的读取永久放开了。
       const byScope = new Map<string, SandboxOpKind[]>()
       for (const s of missing) {
+        if (s.fromRule) continue
         const kinds = byScope.get(s.scope) ?? []
         if (!kinds.includes(s.kind)) kinds.push(s.kind)
         byScope.set(s.scope, kinds)
@@ -1191,23 +1346,34 @@ async function authorize(
   }
 
   if (soft.length > 0) {
+    // 卡上已批准的目标先摘掉：用户的**最新**明确决定优先级高于本会话早先的拒绝。
+    // 不这么做会出现「刚在卡上点了允许，执行时却被记着的旧拒绝挡掉」——那比多问一次更难解释。
+    const actionable = preApprovedTarget ? soft.filter((v) => !preApprovedTarget(v.check.target)) : soft
     // 本会话已拒绝过的目标：直接拒，不再弹框（模型常见行为是原样重试）
-    const deniedBefore = soft.find((v) => uncertainMemory.denied.has(v.check.target))
+    const deniedBefore = actionable.find((v) => targetDecisionOf(v.check.target) === 'deny')
     if (deniedBefore) {
       throw new Error(uncertainRejectionMessage(deniedBefore.check.target, 'denied-before'))
     }
     // 同一目标在本会话确认过就不再问：一条长命令里常有多个变量，逐条弹窗没法用。
-    const pending = soft.filter((v) => !uncertainMemory.confirmed.has(v.check.target))
+    const pending = actionable.filter((v) => targetDecisionOf(v.check.target) !== 'allow')
     if (pending.length > 0) {
-      const ok = await confirmUncertain(
+      const outcome = await confirmUncertain(
         window,
         pending.map((v) => v.check.target)
       )
-      if (!ok) {
-        for (const v of pending) uncertainMemory.denied.add(v.check.target)
-        throw new Error(uncertainRejectionMessage(pending[0].check.target, 'cancelled'))
+      if (!outcome.approved) {
+        // 只有「用户主动拒绝」才记进本会话黑名单；超时是没人来得及点，
+        // 记黑名单会让用户补点同意后依然被自拒，等于把一次走神变成永久封禁。
+        if (!outcome.expired) {
+          for (const v of pending) addTargetDecision(v.check.target, 'deny')
+        }
+        throw new Error(
+          outcome.expired
+            ? approvalWaitExpiredMessage(pending[0].check.target, approvalWaitMs())
+            : uncertainRejectionMessage(pending[0].check.target, 'cancelled')
+        )
       }
-      for (const v of pending) uncertainMemory.confirmed.add(v.check.target)
+      for (const v of pending) addTargetDecision(v.check.target, 'allow')
     }
   }
 
@@ -1217,6 +1383,30 @@ async function authorize(
 /** 确认框的等待时长（毫秒），取用户配置（默认 120 秒，设置页可改）。 */
 function confirmTimeoutMs(): number {
   return getConfirmTimeoutSec() * 1000
+}
+
+/**
+ * 审批等待时长（毫秒）**完全由用户的沙箱设置决定**，不再硬压成固定值。
+ *
+ * <p>原先这里是 `Math.min(配置, 25s)`：25 秒是为了躲开后端 30 秒的工具窗口，
+ * 代价是用户设了 120 秒也不生效。现在改成反过来 —— 用户设多少就等多少，
+ * 客户端把这个值随发消息请求上行（`approvalWaitMs`），后端据此把该轮的工具窗口
+ * 放宽到「审批等待 + 5 秒余量」，两边用同一个数，既尊重设置也不会把「等人」
+ * 误判成「工具超时」。</p>
+ *
+ * <p>后端窗口有 300 秒的硬顶：客户端上报离谱的值也不会把回合线程占死。</p>
+ */
+function approvalWaitMs(): number {
+  return confirmTimeoutMs()
+}
+
+/** 审批等待超时（没人来得及点）的话术：与「用户主动拒绝」区分开。 */
+function approvalWaitExpiredMessage(target: string, waitMs: number): string {
+  return (
+    `需要用户确认才能访问：${target}，但等待确认超过 ${Math.round(waitMs / 1000)} 秒，`
+    + `操作未执行（不是用户拒绝，是没人来得及点）。\n`
+    + `请提示用户在客户端点击「允许」后重新调用；不要原样重复调用同一工具。`
+  )
 }
 
 /**
@@ -1262,13 +1452,13 @@ function requestingContents(window: BrowserWindow | null): Electron.WebContents 
 async function confirmUncertain(
   window: BrowserWindow | null,
   targets: string[]
-): Promise<boolean> {
+): Promise<ConfirmOutcome> {
   return askConfirm(requestingContents(window), {
     id: newConfirmId(),
     reason: 'uncertain',
     targets: targets.map((t) => ({ kind: 'command' as const, target: t })),
     grantKinds: [],
-    timeoutMs: confirmTimeoutMs()
+    timeoutMs: approvalWaitMs()
   })
 }
 
@@ -1284,18 +1474,37 @@ async function confirmEscape(
   window: BrowserWindow | null,
   violations: { kind: OpKind; target: string }[],
   approval: ApprovalPolicy = 'danger-only',
-  grantKinds: SandboxOpKind[] = []
-): Promise<boolean> {
+  grantKinds: SandboxOpKind[] = [],
+  /** 为什么还会弹这个框：没有卡，或卡上没覆盖到现在发现的目标。 */
+  why?: 'no-card' | 'new-target',
+  /** 当前会话的工作目录：框里要显示这条基准线。 */
+  workspace?: string,
+  /** 调用方补充的说明（例如"这是安全规则命中的位置，不会被记住"）。 */
+  extraNote?: string
+): Promise<ConfirmOutcome> {
+  // 用户最怕的是"我明明点过允许，为什么又问我"。所以每一处**只能**问一次，而且
+  // 必须说清这一次为什么又出现：是压根没有审批卡，还是执行时发现了卡上没列出的新目标。
+  const notes = [
+    approval === 'never'
+      ? '当前审批策略为「全部免确认」。它免掉的是后端逐次审批，越界访问仍会在这里确认。'
+      : null,
+    why === 'no-card'
+      ? '这个工具不在审批名单里（或当前档位不逐次审批），所以只能在这里确认一次。'
+      : null,
+    why === 'new-target'
+      ? '执行时发现了审批卡上未列出的目标，需要你单独确认。'
+      : null,
+    extraNote ?? null
+  ].filter((n): n is string => Boolean(n))
+
   return askConfirm(requestingContents(window), {
     id: newConfirmId(),
     reason: 'escape',
     targets: violations.map((v) => ({ kind: v.kind, target: v.target })),
     grantKinds,
-    timeoutMs: confirmTimeoutMs(),
-    note:
-      approval === 'never'
-        ? '当前审批策略为「全部免确认」。它免掉的是后端逐次审批，越界访问仍会在这里确认。'
-        : undefined
+    timeoutMs: approvalWaitMs(),
+    note: notes.length ? notes.join('\n') : undefined,
+    workspace
   })
 }
 
@@ -1650,7 +1859,7 @@ async function handleSetProject(
   if (!path || !path.trim()) {
     userSelectedRoot = null
     revokeAllGrants()
-    uncertainMemory.reset()
+    clearSessionDecisions()
     return { ok: true, projectPath: null }
   }
   const res = await validateUserRoot(path)
@@ -1662,7 +1871,7 @@ async function handleSetProject(
   userSelectedRoot = res.root
   // 换了工作目录：旧的越界授权不再适用，重新起算。
   revokeAllGrants()
-  uncertainMemory.reset()
+  clearSessionDecisions()
   return { ok: true, projectPath: userSelectedRoot }
 }
 
@@ -1735,7 +1944,7 @@ async function handleSetPermission(
   // 三档在这里被映射到「文件访问 + 审批强度」两维；落盘与收紧时清空授权都在 policy 内部。
   setLegacyPermission(level)
   // 命令扫描的「已确认/已拒绝」记忆按档位复位：换了信任级别，旧结论不再适用。
-  if (before !== getLegacyPermission()) uncertainMemory.reset()
+  if (before !== getLegacyPermission()) clearSessionDecisions()
   return { ok: true, permission: getLegacyPermission() }
 }
 
@@ -1881,7 +2090,8 @@ async function handleReadFile(
     const [safePath] = await authorize(
       root,
       [{ target: absPath, kind: 'read' }],
-      BrowserWindow.fromWebContents(event.sender)
+      BrowserWindow.fromWebContents(event.sender),
+      preApprovalOf('read_file', filePath, conversationId)
     )
 
     // 按字节读再解码：GBK 工程直接按 UTF-8 解会整篇变成替换符
@@ -1919,7 +2129,8 @@ async function handleWriteFile(
     const [safePath] = await authorize(
       root,
       [{ target: absPath, kind: 'write' }],
-      BrowserWindow.fromWebContents(event.sender)
+      BrowserWindow.fromWebContents(event.sender),
+      preApprovalOf('write_file', filePath, conversationId)
     )
 
     // 记录旧内容（用于 diff）
@@ -2061,7 +2272,8 @@ async function handleEditFile(
     const [safePath] = await authorize(
       root,
       [{ target: absPath, kind: 'write' }],
-      BrowserWindow.fromWebContents(event.sender)
+      BrowserWindow.fromWebContents(event.sender),
+      preApprovalOf('edit_file', filePath, conversationId)
     )
 
     const oldContent = decodeFileText(await readFile(safePath))
@@ -2239,6 +2451,16 @@ export function killAllRunningCommands(): number {
  *   用非严格解码收尾；否则才按 GBK 处理，避免把被截断的 UTF-8 文件误判成 GBK 而整篇乱码。
  */
 /**
+ * 截断时「尾部」占交付上限的比例（其余留给开头）。
+ *
+ * <p>取 80%（头 20%）而不是各一半：命令输出里真正要用的信息几乎都压在尾部——错误堆栈、
+ * 测试失败摘要、最终结果、退出前的告警；开头通常只是启动横幅。业界同一取向：WorkBuddy 的
+ * `BASH_MAX_OUTPUT_LENGTH` 明确写「头 20% + 尾 80%」，Cursor 也有用户抱怨"砍掉开头丢了
+ * 失败摘要"（他们砍的是开头，正好说明尾部更该多留）。</p>
+ */
+const TRUNCATE_TAIL_RATIO = 0.8
+
+/**
  * 把过长的输出截断成「头 + 省略标注 + 尾」。
  *
  * 不做这一步的话，几 MB 的文本会原样穿过 IPC 进入渲染层，工具卡片要渲染几十万个
@@ -2246,12 +2468,14 @@ export function killAllRunningCommands(): number {
  */
 function clampOutput(text: string): string {
   if (text.length <= MAX_OUTPUT_CHARS) return text
-  const half = Math.floor(MAX_OUTPUT_CHARS / 2)
-  const head = text.slice(0, half)
-  const tail = text.slice(-half)
+  const headLen = Math.floor(MAX_OUTPUT_CHARS * (1 - TRUNCATE_TAIL_RATIO))
+  const tailLen = MAX_OUTPUT_CHARS - headLen
+  const head = text.slice(0, headLen)
+  const tail = text.slice(-tailLen)
   const omitted = text.length - head.length - tail.length
   return (
-    `${head}\n\n…[输出过长已截断：原始 ${text.length} 字符，省略中间 ${omitted} 字符]…\n\n` +
+    `${head}\n\n…[输出过长已截断：原始 ${text.length} 字符，省略中间 ${omitted} 字符；` +
+    `已保留开头 20%、结尾 80%。完整内容用 get_task_output(taskId, cursor) 读取]…\n\n` +
     `${tail}`
   )
 }
@@ -2367,13 +2591,64 @@ interface CommandTask {
   /** 有新输出/结束时唤醒等待者（同一任务同时只有一个等待者）。 */
   wake?: () => void
   maxTimer?: NodeJS.Timeout
-  retentionTimer?: NodeJS.Timeout
+  /** 结束时刻，供「已结束任务按时间淘汰」使用。 */
+  finishedAt?: number
   /** 结束后的副作用（如工作区变更捕获），异常不影响收尾。 */
   afterExit?: () => void
   cancelEntry: RunningCommandEntry
 }
 
 const commandTasks = new Map<string, CommandTask>()
+
+/**
+ * 释放同步阶段的内存副本。
+ *
+ * <p>同步结果只在「正常等到结束」那一次用得上：转后台后读的是日志文件，所以一旦转后台
+ * （或结果已经交付完）这些 Buffer 就是纯占位——单个任务最多 4MB，保留 20 个就是 80MB。</p>
+ */
+function clearSyncBuffers(task: CommandTask): void {
+  task.syncStdout.length = 0
+  task.syncStderr.length = 0
+  task.syncBytes = 0
+}
+
+/**
+ * 已结束任务超过上限时，按结束时间淘汰最老的（连同日志文件）。
+ *
+ * <p>只淘汰 `finished` 的任务：正在跑的任务不能因为"活得久"被拿走。</p>
+ */
+function evictFinishedTasks(): void {
+  const finished = Array.from(commandTasks.values())
+    .filter((t) => t.finished)
+    .sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0))
+  const excess = finished.length - MAX_RETAINED_FINISHED_TASKS
+  for (let i = 0; i < excess; i++) {
+    const stale = finished[i]
+    commandTasks.delete(stale.taskId)
+    clearSyncBuffers(stale)
+    rmSync(stale.logPath, { force: true })
+  }
+}
+
+/** 启动清理：删掉上次会话遗留的过期日志（崩溃残留不会无限堆积）。 */
+function pruneStaleTaskLogs(): void {
+  const dir = join(tmpdir(), 'nova-tasks')
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return
+  }
+  const cutoff = Date.now() - STALE_TASK_LOG_MAX_AGE_MS
+  for (const name of entries) {
+    const filePath = join(dir, name)
+    try {
+      if (statSync(filePath).mtimeMs < cutoff) rmSync(filePath, { force: true })
+    } catch {
+      // 单个文件清理失败不影响启动
+    }
+  }
+}
 
 function wakeTask(task: CommandTask): void {
   const wake = task.wake
@@ -2440,7 +2715,8 @@ function appendTaskOutput(task: CommandTask, chunk: Buffer, isStderr: boolean): 
     }
   }
 
-  if (task.syncBytes < MAX_COMMAND_BUFFER) {
+  // 后台任务不需要内存副本：取输出一律读日志文件，留着只是白占内存。
+  if (!task.background && task.syncBytes < MAX_COMMAND_BUFFER) {
     const remain = MAX_COMMAND_BUFFER - task.syncBytes
     const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk
     ;(isStderr ? task.syncStderr : task.syncStdout).push(slice)
@@ -2573,12 +2849,10 @@ function finalizeTask(
     // 变更追踪失败不影响任务收尾
   }
 
-  // 留一段可读窗口，避免模型最后一次取输出扑空；之后删日志、移出内存表。
-  task.retentionTimer = setTimeout(() => {
-    commandTasks.delete(task.taskId)
-    rmSync(task.logPath, { force: true })
-  }, TASK_RETENTION_MS)
-  task.retentionTimer.unref()
+  // 不按分钟数过期：任务记录随会话存活，只在已结束任务超过上限时按时间淘汰最老的。
+  // 依据见 MAX_RETAINED_FINISHED_TASKS 的注释（分钟数只是「下一个会被踩中的长度」）。
+  task.finishedAt = Date.now()
+  evictFinishedTasks()
 }
 
 /** 主动终止：先定状态再杀（避免 close 回调把状态写回 exited）。 */
@@ -2631,6 +2905,8 @@ function buildExecResult(task: CommandTask): ExecResult {
       `\n[单路输出超过 ${MAX_OUTPUT_CHARS} 字符，已截断；` +
       `完整输出在任务日志里，用 get_task_output(taskId="${task.taskId}", cursor=0) 读取]`
   }
+  // 结果已交付，内存副本可以释放：之后要再取就按 cursor 读日志文件。
+  clearSyncBuffers(task)
   return {
     stdout,
     stderr,
@@ -2711,8 +2987,8 @@ async function handleGetTaskOutput(
     const task = commandTasks.get(taskId)
     if (!task) {
       throw new Error(
-        `任务 ${taskId} 不存在或已过期（结束后仅保留 ${TASK_RETENTION_MS / 60_000} 分钟），` +
-          `请重新执行命令或用 kill_task 确认状态`
+        `任务 ${taskId} 不存在（本次会话只保留最近 ${MAX_RETAINED_FINISHED_TASKS} 个已结束任务，` +
+          `更早的已被淘汰；客户端重启也会清空），请重新执行命令`
       )
     }
 
@@ -2819,6 +3095,331 @@ async function autoProvisionPython(event: Electron.IpcMainInvokeEvent): Promise<
   }
 }
 
+/** 画像目标去重：同一路径只留一条，理由取先到的（扫描器的顺序本身就是从强到弱）。 */
+function dedupeActionTargets(targets: ActionTarget[]): ActionTarget[] {
+  const seen = new Set<string>()
+  const out: ActionTarget[] = []
+  for (const t of targets) {
+    const key = `${normalizeForCompare(t.path)}|${t.reason}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(t)
+  }
+  return out
+}
+
+/** 文件类工具的"风险规格"：它的风险全在目标路径上，没有命令语义。 */
+const FILE_ACTION_SPEC: Record<
+  string,
+  { op: SandboxOpKind; effect: 'read' | 'additive'; irreversible: boolean }
+> = {
+  read_file: { op: 'read', effect: 'read', irreversible: false },
+  list_directory: { op: 'read', effect: 'read', irreversible: false },
+  write_file: { op: 'write', effect: 'additive', irreversible: false },
+  edit_file: { op: 'write', effect: 'additive', irreversible: false }
+}
+
+/** 从工具入参里取路径（renderer 侧允许 path / dirPath / filePath 三种写法）。 */
+function pickPathArg(args: Record<string, unknown> | undefined): string | null {
+  const v = args?.path ?? args?.dirPath ?? args?.filePath
+  return typeof v === 'string' && v.trim() ? v : null
+}
+
+/**
+ * 文件动作的绑定键：`工具 + 用户给的路径 + 会话`。
+ *
+ * <p>为什么会话要进键：相对路径在不同会话根下指向**不同文件**，
+ * 少了这一段就会出现"A 会话批了 `a.txt`，B 会话的 `a.txt` 也算批过"。</p>
+ */
+function fileActionKey(tool: string, pathArg: string, conversationId?: number): string | null {
+  if (typeof conversationId !== 'number') return null
+  return actionKeyOf(tool, pathArg, `conv:${conversationId}`)
+}
+
+/**
+ * 取出「这张卡已经批准过这个动作」的画像。
+ *
+ * <p>与 `handleRunCommand` 里的取用是同一个语义：一次性、按（工具 + 路径 + 会话）绑定。
+ * 取不到就返回 null，`authorize` 照常走原有确认流程 —— 登记表坏了只损体验，不损安全。</p>
+ */
+function preApprovalOf(
+  tool: string,
+  pathArg: string,
+  conversationId?: number
+): ActionProfile | null {
+  return takeApproval(fileActionKey(tool, pathArg, conversationId) ?? undefined, conversationId)
+}
+
+/** 文件类动作的画像：只回答"会不会跑到工作目录外"。 */
+async function describeFileAction(
+  req: DescribeActionRequest,
+  spec: { op: SandboxOpKind; effect: 'read' | 'additive'; irreversible: boolean }
+): Promise<DescribeActionResult> {
+  const raw = pickPathArg(req.args)
+  if (!raw) return { ok: false, error: '缺少路径参数' }
+  const conversationId = req.conversationId
+  if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) {
+    return { ok: false, error: '缺少会话上下文' }
+  }
+  const classified = await classifyPathForConversation(conversationId, raw)
+  if (!classified) return { ok: false, error: '无法解析会话根' }
+
+  // 目标必须用 absPath：`authorize` 判越界时记录的正是这个值，两边不一致就永远对不上，
+  // 用户点了允许照样会弹第二张卡。
+  const targets: ActionTarget[] = classified.inScope
+    ? []
+    : [{ path: classified.absPath, reason: 'out-of-scope' }]
+
+  const profile: ActionProfile = {
+    kind: 'file',
+    tool: req.tool,
+    verb: null,
+    command: raw,
+    cwd: classified.root,
+    targets,
+    irreversible: spec.irreversible,
+    effect: spec.effect,
+    basis: 'schema',
+    key: fileActionKey(req.tool, raw, conversationId) ?? ''
+  }
+  issueActionProfile(profile, conversationId)
+  return { ok: true, profile }
+}
+
+/**
+ * 扫出命令串里**命中路径规则**的目标（与是否越界无关）。
+ *
+ * <p>为什么需要它：文件工具的参数里有明确的路径，规则能直接判；而 `type .env`、
+ * `cat ~/.ssh/id_rsa` 这类把路径塞在命令行里的，走的是完全另一条链路，
+ * 规则碰不到。这条函数就是那道补丁 —— 规则不该因为表达方式不同而失效。</p>
+ *
+ * <p><b>按 write 判定</b>：一条命令里的 token 无法可靠区分读还是写（`type` 是读、
+ * `del` 是删），取最严的那个维度。代价是 `type ~/.aws/config` 这种"读操作"也会问一次，
+ * 比"删了才发现"便宜得多。</p>
+ *
+ * <p><b>裸文件名也算</b>：`type .env` 里的 `.env` 不是路径形态（没有分隔符），
+ * 但它是这类攻击最典型的写法。规则表里全是具体文件名/扩展名，把普通参数也拿去匹配
+ * 不会误伤（`npm run build` 里没有 token 会命中 `.env` / `id_` / `credentials`）。</p>
+ */
+export function findRulePathsInCommand(command: string, cwd: string): string[] {
+  if (typeof command !== 'string' || !command.trim()) return []
+  const out = new Set<string>()
+
+  for (const rawToken of tokenizeCommand(command)) {
+    for (const rawPiece of rawToken.split(/\s+/)) {
+      // `$c=Get-Content …`：只校验 `=` 右侧
+      const assign = rawPiece.match(/^\$[A-Za-z_][A-Za-z0-9_]*=(.*)$/)
+      const token = assign ? assign[1] : rawPiece
+      if (!token) continue
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(token)) continue // URL
+      if (isEscapeSequence(token)) continue
+      const cls = classifyCommandToken(token)
+      if (cls.kind === 'switch') continue
+      const value = cls.value
+      // 含变量展开的推不出落点：交给扫描层的 dynamic 分支，不在这里赌
+      if (hasShellExpansion(value)) continue
+      // 形如路径的按 cwd 展开；裸文件名也试一次（`.env` 就是这种）
+      const candidate = value.startsWith('~')
+        ? join(homedir(), value.slice(1))
+        : isAbsolute(value)
+          ? value
+          : resolve(cwd, value)
+      const hit = matchFileRule(candidate, 'write')
+      if (hit && hit.verdict !== 'allow') out.add(candidate)
+    }
+  }
+  return Array.from(out)
+}
+
+/**
+ * 计算一次「动作」的风险画像 —— 审批卡的呈现依据。
+ *
+ * <p><b>为什么在这里而不是渲染层</b>：工作目录的解析、沙箱根的判定、命令串里的路径扫描
+ * 全都依赖主进程的状态与真实 fs（`realpath`、`resolveRootForConversation`）。渲染层
+ * 复刻一遍必然与执行侧算出不同结论，那比不算更糟。</p>
+ *
+ * <p><b>与执行侧同源</b>：这里复用的 `findEscapingCommandPaths` 正是 `handleRunCommand`
+ * 执行前调用的同一个扫描器，cwd 的解析公式也一字不差 —— 卡上说的风险与执行时判的风险
+ * 因此不会出现「卡片说安全、执行却拦下」的错位。</p>
+ *
+ * <p>只对 `run_command` 生效：其余工具的路径是单个字面参数，`authorize` 判一次就够，
+ * 不存在命令串那种「一条命令多个目标」的情况，也就不存在重复询问。</p>
+ */
+/**
+ * MCP 动作画像的**注入点**。
+ *
+ * <p>为什么用注入而不是直接 `import { mcpManager }`：McpManager 已经 import 了本文件
+ * （拿会话根与只读路径校验），反向再 import 会成环。组合根（main/index.ts）两边都
+ * 认识，由它把两者接起来 —— 与 `setTurnRootResolver` 同一个套路。</p>
+ */
+export type McpActionDescriber = (req: DescribeActionRequest) => Promise<ActionProfile | null>
+
+let mcpActionDescriber: McpActionDescriber | null = null
+/** 信任级别变化后，重新生成/回收「只读工具免问」规则。 */
+let mcpTrustSyncer: (() => void) | null = null
+
+export function setMcpActionDescriber(fn: McpActionDescriber | null): void {
+  mcpActionDescriber = fn
+}
+
+export function setMcpTrustSyncer(fn: (() => void) | null): void {
+  mcpTrustSyncer = fn
+}
+
+async function describeAction(req: DescribeActionRequest): Promise<DescribeActionResult> {
+  const tool = typeof req?.tool === 'string' ? req.tool : ''
+  if (!tool) return { ok: false, error: '缺少工具名' }
+
+  // MCP 工具的画像由 McpManager 提供（只有它知道 server、注解与子工具 schema）。
+  // 用注入而不是直接 import：McpManager 已经 import 了本文件，反向再 import 会成环。
+  if (tool.startsWith('mcp')) {
+    if (!mcpActionDescriber) return { ok: false, error: 'MCP 画像不可用（MCP 尚未初始化）' }
+    if (typeof req.conversationId !== 'number') return { ok: false, error: '缺少会话上下文' }
+    const profile = await mcpActionDescriber(req)
+    if (!profile) return { ok: false, error: '未知的 MCP 工具' }
+    issueActionProfile(profile, req.conversationId)
+    return { ok: true, profile }
+  }
+
+  const fileSpec = FILE_ACTION_SPEC[tool]
+  if (fileSpec) return describeFileAction(req, fileSpec)
+
+  if (tool !== 'run_command') return { ok: false, error: '仅命令、文件与 MCP 工具提供动作画像' }
+
+  const command = typeof req?.command === 'string' ? req.command : ''
+  if (!command.trim()) return { ok: false, error: '命令为空' }
+
+  const conversationId = req?.conversationId
+  if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) {
+    return { ok: false, error: '缺少会话上下文' }
+  }
+
+  const root = await resolveRootForConversation(conversationId)
+  const rawCwd =
+    req.cwd && req.cwd.trim() ? (isAbsolute(req.cwd) ? req.cwd : resolve(root, req.cwd)) : root
+
+  const targets: ActionTarget[] = []
+  const cwdCheck = await checkPathInScope(root, rawCwd, 'command')
+  if (cwdCheck.error) {
+    // 与 handleRunCommand 一致：cwd 本身越界时不再按越界 cwd 解析相对路径，
+    // 否则同一次越界会被算成两条。
+    targets.push({ path: rawCwd, reason: 'out-of-scope' })
+  } else {
+    const findings = await findEscapingCommandPaths(command, cwdCheck.safePath, root)
+    for (const f of findings) targets.push({ path: f.target, reason: f.reason })
+  }
+
+  const irreversible = isIrreversibleCommand(command)
+  const profile: ActionProfile = {
+    kind: 'command',
+    tool,
+    verb: commandVerbOf(command),
+    command,
+    cwd: rawCwd,
+    targets: dedupeActionTargets(targets),
+    irreversible,
+    // 命令的"改变环境"结论只取我们能证明的那一半：能证明不可逆就是 destructive，
+    // 否则老实说 unknown（`dir` 大概率只读，但"大概率"不该写成"只读"）。
+    effect: irreversible ? 'destructive' : 'unknown',
+    basis: irreversible ? 'heuristic' : 'none',
+    key: actionKeyOf(tool, command, rawCwd)
+  }
+  // 只登记主进程算出来的键：执行侧的 registerApproval 会校验它确实发放过。
+  issueActionProfile(profile, conversationId)
+  return { ok: true, profile }
+}
+
+async function handleDescribeAction(
+  _event: Electron.IpcMainInvokeEvent,
+  req: DescribeActionRequest
+): Promise<DescribeActionResult> {
+  try {
+    return await describeAction(req)
+  } catch (e) {
+    // 画像只是呈现增强：算不出来就让卡面退回原文展示，绝不阻塞审批本身。
+    return { ok: false, error: e instanceof Error ? e.message : '画像计算失败' }
+  }
+}
+
+/**
+ * 用户在审批卡上点「允许」后的登记。
+ *
+ * <p>键由 `sandbox:describe-action` 下发，执行侧按同一个键取回画像。
+ * 登记失败不是错误 —— 只是这一次仍会按原有流程再确认一次。</p>
+ */
+function handleRegisterActionApproval(
+  _event: Electron.IpcMainInvokeEvent,
+  key: string,
+  conversationId: number
+): { ok: boolean } {
+  return { ok: registerApproval(key, conversationId) }
+}
+
+/**
+ * 把一张卡上列出的越界目标持久化为授权（「不再审核」的路径侧）。
+ *
+ * <p><b>为什么只收 key 不收路径数组</b>：这条通道会写持久授权，是**放宽**方向。
+ * 若允许渲染层直接传一组路径，那就等于给了一条"任意目录永久放行"的后门。
+ * 按 key 取回主进程自己算过、并且已经显示在卡上的那份画像，授予范围才有上限。</p>
+ */
+async function handleGrantActionTargets(
+  _event: Electron.IpcMainInvokeEvent,
+  key: string,
+  conversationId: number
+): Promise<{ ok: boolean; granted: number }> {
+  if (typeof conversationId !== 'number') return { ok: false, granted: 0 }
+  const profile = issuedProfileOf(key, conversationId)
+  if (!profile || profile.targets.length === 0) return { ok: false, granted: 0 }
+
+  const op = opKindOfTool(profile.tool)
+  const byScope = new Map<string, SandboxOpKind[]>()
+  for (const t of profile.targets) {
+    const scope = await grantScopeOf(t.path)
+    const kinds = byScope.get(scope) ?? []
+    if (!kinds.includes(op)) kinds.push(op)
+    byScope.set(scope, kinds)
+  }
+  for (const [scope, kinds] of Array.from(byScope.entries())) addGrant(scope, kinds)
+  return { ok: true, granted: byScope.size }
+}
+
+/** 工具 → 越界授权的操作类型（决定这个目录以后放行哪一类操作）。 */
+function opKindOfTool(tool: string): SandboxOpKind {
+  if (tool === 'run_command') return 'command'
+  if (tool === 'read_file' || tool === 'list_directory') return 'read'
+  if (tool.startsWith('mcp')) return 'read'
+  return 'write'
+}
+
+/**
+ * 设置某台 MCP server 的信任级别。
+ *
+ * <p>开启方向过**原生**确认：信任意味着"我认为这台服务不会谎报自己只读"，
+ * 那是安全结论，不能让渲染层替用户下。关闭方向（收回信任）不需要确认 —— 收紧无害。</p>
+ */
+async function handleSetMcpTrust(
+  event: Electron.IpcMainInvokeEvent,
+  server: string,
+  trusted: boolean
+): Promise<{ ok: boolean; changed?: boolean; status: ReturnType<typeof getPolicyStatus> }> {
+  if (typeof server !== 'string' || !server.trim()) {
+    return { ok: false, status: getPolicyStatus() }
+  }
+  if (trusted) {
+    const approved = await confirmElevation(
+      event,
+      `将信任 MCP 服务「${server}」。\n\n` +
+        `信任后，该服务自己声明的「只读」工具将不再逐次询问 —— 我们会采信它的注解。\n` +
+        `只在你确认过该服务来源、并接受"它可能谎报只读"这一风险时才开启。`
+    )
+    if (!approved) return { ok: false, status: getPolicyStatus() }
+  }
+  const changed = setMcpServerTrusted(server, trusted)
+  // 规则跟着信任走：信任 → 为只读工具生成免问规则；取消信任 → 精确回收我们生成的那些。
+  if (changed) mcpTrustSyncer?.()
+  return { ok: true, changed, status: getPolicyStatus() }
+}
+
 async function handleRunCommand(
   event: Electron.IpcMainInvokeEvent,
   command: string,
@@ -2876,7 +3477,21 @@ async function handleRunCommand(
       }
     }
 
-    const [effectiveCwd] = await authorize(root, checks, window)
+    // 审批卡上批准过这条命令的话，执行侧要认账：取回画像交给 authorize，
+    // 让它跳过对同一批目标的二次询问（一次性消费；键含命令全文与工作目录，
+    // 换命令 / 换目录都不命中，照常问）。
+    const preApproval = takeApproval(actionKeyOf('run_command', command, rawCwd), conversationId)
+    // 命令里出现的敏感路径（`type .env` / `cat ~/.ssh/id_rsa`）也纳入判定：
+    // 规则不该因为"路径写在命令行里"而失效。命中项按 command 语义走 ask/deny。
+    const seen = new Set(checks.map((c) => normalizeForCompare(c.target)))
+    for (const hitPath of findRulePathsInCommand(command, cwdCheck.error ? rawCwd : cwdCheck.safePath)) {
+      const key = normalizeForCompare(hitPath)
+      if (seen.has(key)) continue
+      seen.add(key)
+      checks.push({ target: hitPath, kind: 'command' })
+    }
+
+    const [effectiveCwd] = await authorize(root, checks, window, preApproval)
 
     const timeout = clampCommandTimeout(timeoutMs)
 
@@ -2930,6 +3545,8 @@ async function handleRunCommand(
     // 同步等待：正常结束，或静默 20s / 超过同步外框 → 转后台继续跑（不杀进程）。
     if ((await waitForCommandOutcome(task, timeout)) === 'background') {
       task.background = true
+      // 转后台后同步副本再也用不到（读取走日志），立刻释放，单任务最多省 4MB。
+      clearSyncBuffers(task)
       return JSON.stringify(await backgroundPayload(task))
     }
 
@@ -2951,6 +3568,7 @@ async function handleRunCommand(
         task = startTask()
         if ((await waitForCommandOutcome(task, timeout)) === 'background') {
           task.background = true
+          clearSyncBuffers(task)
           return JSON.stringify(await backgroundPayload(task))
         }
         result = buildExecResult(task)
@@ -3126,7 +3744,8 @@ async function handleListDirectory(
     const [safePath] = await authorize(
       root,
       [{ target: absPath, kind: 'read' }],
-      BrowserWindow.fromWebContents(event.sender)
+      BrowserWindow.fromWebContents(event.sender),
+      preApprovalOf('list_directory', dirPath, conversationId)
     )
 
     const entries = await readdir(safePath, { withFileTypes: true })
@@ -3575,6 +4194,46 @@ export async function authorizeReadPathForConversation(
   return { ok: false, error: res.error }
 }
 
+/** 一次纯分类结果：只回答问题，不弹框、不落授权。 */
+export interface PathClassification {
+  inScope: boolean
+  root: string
+  /** 按会话根展开后的路径（未做 realpath）—— `authorize` 判越界时用的就是这个。 */
+  absPath: string
+  /** realpath 之后的路径（MCP 会把它交给 server，必须与 server 侧口径一致）。 */
+  resolvedPath: string
+  reason: string | null
+}
+
+/**
+ * 把路径按会话根分类 —— **纯查询**，不确认、不写授权。
+ *
+ * <p>与 {@link authorizeReadPathForConversation} 的区别：那个是"能不能读"的准入
+ * （越界会走确认），这个是"在不在里面"的事实。审批卡的画像只要事实：越界本身不是
+ * 错误，用户有权知道"它会动到外面的文件"再决定。</p>
+ */
+export async function classifyPathForConversation(
+  conversationId: number | undefined,
+  target: string
+): Promise<PathClassification | null> {
+  if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) return null
+  let root: string
+  try {
+    root = await resolveRootForConversation(conversationId)
+  } catch {
+    return null
+  }
+  const absPath = resolveInProject(root, target)
+  const res = await checkPathInScope(root, absPath, 'read')
+  return {
+    inScope: res.error === null,
+    root,
+    absPath,
+    resolvedPath: res.safePath,
+    reason: res.error
+  }
+}
+
 /**
  * MCP 子进程的起始目录（沙箱基目录）：用户手选根优先，否则默认工作目录根。
  * 与文件沙箱同源，避免子进程从 Electron 进程 cwd 解析相对路径而落到项目之外。
@@ -3596,10 +4255,29 @@ export function sandboxBaseDir(): string {
  * Must be called during app.whenReady(), before the BrowserWindow is created.
  */
 export function registerFileHandlers(): void {
+  // 启动先扫一遍上次会话遗留的任务日志（崩溃/断电残留），只删超过 24 小时的。
+  pruneStaleTaskLogs()
   ipcMain.handle(IPC_CHANNELS.READ_FILE, handleReadFile)
   ipcMain.handle(IPC_CHANNELS.WRITE_FILE, handleWriteFile)
   ipcMain.handle(IPC_CHANNELS.EDIT_FILE, handleEditFile)
   ipcMain.handle(IPC_CHANNELS.RUN_COMMAND, handleRunCommand)
+  // 审批统一化：卡面在渲染前取画像（命令 + 目标路径 + 不可逆性），
+  // 点「允许」时登记，执行侧据此不再对同一动作二次询问。
+  ipcMain.handle(IPC_CHANNELS.DESCRIBE_ACTION, handleDescribeAction)
+  ipcMain.handle(IPC_CHANNELS.REGISTER_ACTION_APPROVAL, handleRegisterActionApproval)
+  ipcMain.handle(IPC_CHANNELS.SET_MCP_TRUST, handleSetMcpTrust)
+  ipcMain.handle(IPC_CHANNELS.GRANT_ACTION_TARGETS, handleGrantActionTargets)
+  // 「我的授权」：一份平铺的决策表 + 统一撤销。返回撤销后的快照，省掉一次往返。
+  // 信任名单与决策表一起返回：面板要在一处说清"哪些免问、凭什么免问"。
+  ipcMain.handle(IPC_CHANNELS.LIST_DECISIONS, () => ({
+    decisions: listDecisions(),
+    trustedMcpServers: getPolicyStatus().trustedMcpServers
+  }))
+  ipcMain.handle(IPC_CHANNELS.REMOVE_DECISION, (_event, id: string) => ({
+    ok: removeDecision(id),
+    decisions: listDecisions(),
+    trustedMcpServers: getPolicyStatus().trustedMcpServers
+  }))
   ipcMain.handle(IPC_CHANNELS.GET_TASK_OUTPUT, handleGetTaskOutput)
   ipcMain.handle(IPC_CHANNELS.KILL_TASK, handleKillTask)
   // 运行时探测：同步纯 fs（5–15ms），不需要异步也不用超时。返回 probe 供设置页展示，
@@ -3799,7 +4477,7 @@ export function registerFileHandlers(): void {
 
     const before = getLegacyPermission()
     const status = setMode(next)
-    if (before !== status.permission) uncertainMemory.reset()
+    if (before !== status.permission) clearSessionDecisions()
     return { ok: true, status }
   })
 

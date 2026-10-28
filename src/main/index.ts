@@ -17,7 +17,9 @@ import { crashLog } from './log'
 import {
   registerFileHandlers,
   killAllRunningCommands,
-  flushAllFileChanges
+  flushAllFileChanges,
+  setMcpActionDescriber,
+  setMcpTrustSyncer
 } from './ipc/fileHandlers'
 import { cancelConfirmsFor } from './sandbox/confirm'
 import { registerImageHandlers } from './ipc/imageHandlers'
@@ -557,6 +559,11 @@ app.whenReady().then(async () => {
   // Register all file-system and command IPC handlers BEFORE the window
   // is created, so they are available as soon as the renderer loads.
   registerFileHandlers()
+
+  // MCP 与审批的接线放在组合根：两边的模块互相 import 会成环，这里两边都认识。
+  // 画像：审批卡渲染前算 MCP 工具的风险结论；信任：变更后立刻重算暴露面。
+  setMcpActionDescriber((req) => mcpManager.describeAction(req))
+  setMcpTrustSyncer(() => mcpManager.onTrustChanged())
   registerImageHandlers()
   registerSkillHandlers()
   registerPluginHandlers()
@@ -573,14 +580,17 @@ app.whenReady().then(async () => {
   // 首次启动可能要装依赖，绝不能阻塞窗口创建；起不来则静默降级（工具不出现）。
   // 就绪后广播给渲染层：渲染层挂载时的重试窗口只有约 15s，首次装依赖常超过它，
   // 错过就整会话都拿不到 MCP 工具（工具清单会永远缺 mcp__*），必须由事件兜底。
+  // 每个 server 就绪即广播（McpManager 按 server 增量发布暴露面），不再等全部就绪：
+  // 慢 server 首次装依赖可占满 120s 握手窗口，那段窗口里已就绪的 server 的工具
+  // 原本对模型不可见 —— 正是「MCP 进程在跑，工具清单里却没有 mcp__*」的一种成因。
+  mcpManager.setToolsListener((info) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send(MCP_CHANNELS.READY, info)
+    }
+  })
   void mcpManager
     .start()
-    .then(() => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        win.webContents.send(MCP_CHANNELS.READY, mcpManager.statusInfo())
-      }
-    })
-    .catch((e) => console.warn('[mcp] 就绪广播失败:', e))
+    .catch((e) => console.warn('[mcp] 启动失败（已降级为空工具集）:', e))
 
   // 生产：nova:// 协议映射到构建产物目录，替代 file:// 加载渲染页面。
   // 这样渲染进程 Origin 是可指认的 nova://renderer，而非 null。

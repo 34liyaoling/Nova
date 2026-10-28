@@ -464,6 +464,8 @@ export interface SandboxStatus {
   maxConfirmTimeoutSec: number
   grants: SandboxGrant[]
   rules: SandboxRule[]
+  /** 已信任的 MCP server：只有它们自报的只读注解会被采信。 */
+  trustedMcpServers: string[]
 }
 
 /** 主进程 → 渲染层的 app 内确认请求。 */
@@ -474,6 +476,162 @@ export interface SandboxConfirmRequest {
   grantKinds: SandboxOpKind[]
   timeoutMs: number
   note?: string
+  /** 当前会话的工作目录：用户判断"这算不算越界"的基准线。 */
+  workspace?: string
+}
+
+/**
+ * 路径目标的判定结论来源。
+ * - out-of-scope：确知落在沙箱根外（硬性越界）
+ * - dynamic：含 shell 展开（`%VAR%` / `$env:X`），落点静态不可知
+ * - uncertain-script：内联脚本里的绝对路径，可能是真实访问也可能是字符串字面量
+ */
+export type ActionTargetReason = 'out-of-scope' | 'dynamic' | 'uncertain-script'
+
+export interface ActionTarget {
+  path: string
+  reason: ActionTargetReason
+}
+
+/** 动作类型：本地命令 / 本地文件操作 / MCP 工具调用。 */
+export type ActionKind = 'command' | 'file' | 'mcp'
+
+/**
+ * 这次动作会不会改变环境。
+ * - read：只读，不改变任何东西
+ * - additive：会写，但只新增（不覆盖、不删除）
+ * - destructive：会覆盖 / 删除 / 外发，撤不回来
+ * - unknown：**没有任何证据**（不是"确定危险"，是"不知道"）
+ *
+ * <p>`unknown` 和 `destructive` 在准入上等价（都问），在呈现上不等价：
+ * 前者不能顶着"不可逆"的徽章去吓人，只能说"这个工具没声明自己的行为"。</p>
+ */
+export type ActionEffect = 'read' | 'additive' | 'destructive' | 'unknown'
+
+/**
+ * 结论的证据来源 —— 卡面上必须标出来，因为可信度完全不同。
+ * - annotation：MCP server 自己的注解（只在已信任的 server 上采信）
+ * - schema：参数声明 + 我们实测算出的路径
+ * - heuristic：客户端按工具名推断（只用于升高风险）
+ * - none：什么都没有
+ */
+export type ActionBasis = 'annotation' | 'schema' | 'heuristic' | 'none'
+
+/** MCP 动作的额外事实（命令类动作为空）。 */
+export interface McpActionFacts {
+  server: string
+  tool: string
+  /** 用户是否已信任该 server：决定 server 自报的注解能不能采信。 */
+  trusted: boolean
+  /** 会与外部世界交互（开放世界）——风险不在文件系统上。 */
+  external: boolean
+  /** server 给的展示名（`annotations.title`），没有就用子工具名。 */
+  title?: string
+}
+
+/**
+ * 一次「动作」的风险画像。
+ *
+ * <p><b>为什么需要它</b>：审批判定原本只有工具名（`run_command`），而真正的风险是
+ * 「命令做了什么 + 会碰到哪些路径 + 可不可逆」。三者分散在两个引擎里 —— 后端只看
+ * 命令首词、主进程只看路径 —— 没有任何一处同时持有。画像把三者算成一个结论，
+ * 让审批卡能显示「它会删掉 D 盘这两个目录」而不是「执行命令 run_command」。</p>
+ *
+ * <p><b>它不是安全边界</b>：只是一份呈现用的推导结果。真正的拦截仍在
+ * `authorize`（路径）与 `assertCommandSafe`（破坏性命令）里。</p>
+ */
+export interface ActionProfile {
+  kind: ActionKind
+  tool: string
+  /** 命令首词（去掉路径与 .exe），非命令工具为 null。 */
+  verb: string | null
+  /** 命令原文；MCP 动作为空串。 */
+  command: string
+  /** 解析后的实际工作目录（相对 cwd 已按沙箱根展开）。 */
+  cwd: string
+  targets: ActionTarget[]
+  /** 删除 / 覆盖 / 外发这类不可逆动作（**只在有证据时**为 true）。 */
+  irreversible: boolean
+  /** 会不会改变环境；MCP 上取自注解或启发式。 */
+  effect: ActionEffect
+  /** 上面的结论从哪来。 */
+  basis: ActionBasis
+  mcp?: McpActionFacts
+  /**
+   * 绑定键：`sha256(tool + command + cwd)`。
+   *
+   * <p>用户在卡上批准的是**这一条**命令，执行时必须能证明跑的还是同一条 ——
+   * 否则就成了「批 A 行 B」。执行侧用同一个键取回画像，取不到就退回原有确认流程。</p>
+   */
+  key: string
+}
+
+export interface DescribeActionRequest {
+  tool: string
+  /** run_command 的命令原文；MCP 工具为空。 */
+  command: string
+  /** run_command 的工作目录；MCP 工具忽略。 */
+  cwd?: string
+  /** 工具的完整入参（MCP 用它找路径类参数、判定子工具）。 */
+  args?: Record<string, unknown>
+  conversationId?: number
+}
+
+export type DescribeActionResult =
+  | { ok: true; profile: ActionProfile }
+  | { ok: false; error: string }
+
+// ── 授权决策库（v5） ────────────────────────────────────────────────────────
+// 定义放在共享层而不是 main/sandbox/decide.ts：设置页要按它渲染「我的授权」，
+// 而渲染层不该 import 主进程模块。decide.ts 只是 type-only 转出这些名字。
+
+/** 决策针对的稳定特征。 */
+export type DecisionKind = 'tool' | 'command' | 'path' | 'target'
+
+export type DecisionAction = 'allow' | 'deny'
+
+/**
+ * 记忆范围。
+ * - persist：落盘，跨进程/跨会话有效（规则表、目录授权）
+ * - session：仅本次运行有效（静态不可校验目标的确认/拒绝）
+ */
+export type DecisionScope = 'session' | 'persist'
+
+/** 一次越界授权覆盖的操作类型。 */
+export type DecisionOpKind = 'read' | 'write' | 'command'
+
+/**
+ * 一条授权决策。
+ *
+ * <p>四种 kind 的字段互斥（拆联合类型更"正确"，但序列化、清洗、迁移都要写四份分支，
+ * 收益不抵成本）。{@link Decision.id} 是稳定身份，upsert 时按它去重。</p>
+ */
+export interface Decision {
+  id: string
+  kind: DecisionKind
+  action: DecisionAction
+  scope: DecisionScope
+  createdAt: string
+  /** kind=tool / command：工具名；tool 支持尾部 `*` 通配。 */
+  tool?: string
+  /** kind=command：命令首词（小写、不含路径与 .exe）。 */
+  verb?: string
+  /** kind=path：放行的目录。 */
+  root?: string
+  /** kind=path：该目录下已放行的操作类型。 */
+  kinds?: DecisionOpKind[]
+  /** kind=target：静态不可校验的原始 token（`%USERPROFILE%\x` 这类）。 */
+  target?: string
+  /** 一句人话，供「我的授权」面板展示。 */
+  note?: string
+}
+
+/** 一次求值要问的问题：带哪些特征就判哪些维度，未带的维度视为不参与。 */
+export interface DecisionQuery {
+  tool?: string
+  verb?: string
+  path?: { root: string; kind: DecisionOpKind }
+  target?: string
 }
 
 export interface SendMessageRequest {
@@ -576,10 +734,23 @@ export interface ApprovalRequest {
   approved: boolean
   data?: string
   /**
-   * 记忆范围：`always` = 本轮内不再询问该工具；其它/缺省 = 只对这一次生效。
-   * 跨轮规则不在这里，而是客户端的「自动批准规则」随消息上传。
+   * 记忆范围（只到本轮）：
+   * - `always`：本轮内不再询问**该工具**（非命令类工具走这条）
+   * - `command:<首词>`：本轮内不再询问**该首词的命令**（`run_command` 走这条）
+   * - 其它 / 缺省：只对这一次生效
+   *
+   * <p>命令维度是审批统一化加的：用户点「本轮内允许」时针对的是他眼前那一条命令，
+   * 而 `always` 的语义是"这一轮所有命令都别问"，那比用户同意的大得多。
+   * 破坏性首词（`del` / `format`…）由后端 {@code sanitizeRemember} 直接降级为一次性。</p>
+   *
+   * <p>跨轮规则不在这里，而是客户端的「自动批准规则」随消息上传。</p>
    */
-  remember?: 'always'
+  remember?: 'always' | `command:${string}`
+  /**
+   * 审批卡倒计时归零触发的自动拒绝（`approved=false, expired=true`）。
+   * 后端据此把回注给模型的文案写成「审批超时」而非「用户拒绝」。
+   */
+  expired?: boolean
 }
 
 // ==================== Checkpoint Types ====================

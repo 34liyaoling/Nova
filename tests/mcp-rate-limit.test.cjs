@@ -15,9 +15,16 @@ const { McpManager } = load(
     os: require('node:os'),
     './McpClient': { McpClient: class {} },
     '../log': { crashLog: () => {} },
+    '../sandbox/actionProfile': {
+      classifyMcpAction: () => ({ effect: 'unknown', basis: 'none', irreversible: false, external: true }),
+      WRITE_NAME_PATTERN: /^(write|edit|delete|create)/i,
+      actionKeyOf: () => 'test-key'
+    },
+    '../sandbox/policy': { isMcpServerTrusted: () => false },
     '../ipc/fileHandlers': {
       resolveProjectRootForConversation: async () => 'D:\\work',
       authorizeReadPathForConversation: async () => ({ ok: false, error: 'unused' }),
+      classifyPathForConversation: async () => null,
       sandboxBaseDir: () => 'D:\\work'
     }
   },

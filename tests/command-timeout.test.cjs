@@ -32,7 +32,11 @@ const { clampCommandTimeout, clampTaskWait } = load('src/main/ipc/fileHandlers.t
   child_process: {},
   '../../shared/types': {},
   '../sandbox/policy': {},
-  '../sandbox/confirm': {}
+  '../sandbox/confirm': {},
+  // 审批统一化：本用例只测超时纯函数，画像与登记表按空实现注入即可。
+  '../sandbox/fileRules': { matchFileRule: () => null },
+  '../sandbox/actionProfile': {},
+  '../sandbox/approvalRegistry': {}
 })
 
 test('未传超时 → 默认 120000（到时转后台，不杀进程）', () => {

@@ -39,6 +39,13 @@ export interface ConfirmPayload {
   timeoutMs: number
   /** 追加的风险说明（例如「全部免确认」档位下的措辞差异）。 */
   note?: string
+  /**
+   * 当前会话的工作目录。
+   *
+   * <p>为什么要在框里显示它：用户判断"这算不算越界"缺的正是这条基准线。
+   * 排查时也靠它 —— 「明明拦了/明明没拦」的争论，看一眼根目录就结束了。</p>
+   */
+  workspace?: string
 }
 
 export interface ConfirmReply {
@@ -46,10 +53,23 @@ export interface ConfirmReply {
   approved: boolean
 }
 
+/**
+ * 确认结果的三态语义。
+ *
+ * <p><b>为什么要区分 expired 和 denied</b>：两者对模型是完全不同的信号 ——
+ * 「用户点了拒绝」意味着这条路被明确否掉，不该再试；「没人来得及点」只是等待失败，
+ * 提示用户后重试是正当的。早期只返回 boolean，两种情况被压成同一句话，模型只能瞎猜。</p>
+ */
+export interface ConfirmOutcome {
+  approved: boolean
+  /** true = 计时到点 / 窗口消失导致自动取消（不是用户主动拒绝）。 */
+  expired: boolean
+}
+
 interface PendingConfirm {
   id: string
   wc: WebContents
-  resolve: (approved: boolean) => void
+  resolve: (outcome: ConfirmOutcome) => void
   timer: NodeJS.Timeout
   settled: boolean
 }
@@ -74,7 +94,7 @@ function settle(item: PendingConfirm, approved: boolean, expired: boolean): void
   pending.delete(item.id)
   // 超时/外部取消：主动让卡片收起。用户主动回复时不用（卡片自己已在收尾）。
   if (expired) safeSend(item.wc, 'sandbox:confirm-close', { id: item.id })
-  item.resolve(approved)
+  item.resolve({ approved, expired })
 }
 
 /**
@@ -85,10 +105,10 @@ function settle(item: PendingConfirm, approved: boolean, expired: boolean): void
 export function askConfirm(
   wc: WebContents | null | undefined,
   payload: ConfirmPayload
-): Promise<boolean> {
-  if (!wc || wc.isDestroyed()) return Promise.resolve(false)
+): Promise<ConfirmOutcome> {
+  if (!wc || wc.isDestroyed()) return Promise.resolve({ approved: false, expired: false })
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise<ConfirmOutcome>((resolve) => {
     // 计时从「发出」开始：并存时每个请求都有完整的一段自己的时间，
     // 不存在「排在别人后面、还没显示就已经过期」。
     let item: PendingConfirm
@@ -101,14 +121,14 @@ export function askConfirm(
 
     // 收敛时摘掉存活监听，避免长命 webContents 上累积 once 监听器。
     const rawResolve = item.resolve
-    item.resolve = (approved: boolean): void => {
+    item.resolve = (outcome: ConfirmOutcome): void => {
       try {
         wc.removeListener('destroyed', onGone)
         wc.removeListener('render-process-gone', onGone)
       } catch {
         /* 已销毁 */
       }
-      rawResolve(approved)
+      rawResolve(outcome)
     }
 
     pending.set(item.id, item)
