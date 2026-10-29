@@ -1303,6 +1303,14 @@ export interface PluginManifest {
   denyTools?: string[]
   exposeReadOnlyWithoutPath?: boolean
   callTimeoutMs?: number
+  /**
+   * MCP：随配置一起写入子进程的环境变量（原名覆盖父进程环境）。
+   *
+   * <p>面向「需要用户自己填凭据」的插件（如 QQ 官方机器人 BYO 模式的
+   * AppID / AppSecret）。市场清单里不放真实密钥，只声明它支持 env，
+   * 由用户装完后在 mcp.json 的该条目里填写。</p>
+   */
+  env?: Record<string, string>
 }
 
 /** GET /api/plugins/{id} 返回：目录字段 + 解析后的清单。 */

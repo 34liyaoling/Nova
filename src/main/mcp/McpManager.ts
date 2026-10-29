@@ -27,6 +27,13 @@ export interface McpServerConfig {
   /** 可执行文件（如 uvx / npx / 绝对路径）。 */
   command: string
   args?: string[]
+  /**
+   * 追加给子进程的环境变量（与父进程环境合并，同名覆盖）。
+   *
+   * <p>需要凭据的 MCP 插件（如 QQ 机器人要 AppID/AppSecret）靠这条通道注入：
+   * 以前 spawn 只继承 Electron 进程环境，用户无法为自己的插件填密钥。</p>
+   */
+  env?: Record<string, string>
   /** 是否启用；缺省 true。 */
   enabled?: boolean
   /** 子工具允许名单（支持尾部 * 通配）；为空/缺省 = 全部允许。 */
@@ -327,6 +334,8 @@ export class McpManager {
       {
         callTimeoutMs: cfg.callTimeoutMs,
         maxConcurrent: cfg.maxConcurrent,
+        // 凭据类插件（QQ 机器人）的 AppID/AppSecret 由此注入子进程。
+        env: cfg.env,
         // 超时后客户端已自行杀掉进程树，这里负责把它重建回来，
         // 使下一次调用面对的是一个干净的 server，而不是半死进程。
         onUnhealthy: (reason) => {

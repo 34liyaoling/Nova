@@ -360,11 +360,13 @@ export class McpClient {
      * 返回本次允许它访问的绝对路径列表。
      */
     private readonly rootsProvider?: () => string[],
-    /** 单 server 可调策略：超时、并发上限、超时后的重启通知。 */
+    /** 单 server 可调策略：超时、并发上限、超时后的重启通知、注入环境变量。 */
     private readonly options: {
       callTimeoutMs?: number
       maxConcurrent?: number
       onUnhealthy?: (reason: string) => void
+      /** 追加给子进程的环境变量（与父进程环境合并，同名覆盖）。 */
+      env?: Record<string, string>
       /** 测试注入：替换 Date.now / setTimeout；生产不传，默认值不变。 */
       clock?: Partial<GateClock>
     } = {}
@@ -427,7 +429,9 @@ export class McpClient {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       shell: this.useShell,
-      cwd: this.cwd
+      cwd: this.cwd,
+      // 继承父进程环境（PATH 等必须保留），再叠加插件自己的变量（同名覆盖）。
+      env: { ...process.env, ...(this.options.env ?? {}) }
     })
     this.child.stdout.setEncoding('utf-8')
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk))
