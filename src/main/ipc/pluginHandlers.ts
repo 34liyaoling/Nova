@@ -4,14 +4,6 @@ import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { getDeviceId } from '../deviceId'
 import { installPlugin, uninstallPlugin } from '../plugins/installer'
 import { scanAgentsDir } from '../plugins/agents'
-import {
-  downloadNapcatInstaller,
-  finishNapcatSetup,
-  napcatStatus,
-  openNapcatWebui,
-  runNapcatInstaller,
-  startNapcat
-} from '../napcat'
 import type { AgentDefinition, PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /**
@@ -119,18 +111,6 @@ export function registerPluginHandlers(): void {
   ipcMain.handle('plugins:remove-install', handleRemoveInstall)
   ipcMain.handle('plugins:scan-agents', handleScanAgents)
   ipcMain.handle('plugins:get-device-id', () => getDeviceId())
-
-  // QQ（OneBot/NapCat）一键接入：下载安装器 → 运行安装 → 启动 → 扫码 → 写配置。
-  ipcMain.handle('napcat:status', () => napcatStatus())
-  ipcMain.handle('napcat:download', () => downloadNapcatInstaller())
-  ipcMain.handle('napcat:run-installer', () => runNapcatInstaller())
-  ipcMain.handle('napcat:start', () => startNapcat())
-  ipcMain.handle('napcat:open-webui', () => openNapcatWebui())
-  ipcMain.handle(
-    'napcat:finish',
-    (_event, input?: { token?: string; httpPort?: number; wsPort?: number }) =>
-      finishNapcatSetup(input ?? {})
-  )
 
   // 真正的安装/卸载：下载 → 校验 → 落盘 → 注册到加载器。
   // 入参是一个对象而不是长参数列表，后续加字段（进度回调、镜像源）不必改通道。

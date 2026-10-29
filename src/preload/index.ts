@@ -30,8 +30,6 @@ import type {
   PluginManifest,
   PluginType,
   AgentScanResult,
-  NapcatStatus,
-  NapcatActionResult,
   ActionProfile,
   DescribeActionResult,
   DescribeActionRequest,
@@ -661,25 +659,6 @@ const nova = {
       name: string
       kind?: PluginType
     }): Promise<PluginInstallResult> => ipcRenderer.invoke('plugins:uninstall', payload)
-  },
-
-  /**
-   * QQ 一键接入（OneBot / NapCat）。
-   *
-   * <p>只负责「下载-启动-检测-写配置」这些确定性动作；扫码必须由人在 WebUI 完成，
-   * 主进程不伪造登录态。</p>
-   */
-  napcat: {
-    status: (): Promise<NapcatStatus> => ipcRenderer.invoke('napcat:status'),
-    download: (): Promise<NapcatActionResult> => ipcRenderer.invoke('napcat:download'),
-    runInstaller: (): Promise<NapcatActionResult> => ipcRenderer.invoke('napcat:run-installer'),
-    start: (): Promise<NapcatActionResult> => ipcRenderer.invoke('napcat:start'),
-    openWebui: (): Promise<void> => ipcRenderer.invoke('napcat:open-webui'),
-    finish: (input?: {
-      token?: string
-      httpPort?: number
-      wsPort?: number
-    }): Promise<NapcatActionResult> => ipcRenderer.invoke('napcat:finish', input)
   }
 }
 

@@ -29,8 +29,6 @@ import {
   PluginManifest,
   PluginType,
   AgentScanResult,
-  NapcatStatus,
-  NapcatActionResult,
   ActionProfile,
   DescribeActionResult,
   DescribeActionRequest,
@@ -295,8 +293,6 @@ interface NovaAPI {
   /** 应用级菜单动作（顶栏编辑 / 查看 / 帮助）。 */
   app: AppApi
   plugins: PluginsApi
-  /** QQ 一键接入（OneBot / NapCat）。 */
-  napcat: NapcatApi
 }
 
 /** 网页登录的结果：成功 / 失败（带原因） */
@@ -361,20 +357,6 @@ interface PluginsApi {
     name: string
     kind?: PluginType
   }): Promise<PluginInstallResult>
-}
-
-/** QQ 一键接入：下载安装器 → 运行安装 → 启动 → 扫码 → 写配置。 */
-interface NapcatApi {
-  status(): Promise<NapcatStatus>
-  download(): Promise<NapcatActionResult>
-  runInstaller(): Promise<NapcatActionResult>
-  start(): Promise<NapcatActionResult>
-  openWebui(): Promise<void>
-  finish(input?: {
-    token?: string
-    httpPort?: number
-    wsPort?: number
-  }): Promise<NapcatActionResult>
 }
 
 interface TokenStore {

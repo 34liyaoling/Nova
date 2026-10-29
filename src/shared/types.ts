@@ -1302,51 +1302,6 @@ export interface PluginDetail extends PluginCatalogItem {
   manifest: PluginManifest
 }
 
-/**
- * QQ 一键接入的实时状态。
- *
- * <p>「已登录」只由 OneBot 的 get_login_info 回答，客户端不臆测——NapCat 没起、
- * 或网络配置没开，都表现为 onebotReady=false。</p>
- */
-export interface NapcatStatus {
-  installerReady: boolean
-  /** 安装器是否正在运行（下载 QQ / 部署 NapCat 可能要几分钟）。 */
-  installerRunning: boolean
-  /** 安装器最近输出（已解码成可读文本），直接展示给用户当进度。 */
-  installerOutput: string[]
-  /** 安装器退出码；null = 没跑过或仍在跑。 */
-  installerExitCode: number | null
-  root: string
-  shellDir: string | null
-  /** NapCat 是否在运行（WebUI 端口在监听，或由本进程拉起）。 */
-  napcatRunning: boolean
-  /** 登录二维码（data URL）；已登录或还没生成时为 null。 */
-  qrDataUrl: string | null
-  /** 本机已安装的 QQ 版本（读注册表；没有则为 null）。 */
-  systemQqVersion: string | null
-  /** NapCat 最近输出（登录/扫码/报错都在这），用于排查。 */
-  napcatOutput: string[]
-  /** NapCat WebUI 的登录 token（本地生成，供一键登录用）。 */
-  webuiToken: string | null
-  onebotReady: boolean
-  loggedIn: boolean
-  /** 是否从 NapCat 日志里识别到登录（区分"登录了但 OneBot 没开"）。 */
-  loginDetected: boolean
-  uin: string | null
-  nickname: string | null
-  pluginInstalled: boolean
-  webuiUrl: string
-  error: string | null
-}
-
-/** 一键接入的单个动作结果。 */
-export interface NapcatActionResult {
-  ok: boolean
-  error?: string
-  root?: string
-  shellDir?: string
-}
-
 /** 安装 / 卸载结果。 */
 export interface PluginInstallResult {
   ok: boolean
