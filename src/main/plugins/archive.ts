@@ -22,17 +22,20 @@ export function extractSubdir(
   if (!normalized || normalized.split('/').some((seg) => seg === '..')) return 0
 
   const marker = `/${normalized}/`
+  const topPrefix = `${normalized}/`
   const zip = new AdmZip(archivePath)
   let written = 0
 
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) continue
     const full = entry.entryName.replace(/\\/g, '/')
+    // 两种归档布局都要支持：
+    // ① GitHub 归档自带一层根目录（`skills-<sha>/skills/docx/...`）→ 用 `/子目录/` 定位；
+    // ② 自建分发把子目录打在压缩包最外层（`qq-mcp/src/index.mjs`）→ 用前缀定位，
+    //    否则 indexOf 永远 -1，归档里明明有内容却抽出 0 个文件。
     const idx = full.indexOf(marker)
-    if (idx === -1) continue
-
-    const rel = full.slice(idx + marker.length)
-    if (!rel) continue
+    const rel = idx === -1 ? (full.startsWith(topPrefix) ? full.slice(topPrefix.length) : null) : full.slice(idx + marker.length)
+    if (rel === null) continue
     const segments = rel.split('/').filter(Boolean)
     if (segments.length === 0 || segments.some((seg) => seg === '..')) continue
 

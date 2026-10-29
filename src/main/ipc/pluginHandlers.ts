@@ -147,7 +147,7 @@ export function registerPluginHandlers(): void {
 
   ipcMain.handle(
     'plugins:uninstall',
-    (
+    async (
       _event,
       payload: {
         userId?: unknown
@@ -161,13 +161,14 @@ export function registerPluginHandlers(): void {
         typeof payload.pluginId !== 'string' ||
         typeof payload.name !== 'string'
       ) {
-        return Promise.resolve({ ok: false, error: '卸载参数非法' })
+        return { ok: false, error: '卸载参数非法' }
       }
       const kind =
         payload.kind === 'skill' || payload.kind === 'agent' || payload.kind === 'mcp'
           ? payload.kind
           : undefined
-      return uninstallPlugin(payload.userId, payload.pluginId, payload.name, kind)
+      const result = await uninstallPlugin(payload.userId, payload.pluginId, payload.name, kind)
+      return result
     }
   )
 }

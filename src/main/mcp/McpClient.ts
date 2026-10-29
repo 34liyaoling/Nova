@@ -410,8 +410,13 @@ export class McpClient {
     return this.stderrTail
   }
 
-  /** 启动子进程并完成 initialize 握手；失败抛错，由上层降级处理。 */
-  async start(): Promise<void> {
+  /**
+   * 启动子进程并完成 initialize 握手；失败抛错，由上层降级处理。
+   *
+   * @param initTimeoutMs 握手超时。上层按命令形态分级传入（本地脚本 15s、npx/uvx 60s），
+   *   缺省仍是 120s 以兼容直接调用方。
+   */
+  async start(initTimeoutMs: number = INIT_TIMEOUT_MS): Promise<void> {
     // 重建复用同一个 client 对象（等待中的调用持有它的引用），因此每次启动
     // 都要清掉上一次的协议缓冲与关闭标记，再 spawn 一个**全新**进程。
     this.buffer = ''
@@ -447,7 +452,7 @@ export class McpClient {
         capabilities: { roots: { listChanged: true } },
         clientInfo: { name: 'nova', version: '1.0.1' }
       },
-      INIT_TIMEOUT_MS
+      initTimeoutMs
     )
     // 握手第二步是「通知」，无 id、不需要响应。
     this.notify('notifications/initialized', {})

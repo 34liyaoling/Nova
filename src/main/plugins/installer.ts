@@ -245,11 +245,15 @@ async function installMcp(
   }
   await writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8')
 
-  const status = await mcpManager.reload()
+  // 只拉起这一个 server，不做全量 reload：卸载/安装不该为无关的 server 买单
+  // （一个起不来的 npx server 会把全量重载拖成几分钟）。
+  const attached = await mcpManager.attach(serverName, config.servers[serverName])
   return {
     ok: true,
     path: installDir ?? configPath,
-    error: status.status === 'ready' ? undefined : '配置已写入，但 server 未能启动（检查 Node / uv 是否可用）'
+    error: attached.ok
+      ? undefined
+      : `配置已写入，但 server 未能启动（检查 Node / uv 是否可用）：${attached.error ?? '未知原因'}`
   }
 }
 
@@ -323,7 +327,8 @@ export async function uninstallPlugin(
         if (config.servers && pluginName in config.servers) {
           delete config.servers[pluginName]
           await writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8')
-          await mcpManager.reload()
+          // 只摘这一个：其余 server 的进程与工具面原样保留。
+          mcpManager.detach(pluginName)
         }
       } catch {
         // 配置文件不存在/损坏：没有可移除的 server，按成功处理。

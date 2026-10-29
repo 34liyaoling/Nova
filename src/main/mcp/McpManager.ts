@@ -59,6 +59,14 @@ export interface McpServerConfig {
    */
   callTimeoutMs?: number
   /**
+   * 启动握手的超时（毫秒），缺省按命令形态分级：本地 `node`/绝对路径 15s，
+   * `npx`/`uvx` 这类首次要装依赖的启动器 60s。
+   *
+   * <p>以前是统一 120s：一个起不来的 npx server 会把整个重载拖满两分钟，
+   * 而市场装/卸插件恰好要触发重载 —— 用户看到的「卸载转圈四五分钟」就是这么来的。</p>
+   */
+  initTimeoutMs?: number
+  /**
    * 同一 server 的并发调用上限，缺省 2。会拉起浏览器的服务（截图类）建议配 1：
    * 并发只会让进程堆积更快，且超时后要整棵进程树一起回收。
    */
@@ -341,36 +349,56 @@ export class McpManager {
     this.knownRoots.clear()
     // 自动恢复额度的唯一重置点：每次客户端运行重新给 3 次（见 shouldAttemptRecovery）。
     this.autoRecoveries.clear()
-    const allTools: McpToolInfo[] = []
 
-    for (const [serverName, cfg] of Object.entries(config.servers)) {
-      if (!cfg || cfg.enabled === false || !cfg.command) continue
-      const client = this.newClient(serverName, cfg)
-      try {
-        await client.start()
-        const defs = await client.listTools()
-        this.clients.set(serverName, client)
-        this.catalog.set(serverName, defs)
-        this.serverConfig.set(serverName, cfg)
-        const exposed = this.buildTools(serverName, defs, cfg)
-        allTools.push(...exposed)
-        console.log(
-          `[mcp] ${serverName} 就绪：子工具 ${defs.length} 个，暴露 ${exposed.length} 个工具`
-        )
-        // 就绪即发布，不等其它 server：`start()` 是逐个串行拉起的，而单个慢 server
-        // 的握手上限是 120s（首次装依赖常见）。若等全部就绪才赋值 this.tools，
-        // 这段窗口里已经就绪的 server 的工具对模型不可见 —— 表现正是「MCP 进程在跑，
-        // 但这一轮上送的工具清单里没有 mcp__*」。
-        // 传副本：发布出去的清单必须是快照，否则后续 server 的 push 会顺着同一个
-        // 数组引用悄悄改动上一条广播对应的内容。
-        this.publishTools([...allTools])
-      } catch (e) {
-        client.stop()
-        console.warn(`[mcp] ${serverName} 启动失败，已跳过：`, e instanceof Error ? e.message : e)
-      }
+    const entries = Object.entries(config.servers).filter(
+      ([, cfg]) => cfg && cfg.enabled !== false && cfg.command
+    )
+    const startedAt = this.now()
+    // 并行拉起：server 之间互不依赖，串行只会让总耗时等于「所有超时之和」。
+    // 单个 server 就绪即发布（见 startOne），慢的那个不阻塞其它工具对模型可见。
+    await Promise.allSettled(entries.map(([serverName, cfg]) => this.startOne(serverName, cfg)))
+
+    this.publishTools(this.tools, this.tools.length > 0 ? 'ready' : 'error')
+    crashLog(
+      `[mcp] start servers=${entries.length} tools=${this.tools.length} costMs=${this.now() - startedAt}`
+    )
+  }
+
+  /** 启动握手超时：本地脚本短、npx/uvx 这类启动器长（首次要装依赖）。 */
+  private initTimeoutFor(cfg: McpServerConfig): number {
+    if (typeof cfg.initTimeoutMs === 'number' && cfg.initTimeoutMs > 0) return cfg.initTimeoutMs
+    const cmd = (cfg.command ?? '').replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+    const isLauncher = cmd === 'npx' || cmd === 'npx.cmd' || cmd === 'uvx' || cmd === 'uvx.exe'
+    return isLauncher ? 60_000 : 15_000
+  }
+
+  /** 启动单个 server 并并入工具面；失败只降级，不抛。 */
+  private async startOne(serverName: string, cfg: McpServerConfig): Promise<void> {
+    const client = this.newClient(serverName, cfg)
+    const startedAt = this.now()
+    let initMs = 0
+    try {
+      await client.start(this.initTimeoutFor(cfg))
+      initMs = this.now() - startedAt
+      const toolsStartedAt = this.now()
+      const defs = await client.listTools()
+      this.clients.set(serverName, client)
+      this.catalog.set(serverName, defs)
+      this.serverConfig.set(serverName, cfg)
+      const exposed = this.buildTools(serverName, defs, cfg)
+      this.rebuildTools()
+      console.log(
+        `[mcp] ${serverName} 就绪：子工具 ${defs.length} 个，暴露 ${exposed.length} 个` +
+          `（init ${initMs}ms / tools ${this.now() - toolsStartedAt}ms）`
+      )
+    } catch (e) {
+      client.stop()
+      crashLog(
+        `[mcp] ${serverName} 启动失败 initMs=${initMs} timeoutMs=${this.initTimeoutFor(cfg)} ` +
+          `reason=${e instanceof Error ? e.message : String(e)}`
+      )
+      console.warn(`[mcp] ${serverName} 启动失败，已跳过：`, e instanceof Error ? e.message : e)
     }
-
-    this.publishTools(allTools, allTools.length > 0 ? 'ready' : 'error')
   }
 
   /**
@@ -386,16 +414,78 @@ export class McpManager {
   }
 
   /**
-   * 动态重载：插件市场安装/卸载 MCP server 后调用。
+   * 动态重载：**手动改配置 / 设置页重连**时使用（全量）。
    *
-   * <p>先 stop 再 start：会短暂断开现有 server，但这是用户主动安装时的操作，
-   * 且 start 本身是幂等的；重载完成后新配置里的 server 才会出现在工具清单里。</p>
+   * <p>先 stop 再 start：会短暂断开现有 server。市场安装/卸载**不该**走这里 ——
+   * 删一个条目却重启全部 server，会把无关 server 的冷启动时间也算到用户头上
+   * （一个起不来的 npx server 就能让卸载转圈几分钟）。请用 {@link attach} /
+   * {@link detach}。</p>
    */
   async reload(): Promise<McpStatusInfo> {
     this.stop()
     await this.start()
     return this.statusInfo()
   }
+
+  /**
+   * 追加/替换单个 server：市场安装 MCP 插件时调用。
+   *
+   * <p>同名已存在则先摘除（重复安装幂等）。只影响这一个 server，
+   * 其它正在跑的 server 与已有调用不受打扰。</p>
+   */
+  async attach(serverName: string, cfg: McpServerConfig): Promise<{ ok: boolean; error?: string }> {
+    if (this.clients.has(serverName) || this.catalog.has(serverName)) this.detach(serverName)
+    const client = this.newClient(serverName, cfg)
+    const startedAt = this.now()
+    let initMs = 0
+    try {
+      await client.start(this.initTimeoutFor(cfg))
+      initMs = this.now() - startedAt
+      const toolsStartedAt = this.now()
+      const defs = await client.listTools()
+      this.clients.set(serverName, client)
+      this.catalog.set(serverName, defs)
+      this.serverConfig.set(serverName, cfg)
+      const exposed = this.buildTools(serverName, defs, cfg)
+      this.rebuildTools()
+      crashLog(
+        `[mcp:${serverName}] attach ok initMs=${initMs} toolsMs=${this.now() - toolsStartedAt} ` +
+          `tools=${defs.length} exposed=${exposed.length}`
+      )
+      return { ok: true }
+    } catch (e) {
+      client.stop()
+      const reason = e instanceof Error ? e.message : String(e)
+      crashLog(`[mcp:${serverName}] attach failed initMs=${initMs} reason=${reason}`)
+      return { ok: false, error: reason }
+    }
+  }
+
+  /**
+   * 摘除单个 server：市场卸载 MCP 插件时调用，毫秒级。
+   *
+   * <p>必须连路由一起清：`route` 是按工具名累积的，只删 catalog 会留下
+   * `mcp_ro__<server>__*` 的幽灵条目，模型仍能"调用"一个已经不存在的 server。</p>
+   */
+  detach(serverName: string): void {
+    const client = this.clients.get(serverName)
+    if (client) client.stop()
+    this.clients.delete(serverName)
+    this.catalog.delete(serverName)
+    this.serverConfig.delete(serverName)
+    this.restarting.delete(serverName)
+    this.callTimes.delete(serverName)
+    // 会话级限流键形如 `<conversationId>#<server>`，一并清掉。
+    for (const key of Array.from(this.callTimes.keys())) {
+      if (key.endsWith(`#${serverName}`)) this.callTimes.delete(key)
+    }
+    for (const [tool, r] of Array.from(this.route)) {
+      if (r.server === serverName) this.route.delete(tool)
+    }
+    this.rebuildTools()
+    crashLog(`[mcp:${serverName}] detach clients=${this.clients.size} tools=${this.tools.length}`)
+  }
+
 
   /** 重建某个 server（超时杀树后调用）。
    *
