@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { AlertTriangle, Bot, Cpu, Loader2, Play, Plus } from 'lucide-react'
+import { AlertTriangle, Bot, Check, Copy, Cpu, Loader2, Play, Plus, Sparkles } from 'lucide-react'
 import { ERROR_CODE_CONTEXT_OVERFLOW } from '@shared/types'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
@@ -23,6 +23,9 @@ const formatTime = (iso: string): string => {
     return ''
   }
 }
+
+/** 金额（元）：与已落库回合的操作条同一口径，小额保留 4 位。 */
+const formatCost = (n: number): string => `¥${n.toFixed(4)}`
 
 /** Mapping of streaming status to a small visual indicator. */
 const statusConfig: Record<StreamingStatus, { label: string; text: string }> = {
@@ -133,6 +136,41 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
     () => buildStreamingSteps(streamingSteps, streamingToolResults),
     [streamingSteps, streamingToolResults]
   )
+
+  // ── 终态操作条（复制 / 消耗 / 由 AI 生成）─────────────────────────────
+  //
+  // 正常完成的回合本应由落库消息接管（那时操作条挂在持久化助手上）。但接管要等
+  // 「消息刷新带回本轮回答」—— 刷新一旦迟到、失败或被并发请求作废，屏幕上留下的
+  // 就是这个定格气泡，而它此前只画时间戳：表现为「回合结束没有复制/消耗条，发下
+  // 一条消息才出现」。这里把同一条操作条直接画在气泡上，不再把用户可用的操作
+  // 绑在一次网络请求是否成功上。
+  const answerText = useMemo(
+    () =>
+      steps
+        .map((s) => (s.kind === 'text' ? s.content.trim() : ''))
+        .filter(Boolean)
+        .join('\n\n'),
+    [steps]
+  )
+  const [answerCopied, setAnswerCopied] = useState(false)
+  const copyAnswer = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(answerText)
+      setAnswerCopied(true)
+      window.setTimeout(() => setAnswerCopied(false), 1500)
+    } catch {
+      showToast('error', '复制失败，请手动选择文本')
+    }
+  }
+
+  // 消耗：按后端终态下发的 message_id 直接查用量聚合（与 /usage 的键同源）。
+  // 没有 id 时不显示金额 —— 拿上一轮的 id 猜会显示错误金额，比不显示更糟。
+  const usageByMessage = useConversationStore((s) => s.usageByMessage)
+  const doneMessageId = run.doneMessageId
+  const turnUsage = useMemo(() => {
+    if (streamingStatus !== 'done' || doneMessageId == null) return null
+    return usageByMessage[doneMessageId] ?? null
+  }, [streamingStatus, doneMessageId, usageByMessage])
 
   // 右栏检视器：流式回合的键固定为 'live'。选中项存的是序号，这里每帧按同一套
   // 规则重解析，所以检视中的思考会继续长、正在跑的工具会把结果补进右栏。
@@ -371,6 +409,39 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
           <span className="text-xs text-muted-foreground">
             {turnTime ? formatTime(turnTime) : ''}
           </span>
+        </div>
+      ) : null}
+
+      {/* 终态操作条：正常完成时持久化回合会立刻接管（这段被卸载、看不到）；
+          刷新没带回落库内容时，则由此保证「回合一结束就能复制、就能看消耗」。 */}
+      {streamingStatus === 'done' && answerText ? (
+        <div className="mt-0.5 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void copyAnswer()}
+            aria-label="复制回答"
+            title="复制回答"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-accent/10 hover:text-foreground"
+          >
+            {answerCopied ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+          {turnUsage ? (
+            <>
+              <span className="mx-1 h-3 w-px bg-border" />
+              <span className="flex cursor-default items-center gap-1 text-xs text-muted-foreground">
+                <Sparkles className="h-3 w-3" />
+                消耗
+                <span className="font-mono">
+                  {turnUsage.priced ? formatCost(turnUsage.cost) : '未定价'}
+                </span>
+              </span>
+            </>
+          ) : null}
+          <span className="ml-auto text-xs text-muted-foreground/70">由 AI 生成</span>
         </div>
       ) : null}
     </div>

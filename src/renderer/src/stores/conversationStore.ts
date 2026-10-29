@@ -170,10 +170,15 @@ export interface ConversationState {
    * finalizeRound 里（之后才发 done，而客户端已 abort 掉连接，收不到）。所以取消后
    * 立即刷新多半拉不到那条 interrupted 消息。此处轮询到它出现或尝试耗尽为止，
    * 返回是否等到 —— 调用方（sendMessage）据此在重置流式状态前完成交接。
+   *
+   * `opts.answerMessageId`：正常完成的回合带着后端 `done` 下发的回答 id，落库信号
+   * 直接按「列表里有没有这条消息」判断 —— 不再依赖「最后一页里有没有 user」。
+   * 工具密集的一轮会产出几十条 assistant/tool 消息，一页（20 条）里往往一条 user
+   * 都没有，按 user 判会把「已落库」误判成「没落库」。
    */
   refreshUntilTurnLands: (
     conversationId: number,
-    opts?: { attempts?: number; delayMs?: number }
+    opts?: { attempts?: number; delayMs?: number; answerMessageId?: number | null }
   ) => Promise<boolean>
 
   /** 乐观更新：发送时把用户消息立即追加到当前会话列表，等待后端落库后由 refresh 覆盖 */
@@ -863,6 +868,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   refreshUntilTurnLands: async (conversationId, opts) => {
     const attempts = opts?.attempts ?? 5
     const delayMs = opts?.delayMs ?? 250
+    const answerMessageId = opts?.answerMessageId ?? null
 
     for (let i = 0; i < attempts; i++) {
       const current = get().currentConversation
@@ -884,8 +890,15 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           return false
         }
 
-        const tail = detail.messages[detail.messages.length - 1]
-        if (tail && tail.role !== 'user') {
+        // 有回答 id 时按 id 判落库（与分页无关）；没有时沿用「末尾不再是 user」的旧判据。
+        const landed =
+          answerMessageId != null
+            ? detail.messages.some((m) => m.id === answerMessageId)
+            : (() => {
+                const tail = detail.messages[detail.messages.length - 1]
+                return !!tail && tail.role !== 'user'
+              })()
+        if (landed) {
           set({ currentConversation: detail, hasOlder: detail.hasOlder })
           return true
         }
@@ -1034,10 +1047,15 @@ async function settleAfterTurnCompletes(conversationId: number): Promise<void> {
 
     // 第一次没拉到本轮回答时，按固定间隔再试几次：done 事件发出时后端已提交，
     // 拉不到通常只是「这次刷新被并发请求作废」或一次网络抖动，不是真的没落库。
-    if (!messages || !hasPersistedAnswer(messages)) {
+    const doneMessageId = useChatStore.getState().runs[conversationId]?.doneMessageId ?? null
+    if (!messages || !hasLandedAnswer(messages, doneMessageId)) {
       const landed = await useConversationStore
         .getState()
-        .refreshUntilTurnLands(conversationId, { attempts: 6, delayMs: 350 })
+        .refreshUntilTurnLands(conversationId, {
+          attempts: 6,
+          delayMs: 350,
+          answerMessageId: doneMessageId,
+        })
       if (!landed) return
       messages = currentMessagesOf(conversationId)
     }
@@ -1059,16 +1077,40 @@ function currentMessagesOf(conversationId: number): Message[] | null {
 /**
  * 解除流式气泡的「定格」，交给持久化消息渲染。
  *
- * <p>落库判据见 {@link hasPersistedAnswer}；中断 / 出错不解除（流式气泡还要承载「继续」）。
+ * <p>落库判据见 {@link hasLandedAnswer}；中断 / 出错不解除（流式气泡还要承载「继续」）。
  * 调用时机与失败重试由 {@link settleAfterTurnCompletes} 负责。</p>
  */
 async function settleCompletedTurn(
   conversationId: number,
   messages: Message[] | null
 ): Promise<void> {
-  if (!messages || !hasPersistedAnswer(messages)) return
+  if (!messages) return
   const { useChatStore } = await import('@/stores/chatStore')
+  const doneMessageId = useChatStore.getState().runs[conversationId]?.doneMessageId ?? null
+  if (!hasLandedAnswer(messages, doneMessageId)) return
   useChatStore.getState().settleCompletedRun(conversationId)
+}
+
+/**
+ * 本轮回答是否已落库。
+ *
+ * <p>优先按**后端下发的回答消息 id** 判断：`done` 事件带回的 `messageId` 就是本轮
+ * 最后一条 assistant 的 id，只要它在当前列表里，本轮就一定已经落库 —— 与分页无关。</p>
+ *
+ * <p>为什么不能用「最后一条 user 之后有没有 assistant」：工具密集的一轮会产出几十条
+ * assistant/tool 消息，而列表每页只有 20 条，最后一页里常常**一条 user 都没有**。
+ * 那种写法会在这时返回 false，把「已经落库」误判成「还没落库」，界面就永远停在
+ * 流式定格气泡上（复制/消耗条不出现），直到用户发下一条消息把上一轮带进渲染范围 ——
+ * 表现为「概率性地、要发下一条才出现」。</p>
+ *
+ * <p>没有 id 时（旧后端 / 中断回合）回落到 {@link hasPersistedAnswer}。</p>
+ */
+export function hasLandedAnswer(
+  messages: Message[],
+  answerMessageId?: number | null
+): boolean {
+  if (answerMessageId != null) return messages.some((m) => m.id === answerMessageId)
+  return hasPersistedAnswer(messages)
 }
 
 /**
@@ -1077,6 +1119,9 @@ async function settleCompletedTurn(
  *
  * <p>导出给消息列表用：界面是否该由持久化回合接管，判据必须与这里的解封判据**同源**，
  * 否则会出现「消息层已经能渲染、运行层却还没解封」这类两边各说各话的中间态。</p>
+ *
+ * <p><b>只作为兼容兜底</b>（没有回答 id 时）：当前页里一条 user 都没有时它无法判定，
+ * 会返回 false —— 正常完成的回合请用 {@link hasLandedAnswer}。</p>
  */
 export function hasPersistedAnswer(messages: Message[]): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {

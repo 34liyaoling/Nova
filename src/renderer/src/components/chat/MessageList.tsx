@@ -11,7 +11,7 @@ import {
 import { ArrowDown, MessageSquare } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { groupRunsByTurn } from '@/utils/subAgentRuns'
-import { useConversationStore, hasPersistedAnswer } from '@/stores/conversationStore'
+import { useConversationStore, hasLandedAnswer } from '@/stores/conversationStore'
 import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
@@ -127,12 +127,16 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // 理由有两个，都跟「结束之后」有关：
   //  1) 复制 / 消耗明细 / 由 AI 生成这些操作条只挂在持久化助手上，流式气泡定格态
   //     不渲染它们 —— 只认运行态的话，用户要等到发下一条消息才能看到；
-  //  2) 接管判据用 hasPersistedAnswer（与解封运行态同源），所以即使解封链路晚到
+  //  2) 接管判据用 hasLandedAnswer（与解封运行态同源），所以即使解封链路晚到
   //     一步，界面也不会出现「气泡还定格、消息已经落库」的两套状态并存。
   // 中断 / 出错不接管：那时气泡还要承载「继续」，且停止时的过程态比折叠后的回放更有信息量。
+  //
+  // 判据用「后端下发的回答 id 是否已在列表里」而不是「最后一条 user 之后有没有 assistant」：
+  // 工具密集的一轮会产出几十条消息，而每页只有 20 条，最后一页里常常一条 user 都没有 ——
+  // 旧判据在那时会误判「没落库」，界面就永远停在定格气泡上，表现为「概率性地要发下一条才出现」。
   const persistedAnswerReady = useMemo(
-    () => streamingStatus === 'done' && hasPersistedAnswer(messages),
-    [streamingStatus, messages]
+    () => streamingStatus === 'done' && hasLandedAnswer(messages, run.doneMessageId),
+    [streamingStatus, messages, run.doneMessageId]
   )
   const liveTurnActive = streamingStatus !== 'idle' && !persistedAnswerReady
   const showStreaming = liveTurnActive

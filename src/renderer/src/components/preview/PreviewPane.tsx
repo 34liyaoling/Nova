@@ -8,7 +8,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
-import { useConversationStore, hasPersistedAnswer } from '@/stores/conversationStore'
+import { useConversationStore, hasLandedAnswer } from '@/stores/conversationStore'
 import {
   useChatStore,
   useRun,
@@ -456,8 +456,8 @@ export const PreviewPane: FC = () => {
   // 状态停在 `done` 也算 —— 但只在落库副本还没进列表时才算：消息列表已改成「落库即接管」，
   // 这边必须跟着同一判据，否则正文是持久化回合、产物卡片却按流式序号定位，点下去会错位。
   const persistedAnswerReady = useMemo(
-    () => run.status === 'done' && hasPersistedAnswer(messages),
-    [run.status, messages]
+    () => run.status === 'done' && hasLandedAnswer(messages, run.doneMessageId),
+    [run.status, messages, run.doneMessageId]
   )
   const liveTurn = useMemo(() => {
     if (run.status === 'idle' || persistedAnswerReady) return null

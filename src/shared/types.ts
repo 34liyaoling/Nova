@@ -244,6 +244,14 @@ export interface SSEEvent {
   code?: string
   summary?: string
   /**
+   * 本轮回答落库后的 assistant 消息 id（仅 `done` 携带）。
+   *
+   * <p>回合结束时前端要展示「消耗」明细，而用量按消息 id 聚合。此前必须等消息列表
+   * 重新拉回本轮回答才能知道 id —— 那次刷新一旦迟到或被作废，金额就一直不显示。
+   * 由终态事件直接下发，等于把「这轮花了多少」从「刷新是否成功」里解耦出来。</p>
+   */
+  messageId?: number
+  /**
    * 子代理终态（仅 agent_end 携带）：done / incomplete / error / cancelled。
    * `incomplete` = 跑满迭代上限但没跑完，界面显示「未完成」而不是「完成」。
    */

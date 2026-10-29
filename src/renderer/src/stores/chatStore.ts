@@ -242,6 +242,13 @@ export interface ConversationRun {
   compactionPending: boolean
   /** 本轮耗时（毫秒），待会话刷新拿到消息 id 后写入存储再清空。 */
   pendingRunDurationMs: number | null
+  /**
+   * 本轮回答落库后的 assistant 消息 id（done 事件携带）。
+   *
+   * <p>定格气泡据此直接按 id 查用量，展示「消耗」时不再依赖消息列表刷新是否成功 ——
+   * 刷新失败时持久化回合接管不了，气泡要自己把操作条画出来。</p>
+   */
+  doneMessageId: number | null
   /** Pending approval (waiting for user decision) */
   pendingApproval: SSEEvent | null
   /** 审批超时被后端自动拒绝（agent_approval_expired）：原位提示，不再静默消失。 */
@@ -274,6 +281,7 @@ export const EMPTY_RUN: ConversationRun = {
   errorCode: null,
   runStartedAt: null,
   pendingRunDurationMs: null,
+  doneMessageId: null,
   compactions: [],
   compactionPending: false,
   pendingApproval: null,
@@ -1322,7 +1330,7 @@ function createStreamCallbacks(
       })
     },
 
-    onDone: () => {
+    onDone: (_summary: string, messageId?: number) => {
       patch((run) => ({
         isStreaming: false,
         status: 'done',
@@ -1330,6 +1338,9 @@ function createStreamCallbacks(
         // 计时收尾：耗时先暂存，待会话刷新拿到该轮最后一条 assistant 的 id 再落存储
         runStartedAt: null,
         pendingRunDurationMs: run.runStartedAt ? Date.now() - run.runStartedAt : null,
+        // 落库 id 随终态一起存下：即使消息刷新失败、气泡顶不上持久化回合，
+        // 「消耗」也能按 id 从 /usage 查到，不必等发下一条消息。
+        doneMessageId: messageId ?? null,
       }))
       // 本轮写入都已落盘：提交工作区快照（切走会话也要提交，文件已经改了）
       const snapshot = commitGitTurn(conversationId)
@@ -1554,6 +1565,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         abortController,
         runStartedAt: Date.now(),
         pendingRunDurationMs: null,
+        doneMessageId: null,
         compactions: [],
         compactionPending: false,
       })
@@ -1946,6 +1958,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         error: null,
         errorStatus: null,
         errorCode: null,
+        doneMessageId: null,
       })
     }),
 

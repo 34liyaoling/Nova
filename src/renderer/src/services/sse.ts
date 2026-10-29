@@ -18,7 +18,11 @@ export interface SSECallbacks {
   onApproval?: (event: SSEEvent) => void
   /** 审批超时后端通知自动拒绝（agent_approval_expired），前端据此关闭滞留的审批弹窗。 */
   onApprovalExpired?: (event: SSEEvent) => void
-  onDone?: (summary: string) => void
+  /**
+   * 正常结束。`messageId` = 本轮回答落库后的 assistant 消息 id（后端 done 事件携带），
+   * 供调用方在没有消息刷新时也能按 id 查到该轮用量。
+   */
+  onDone?: (summary: string, messageId?: number) => void
   /**
    * 回合开始（started）：携带本轮用户消息 id。
    * 渲染层据此让主进程把之后的内置文件工具写入归到该轮（本机文件快照）。
@@ -149,7 +153,7 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
       callbacks.onApprovalExpired?.(event)
       break
     case 'done':
-      callbacks.onDone?.(event.summary ?? '')
+      callbacks.onDone?.(event.summary ?? '', event.messageId)
       break
     case 'error':
       callbacks.onError?.(event.message ?? 'Unknown error', undefined, event.code)
@@ -284,9 +288,9 @@ export async function streamSSE(
 
   const dispatch: SSECallbacks = {
     ...callbacks,
-    onDone: (summary) => {
+    onDone: (summary, messageId) => {
       sawTerminal = true
-      callbacks.onDone?.(summary)
+      callbacks.onDone?.(summary, messageId)
     },
     onError: (message, status, code) => {
       sawTerminal = true
