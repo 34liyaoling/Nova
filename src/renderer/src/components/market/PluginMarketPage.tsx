@@ -17,6 +17,7 @@ import {
 import { cn } from '@/utils/cn'
 import type { PluginCatalogItem, PluginType } from '@shared/types'
 import { MARKET_TABS, iconFor } from './marketData'
+import { QqBotConfigDialog } from './QqBotConfigDialog'
 
 /**
  * 插件市场 —— 替换主画布整页展示（不是弹窗）。
@@ -41,6 +42,15 @@ export function PluginMarketPage(): JSX.Element {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const activeTab = MARKET_TABS.find((t) => t.value === tab) ?? MARKET_TABS[0]
+
+  /**
+   * 单个插件的凭据配置弹层。
+   *
+   * <p>市场统一入口：只要插件清单声明了 env（当前是 QQ 机器人），已添加后就出现
+   * 「配置」按钮。把入口放在卡片上而不是设置页 —— 它是插件的能力配置，
+   * 用户装完紧接着就能配，路径最短。</p>
+   */
+  const [configTarget, setConfigTarget] = useState<string | null>(null)
 
   const loadCatalog = useCallback(async (type: PluginType): Promise<void> => {
     setLoading(true)
@@ -318,6 +328,15 @@ export function PluginMarketPage(): JSX.Element {
                         {item.name} · v{item.version}
                       </span>
                     </div>
+                    {added && item.id === 'mcp.qqbot' && (
+                      <button
+                        type="button"
+                        onClick={() => setConfigTarget(item.id)}
+                        className="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2.5 text-[11px] font-medium text-muted-foreground transition-colors duration-fast ease-standard hover:bg-accent hover:text-foreground"
+                      >
+                        配置凭据
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleToggle(item)}
@@ -348,6 +367,7 @@ export function PluginMarketPage(): JSX.Element {
           </div>
         )}
       </div>
+      <QqBotConfigDialog isOpen={configTarget !== null} onClose={() => setConfigTarget(null)} />
     </div>
   )
 }

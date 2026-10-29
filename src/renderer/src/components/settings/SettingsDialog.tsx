@@ -1,11 +1,10 @@
 import { useEffect, useState, type ComponentType, type ReactElement } from 'react'
-import { Cpu, MessageSquare, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
+import { Cpu, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { Modal } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import { ModelSettingsPanel } from './ModelSettingsPanel'
 import { SandboxSettingsPanel } from './SandboxSettingsPanel'
 import { RuntimeSettingsPanel } from './RuntimeSettingsPanel'
-import { QqBotSettingsPanel } from './QqBotSettingsPanel'
 import { UpdateSettingsPanel } from '@/components/update/UpdateSettingsPanel'
 
 interface SettingsSection {
@@ -34,12 +33,6 @@ const SECTIONS: SettingsSection[] = [
     label: '权限',
     icon: ShieldCheck,
     render: () => <SandboxSettingsPanel />
-  },
-  {
-    id: 'qqbot',
-    label: 'QQ 机器人',
-    icon: MessageSquare,
-    render: () => <QqBotSettingsPanel />
   },
   {
     id: 'update',
