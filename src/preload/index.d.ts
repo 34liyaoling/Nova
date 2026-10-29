@@ -28,6 +28,7 @@ import {
   PluginInstallResult,
   PluginManifest,
   PluginType,
+  QqBotConfigView,
   AgentScanResult,
   ActionProfile,
   DescribeActionResult,
@@ -95,6 +96,13 @@ interface NovaAPI {
    */
   cancelRunningCommands(conversationId: number): Promise<{ killed: number }>
   listDirectory(path: string, conversationId?: number): Promise<ToolExecutionResult>
+  /** QQ 机器人（BYO）凭据：只写不读，返回不含明文密钥。 */
+  getQqBotConfig(): Promise<QqBotConfigView>
+  saveQqBotConfig(input: {
+    appId?: string
+    secret?: string
+  }): Promise<QqBotConfigView & { ok: boolean }>
+
   /** 扫描全局 + 局部技能目录（合并去重，局部覆盖全局）。 */
   scanSkills(projectPath?: string | null, userId?: number | null): Promise<SkillInfo[]>
   /** 读取技能正文或附加文件（file 缺省为 SKILL.md）。 */

@@ -1313,6 +1313,21 @@ export interface PluginManifest {
   env?: Record<string, string>
 }
 
+/**
+ * 设置 →「QQ 机器人」：凭据视图。
+ *
+ * <p>**不含明文密钥** —— 只回「是否已设置 + 尾 4 位」，避免密钥经由 IPC
+ * 进入渲染进程或日志。</p>
+ */
+export interface QqBotConfigView {
+  /** 市场里是否已安装 qqbot 条目（未安装时无法保存凭据）。 */
+  installed: boolean
+  appId: string
+  secretSet: boolean
+  secretTail: string
+  error?: string
+}
+
 /** GET /api/plugins/{id} 返回：目录字段 + 解析后的清单。 */
 export interface PluginDetail extends PluginCatalogItem {
   manifest: PluginManifest
