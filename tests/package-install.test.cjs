@@ -36,11 +36,13 @@ function fixture() {
   return { root, manifest }
 }
 
-test('包级安装：两个技能落盘、MCP server 交给合并回调', async () => {
+test('包级安装：两个技能落盘、MCP server 写入账号配置', async () => {
   const { root, manifest } = fixture()
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-pkg-install-'))
   const skillsDir = path.join(work, 'skills')
+  const configFile = path.join(work, 'config', 'plugin-config.json')
   fs.mkdirSync(skillsDir, { recursive: true })
+  fs.mkdirSync(path.dirname(configFile), { recursive: true })
   const merged = []
   try {
     const outcome = await pkg.installPackageComponents({
@@ -49,6 +51,7 @@ test('包级安装：两个技能落盘、MCP server 交给合并回调', async 
       skillsDir,
       mergeMcpServers: async (servers) => {
         merged.push(servers)
+        fs.writeFileSync(configFile, JSON.stringify({ servers }, null, 2))
       }
     })
     assert.equal(outcome.ok, true)
@@ -58,7 +61,10 @@ test('包级安装：两个技能落盘、MCP server 交给合并回调', async 
     assert.equal(fs.existsSync(path.join(skillsDir, 'alpha', 'SKILL.md')), true)
     assert.equal(fs.existsSync(path.join(skillsDir, 'beta', 'SKILL.md')), true)
     assert.equal(merged.length, 1)
-    assert.deepEqual(merged[0]['sample-tools'].args, ['-y', 'sample-tools-mcp'])
+
+    // MCP 分发到配置后可直接被 MCP 管理器读取（同一份 { servers } 结构）。
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf-8'))
+    assert.deepEqual(config.servers['sample-tools'].args, ['-y', 'sample-tools-mcp'])
   } finally {
     fs.rmSync(work, { recursive: true, force: true })
   }
