@@ -5,7 +5,7 @@ import { getDeviceId } from '../deviceId'
 import { installedPluginsFile, legacyPluginRoot, pluginRoot } from '../paths/novaPaths'
 import type { TenantContext } from '../paths/novaPathRules'
 import { installPlugin, uninstallPlugin } from '../plugins/installer'
-import { syncInstalledWithDb } from '../plugins/installIndex'
+import { readInstalledIndex, selectEntriesNotInDb, syncInstalledWithDb } from '../plugins/installIndex'
 import { scanAgentsDir } from '../plugins/agents'
 import type { AgentDefinition, PluginInstallResult, PluginManifest } from '../../shared/types'
 
@@ -151,6 +151,38 @@ export function registerPluginHandlers(): void {
         }
         const result = await syncInstalledWithDb(installedPluginsFile(t), rows)
         return { ok: true, removed: result.removed }
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      }
+    }
+  )
+
+  // 跨设备一致性：DB 已卸载、但本机仍有安装记录的条目 → 走卸载清理本机文件。
+  // 只处理「本机索引里记录过」的条目，绝不凭 DB 列表去猜目录名。
+  ipcMain.handle(
+    'plugins:reconcile-local',
+    async (
+      _event,
+      payload: { userId?: unknown; installed?: unknown }
+    ): Promise<{ ok: boolean; removed?: string[]; error?: string }> => {
+      try {
+        const t = tenantOf(payload?.userId)
+        if (!Array.isArray(payload?.installed)) throw new Error('安装列表非法')
+        const activeIds: string[] = []
+        for (const id of payload.installed.slice(0, 500)) {
+          if (typeof id === 'string' && PLUGIN_ID_RE.test(id)) activeIds.push(id)
+        }
+        const index = await readInstalledIndex(installedPluginsFile(t))
+        const stale = selectEntriesNotInDb(index, activeIds)
+        const removed: string[] = []
+        for (const entry of stale) {
+          const result = await uninstallPlugin(t.userId, entry.pluginId, entry.name, entry.kind)
+          if (result.ok) removed.push(entry.pluginId)
+        }
+        if (removed.length > 0) {
+          console.info('[plugins] 已按服务端安装关系清理本机残留:', removed)
+        }
+        return { ok: true, removed }
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) }
       }

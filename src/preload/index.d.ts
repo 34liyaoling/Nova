@@ -360,6 +360,11 @@ interface PluginsApi {
     userId: number
     installed: Array<{ pluginId: string; version?: string }>
   }): Promise<{ ok: boolean; removed?: string[]; error?: string }>
+  /** 清理「本机有记录、DB 已卸载」的残留（跨设备一致性）。 */
+  reconcileLocal(payload: {
+    userId: number
+    installed: string[]
+  }): Promise<{ ok: boolean; removed?: string[]; error?: string }>
   /** 卸载并清理加载路径 / MCP 配置。 */
   uninstall(payload: {
     userId: number

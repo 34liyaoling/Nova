@@ -98,6 +98,29 @@ test('按 DB 修剪：DB 没有的删掉，版本以 DB 为准；不写盘时保
   }
 })
 
+test('找出本地有、DB 没有的条目（跨设备清理用）', async () => {
+  const { dir, file } = makeFile()
+  try {
+    await idx.recordInstalled(file, {
+      pluginId: 'skill.docx',
+      name: 'docx',
+      kind: 'skill',
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      source: 'market'
+    })
+    const index = await idx.readInstalledIndex(file)
+    const extra = idx.selectEntriesNotInDb(index, ['skill.docx'])
+    assert.deepEqual(extra, [])
+
+    const removed = idx.selectEntriesNotInDb(index, [])
+    assert.equal(removed.length, 1)
+    assert.equal(removed[0].pluginId, 'skill.docx')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('DB 与本地一致时不产生写操作（removed/updated 为空）', async () => {
   const { dir, file } = makeFile()
   try {

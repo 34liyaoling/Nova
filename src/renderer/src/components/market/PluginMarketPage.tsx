@@ -19,6 +19,7 @@ import {
   type MarketSourceItem
 } from '@/services/plugins'
 import { cn } from '@/utils/cn'
+import { isUpdateAvailable } from '@shared/version'
 import type { PluginCatalogItem, PluginType } from '@shared/types'
 import { MARKET_TABS, iconFor } from './marketData'
 
@@ -109,6 +110,17 @@ export function PluginMarketPage(): JSX.Element {
             }
           })
           .catch((e) => console.warn('[market] 本机索引同步失败:', e))
+        // 跨设备一致性：DB 已卸载但本机还有记录的插件，清理本机文件与配置。
+        void window.nova?.plugins
+          ?.reconcileLocal?.({ userId, installed: active.map((r) => r.pluginId) })
+          .then((res) => {
+            if (!alive || !res?.removed?.length) return
+            console.info('[market] 已清理本机残留:', res.removed)
+            void useSkillStore.getState().scan(projectPath, userId)
+            void useAgentStore.getState().scan(userId)
+            void loadMcpTools()
+          })
+          .catch((e) => console.warn('[market] 本机残留清理失败:', e))
       })
       .catch((e) => {
         // 安装态加载失败不阻塞目录浏览：只在控制台留痕，卡片按「未安装」展示。
@@ -610,7 +622,8 @@ export function PluginMarketPage(): JSX.Element {
               const added = installed.has(item.id)
               const busy = busyIds.has(item.id)
               const installedVersion = installedVersions.get(item.id)
-              const outdated = added && !!installedVersion && installedVersion !== item.version
+              const outdated =
+                added && !!installedVersion && isUpdateAvailable(installedVersion, item.version)
               return (
                 <article
                   key={item.id}

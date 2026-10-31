@@ -672,6 +672,12 @@ const nova = {
       installed: Array<{ pluginId: string; version?: string }>
     }): Promise<{ ok: boolean; removed?: string[]; error?: string }> =>
       ipcRenderer.invoke('plugins:sync-index', payload),
+    /** 清理「本机有记录、DB 已卸载」的残留（跨设备一致性）。 */
+    reconcileLocal: (payload: {
+      userId: number
+      installed: string[]
+    }): Promise<{ ok: boolean; removed?: string[]; error?: string }> =>
+      ipcRenderer.invoke('plugins:reconcile-local', payload),
     /** 卸载：删隔离目录，技能/专家连带删加载路径，MCP 删除配置并重载。 */
     uninstall: (payload: {
       userId: number

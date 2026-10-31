@@ -137,6 +137,20 @@ export function pruneToDb(index: InstalledIndex, rows: DbInstallRow[]): PruneRes
   return { index: { version: 1, plugins }, removed, updated }
 }
 
+/**
+ * 找出「本机索引里有、但 DB 已不认为安装」的条目。
+ *
+ * <p>用于跨设备一致性：A 设备移除某个第三方市场/插件时，B 设备下次打开市场
+ * 会拿到自己账号的 DB 列表；本地多出来的条目在这里被选中，再由调用方走卸载清理。</p>
+ */
+export function selectEntriesNotInDb(
+  index: InstalledIndex,
+  activePluginIds: string[]
+): InstalledPluginEntry[] {
+  const active = new Set(activePluginIds)
+  return Object.values(index.plugins).filter((entry) => !active.has(entry.pluginId))
+}
+
 /** 记录一次安装（覆盖同 pluginId 的旧条目）。 */
 export async function recordInstalled(file: string, entry: InstalledPluginEntry): Promise<void> {
   const index = await readInstalledIndex(file)
