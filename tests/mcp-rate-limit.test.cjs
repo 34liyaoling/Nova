@@ -14,6 +14,7 @@ const { McpManager } = load(
     path,
     os: require('node:os'),
     './McpClient': { McpClient: class {} },
+    './configMerge': load('src/main/mcp/configMerge.ts', { './McpManager': {} }),
     '../log': { crashLog: () => {} },
     '../sandbox/actionProfile': {
       classifyMcpAction: () => ({ effect: 'unknown', basis: 'none', irreversible: false, external: true }),

@@ -5,6 +5,7 @@ import { legacyMcpConfigPath, legacyPluginConfigFile, pluginConfigFile } from '.
 import type { TenantContext } from '../paths/novaPathRules'
 import { homedir } from 'os'
 import { McpClient, type McpToolDef } from './McpClient'
+import { mergeServerConfigs } from './configMerge'
 import {
   authorizeReadPathForConversation,
   classifyPathForConversation,
@@ -344,7 +345,8 @@ export class McpManager {
   private loadConfig(): McpConfig {
     // 无租户上下文（未登录）：不读取任何配置、不写盘。
     if (!this.tenant) return { servers: {} }
-    return loadTenantConfig(this.tenant)
+    // 内置基线 → 账号配置覆盖；安全项只收紧（§1.9，见 configMerge）。
+    return mergeServerConfigs(defaultConfig(), loadTenantConfig(this.tenant))
   }
 
   /** 按配置为一个 server 构造客户端（不启动）。 */
