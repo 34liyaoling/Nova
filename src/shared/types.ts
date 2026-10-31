@@ -1253,6 +1253,11 @@ export interface PluginCatalogItem {
   category: string
   version: string
   official: boolean
+  /**
+   * 条目来源：`manual`（数据库手写/历史条目）、`index`（官方索引镜像）、
+   * 或第三方市场域名（P4）。列表里用它标注来源。
+   */
+  source?: string
 }
 
 /** 安装关系（user × device）：GET /api/plugins/installed 与安装接口共用。 */

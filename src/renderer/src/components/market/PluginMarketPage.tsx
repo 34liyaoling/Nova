@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Check, RefreshCw, Search } from 'lucide-react'
+import { ArrowLeft, Check, Globe, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { Spinner, Tabs, showToast } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
@@ -8,15 +8,29 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { describeLoadError } from '@/services/api'
 import { loadMcpTools } from '@/services/mcp'
 import {
+  addMarketSource,
   getInstalledPlugins,
+  getMarketSources,
   getPluginCatalog,
   getPluginDetail,
   installPlugin,
-  uninstallPlugin
+  removeMarketSource,
+  uninstallPlugin,
+  type MarketSourceItem
 } from '@/services/plugins'
 import { cn } from '@/utils/cn'
 import type { PluginCatalogItem, PluginType } from '@shared/types'
 import { MARKET_TABS, iconFor } from './marketData'
+
+/** 只接受 https；返回展示用域名，非法时 null。 */
+function httpsHostOf(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim())
+    return url.protocol === 'https:' ? url.host : null
+  } catch {
+    return null
+  }
+}
 
 /**
  * 插件市场 —— 替换主画布整页展示（不是弹窗）。
@@ -38,6 +52,11 @@ export function PluginMarketPage(): JSX.Element {
   const [catalog, setCatalog] = useState<PluginCatalogItem[]>([])
   const [installed, setInstalled] = useState<Set<string>>(() => new Set())
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
+  const [marketPanelOpen, setMarketPanelOpen] = useState(false)
+  const [sources, setSources] = useState<MarketSourceItem[]>([])
+  const [sourceUrl, setSourceUrl] = useState('')
+  const [pendingSource, setPendingSource] = useState<{ url: string; host: string } | null>(null)
+  const [sourceBusy, setSourceBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const activeTab = MARKET_TABS.find((t) => t.value === tab) ?? MARKET_TABS[0]
@@ -89,6 +108,23 @@ export function PluginMarketPage(): JSX.Element {
         // 安装态加载失败不阻塞目录浏览：只在控制台留痕，卡片按「未安装」展示。
         console.warn('[market] 已安装列表加载失败:', e)
       })
+    return () => {
+      alive = false
+    }
+  }, [user?.userId])
+
+  // 第三方市场源（按账号）：登录后加载；登出清空。
+  useEffect(() => {
+    if (!user?.userId) {
+      setSources([])
+      return
+    }
+    let alive = true
+    void getMarketSources()
+      .then((rows) => {
+        if (alive) setSources(rows)
+      })
+      .catch((e) => console.warn('[market] 市场源加载失败:', e))
     return () => {
       alive = false
     }
@@ -200,6 +236,73 @@ export function PluginMarketPage(): JSX.Element {
     }
   }
 
+  /** 第一步：只解析并展示域名，真正的拉取在用户二次确认后发生。 */
+  const openSourceConfirm = (): void => {
+    if (!user) {
+      showToast('info', '请先登录后再添加市场')
+      return
+    }
+    const host = httpsHostOf(sourceUrl)
+    if (!host) {
+      showToast('error', '请输入 https 开头的市场索引地址')
+      return
+    }
+    setPendingSource({ url: sourceUrl.trim(), host })
+  }
+
+  const confirmAddSource = async (): Promise<void> => {
+    if (!pendingSource) return
+    setSourceBusy(true)
+    try {
+      const added = await addMarketSource(pendingSource.url)
+      setSources((prev) => {
+        const rest = prev.filter((s) => s.id !== added.id)
+        return [...rest, added]
+      })
+      setPendingSource(null)
+      setSourceUrl('')
+      showToast('success', `已添加市场 ${added.host}（${added.entryCount} 个条目）`)
+      await loadCatalog(tab)
+    } catch (e) {
+      showToast('error', describeLoadError(e, '添加市场失败，请确认地址可访问且索引格式正确'))
+    } finally {
+      setSourceBusy(false)
+    }
+  }
+
+  const handleRemoveSource = async (source: MarketSourceItem): Promise<void> => {
+    if (!user) return
+    if (
+      !window.confirm(
+        `移除市场 ${source.host}？\n其条目会从目录中移除，本机已安装的对应插件会一并清理。`
+      )
+    ) {
+      return
+    }
+    setSourceBusy(true)
+    try {
+      const result = await removeMarketSource(source.id)
+      // 服务端已软删安装关系；本机文件与 MCP 配置在这里清理。
+      for (const entry of result.removed ?? []) {
+        await window.nova?.plugins?.uninstall({
+          userId: user.userId,
+          pluginId: entry.pluginId,
+          name: entry.name,
+          kind: entry.kind
+        })
+      }
+      setSources((prev) => prev.filter((s) => s.id !== source.id))
+      showToast('info', `已移除市场 ${source.host}`)
+      await loadCatalog(tab)
+      const rows = await getInstalledPlugins().catch(() => [])
+      setInstalled(new Set(rows.filter((r) => r.status === 'installed').map((r) => r.pluginId)))
+    } catch (e) {
+      showToast('error', describeLoadError(e, '移除市场失败，请稍后重试'))
+    } finally {
+      setSourceBusy(false)
+    }
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* ── Header：返回 + 标题 + 搜索 + 分区页签 ──────────────────────── */}
@@ -220,20 +323,35 @@ export function PluginMarketPage(): JSX.Element {
             <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{activeTab.hint}</p>
           </div>
 
-          <div className="relative mt-1 w-[248px] shrink-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索技能、专家或 MCP 服务"
-              spellCheck={false}
+          <div className="mt-1 flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMarketPanelOpen((v) => !v)}
+              aria-expanded={marketPanelOpen}
               className={cn(
-                'h-9 w-full rounded-lg border border-border bg-surface-sunken pl-9 pr-3 text-[13px] text-foreground',
-                'placeholder:text-muted-foreground/70',
-                'outline-none transition-colors duration-fast ease-standard focus:border-border-strong focus:bg-card'
+                'inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[12px]',
+                'transition-colors duration-fast ease-standard hover:bg-accent/60',
+                marketPanelOpen ? 'bg-accent/60 text-foreground' : 'bg-card text-muted-foreground'
               )}
-            />
+            >
+              <Globe className="h-3.5 w-3.5" />
+              市场源
+            </button>
+            <div className="relative w-[248px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索技能、专家或 MCP 服务"
+                spellCheck={false}
+                className={cn(
+                  'h-9 w-full rounded-lg border border-border bg-surface-sunken pl-9 pr-3 text-[13px] text-foreground',
+                  'placeholder:text-muted-foreground/70',
+                  'outline-none transition-colors duration-fast ease-standard focus:border-border-strong focus:bg-card'
+                )}
+              />
+            </div>
           </div>
         </div>
 
@@ -244,6 +362,105 @@ export function PluginMarketPage(): JSX.Element {
           onChange={(value) => setTab(value as PluginType)}
         />
       </header>
+
+      {marketPanelOpen && (
+        <div className="mx-8 mt-4 rounded-xl border border-border bg-card p-4">
+          <div className="text-[13px] font-medium text-foreground">第三方市场源</div>
+          <div className="mt-0.5 text-[11px] leading-5 text-muted-foreground">
+            只接受 https 索引地址。目录内容由市场所有者提供，不受 Nova 官方审核；添加前请确认来源可信。
+          </div>
+
+          {user ? (
+            <>
+              <div className="mt-3 flex gap-2">
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  placeholder="https://example.com/marketplace/index.json"
+                  spellCheck={false}
+                  className={cn(
+                    'h-9 flex-1 rounded-lg border border-border bg-surface-sunken px-3 text-[12px] text-foreground',
+                    'placeholder:text-muted-foreground/70 outline-none focus:border-border-strong focus:bg-card'
+                  )}
+                />
+                <button
+                  type="button"
+                  onClick={openSourceConfirm}
+                  disabled={sourceBusy || !sourceUrl.trim()}
+                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-foreground px-3 text-[12px] font-medium text-background disabled:opacity-60"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加
+                </button>
+              </div>
+
+              {pendingSource && (
+                <div className="mt-3 rounded-lg border border-border bg-surface-sunken p-3 text-[12px] leading-5">
+                  <div className="text-foreground">
+                    将添加 <span className="font-semibold">{pendingSource.host}</span> 的市场索引。
+                  </div>
+                  <div className="mt-1 text-muted-foreground">
+                    该市场的内容不受 Nova 官方审核，安装的插件仍运行在本机隔离目录。
+                  </div>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void confirmAddSource()}
+                      disabled={sourceBusy}
+                      className="inline-flex h-7 items-center rounded-md bg-foreground px-2.5 text-[11px] font-medium text-background disabled:opacity-60"
+                    >
+                      {sourceBusy ? '添加中…' : '确认添加'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingSource(null)}
+                      disabled={sourceBusy}
+                      className="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-3 space-y-2">
+                {sources.length === 0 ? (
+                  <div className="text-[11px] text-muted-foreground">尚未添加任何市场源</div>
+                ) : (
+                  sources.map((source) => (
+                    <div
+                      key={source.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-[12px] text-foreground">
+                          {source.host}
+                          {source.owner ? ` · ${source.owner}` : ''}
+                        </div>
+                        <div className="truncate text-[10px] text-muted-foreground">
+                          {source.url} · {source.entryCount} 条
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveSource(source)}
+                        disabled={sourceBusy}
+                        title="移除该市场"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-60"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="mt-3 text-[11px] text-muted-foreground">登录后可添加市场源</div>
+          )}
+        </div>
+      )}
 
       {/* ── 卡片网格：整块独立滚动，页签与搜索框固定 ────────────────── */}
       <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-5">
@@ -307,6 +524,14 @@ export function PluginMarketPage(): JSX.Element {
                         {item.official && (
                           <span className="shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
                             官方
+                          </span>
+                        )}
+                        {item.source && item.source !== 'manual' && (
+                          <span
+                            className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                            title={`来源：${item.source}`}
+                          >
+                            {item.source === 'index' ? '索引' : item.source}
                           </span>
                         )}
                       </div>

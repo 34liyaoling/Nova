@@ -77,3 +77,39 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
     { headers: await deviceHeaders() }
   )
 }
+
+/** 当前账号已添加的第三方市场源（P4）。 */
+export interface MarketSourceItem {
+  id: number
+  url: string
+  host: string
+  owner: string
+  entryCount: number
+  createdAt: string | null
+}
+
+/** 移除市场后需要在客户端清理本机文件的条目。 */
+export interface RemovedMarketEntry {
+  pluginId: string
+  name: string
+  kind: PluginType
+}
+
+/** GET /api/plugins/markets */
+export async function getMarketSources(): Promise<MarketSourceItem[]> {
+  return apiGet<MarketSourceItem[]>(`${API_BASE_URL}/plugins/markets`)
+}
+
+/** POST /api/plugins/markets —— 服务端拉取并校验索引后保存快照。 */
+export async function addMarketSource(url: string): Promise<MarketSourceItem> {
+  return apiPost<MarketSourceItem>(`${API_BASE_URL}/plugins/markets`, { url })
+}
+
+/** DELETE /api/plugins/markets/{id} —— 返回需要清理的本机安装条目。 */
+export async function removeMarketSource(
+  id: number
+): Promise<{ removed: RemovedMarketEntry[] }> {
+  return apiDelete<{ removed: RemovedMarketEntry[] }>(
+    `${API_BASE_URL}/plugins/markets/${encodeURIComponent(String(id))}`
+  )
+}
