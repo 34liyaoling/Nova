@@ -2,7 +2,8 @@ import { app } from 'electron'
 import { createHash } from 'crypto'
 import { existsSync } from 'fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'path'
+import { isAbsolute, dirname, join, relative, resolve, sep } from 'path'
+import { pluginConfigFile } from '../paths/novaPaths'
 import { getDeviceId } from '../deviceId'
 import { mcpManager, defaultConfig, type McpServerConfig } from '../mcp/McpManager'
 import { extractSubdir } from './archive'
@@ -228,7 +229,9 @@ async function installMcp(
     }
   }
 
-  const configPath = join(app.getPath('userData'), 'mcp.json')
+  // 配置按租户存放：同机换账号互不可见，凭据不会串号。
+  const configPath = pluginConfigFile({ userId, deviceId: getDeviceId() })
+  await mkdir(dirname(configPath), { recursive: true })
   let config: { servers: Record<string, McpServerConfig> }
   try {
     config = JSON.parse(await readFile(configPath, 'utf-8')) as typeof config
@@ -326,7 +329,7 @@ export async function uninstallPlugin(
       }
     }
     if (kind === 'mcp') {
-      const configPath = join(app.getPath('userData'), 'mcp.json')
+      const configPath = pluginConfigFile({ userId, deviceId: getDeviceId() })
       try {
         const config = JSON.parse(await readFile(configPath, 'utf-8')) as {
           servers?: Record<string, McpServerConfig>

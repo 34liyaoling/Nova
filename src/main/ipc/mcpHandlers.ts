@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import { mcpManager } from '../mcp/McpManager'
+import { isValidTenant } from '../paths/novaPathRules'
 import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/types'
 
 // ---------------------------------------------------------------------------
@@ -12,6 +13,11 @@ export const MCP_CHANNELS = {
   STATUS: 'mcp:status',
   /** 取消某会话全部在途 MCP 调用（用户停止任务），返回取消数量。 */
   CANCEL_TOOLS: 'mcp:cancel-tools',
+  /**
+   * 租户切换：登录 / 切号 / 登出时由渲染层调用。
+   * 传 `{ userId, deviceId }` 加载该账号配置；传 null 表示未登录（停掉全部 server）。
+   */
+  RELOAD_ACCOUNT: 'mcp:reload-account',
   /** 主进程 → 渲染层：server 全部拉起后广播，渲染层收到后重新 listTools 刷新缓存。 */
   READY: 'mcp:ready'
 } as const
@@ -26,6 +32,15 @@ export function registerMcpHandlers(): void {
   ipcMain.handle(MCP_CHANNELS.LIST_TOOLS, (): McpToolInfo[] => mcpManager.listTools())
 
   ipcMain.handle(MCP_CHANNELS.STATUS, (): McpStatusInfo => mcpManager.statusInfo())
+
+  // 租户切换：两维都合法才加载；缺任一维一律按「未登录」处理（fail-closed）。
+  ipcMain.handle(
+    MCP_CHANNELS.RELOAD_ACCOUNT,
+    async (_event, input: unknown): Promise<McpStatusInfo> => {
+      const tenant = isValidTenant(input) ? { userId: input.userId, deviceId: input.deviceId } : null
+      return mcpManager.setTenant(tenant)
+    }
+  )
 
   ipcMain.handle(
     MCP_CHANNELS.CALL_TOOL,

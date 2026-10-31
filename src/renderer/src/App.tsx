@@ -82,6 +82,20 @@ function MainApp(): JSX.Element {
     void useAgentStore.getState().scan(userId ?? null)
   }, [isAuthenticated, userId])
 
+  // MCP 租户切换：登录 / 换号 / 登出都必须重挂 server。
+  // 不做这件事的话，上一个账号的 server（含其 env 凭据）会继续跑，
+  // 新账号看到的却是旧账号的配置——跨账号泄漏就是从这里开始的。
+  useEffect(() => {
+    if (!isAuthenticated || !userId) {
+      void window.nova?.mcp?.reloadAccount?.({ userId: null, deviceId: null })
+      return
+    }
+    void window.nova?.plugins
+      ?.getDeviceId()
+      .then((deviceId) => window.nova?.mcp?.reloadAccount?.({ userId, deviceId }))
+      .catch((e) => console.warn('[mcp] 租户切换失败：', e))
+  }, [isAuthenticated, userId])
+
   // MCP 工具发现：主进程异步拉起本地 server（如 windows-mcp），可能晚于本效应就绪，
   // 首次为空时按间隔重试几次；server 始终起不来则工具集退回「内置 + 前端固定工具」。
   // 有限重试兜不住「首次启动装依赖超过重试窗口」的情况（会整会话都拿不到 mcp__*），

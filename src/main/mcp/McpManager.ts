@@ -1,6 +1,8 @@
 import { app } from 'electron'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { join, resolve } from 'path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { dirname, join, resolve } from 'path'
+import { legacyMcpConfigPath, pluginConfigFile } from '../paths/novaPaths'
+import type { TenantContext } from '../paths/novaPathRules'
 import { homedir } from 'os'
 import { McpClient, type McpToolDef } from './McpClient'
 import {
@@ -263,6 +265,9 @@ export class McpManager {
   /** 重试退避的等待实现。抽成可替换只为让单测不必真的等 1.5s。 */
   private readonly sleep: (ms: number) => Promise<void>
 
+  /** 当前租户；null = 未登录（不加载任何 server、不读写任何账号配置）。 */
+  private tenant: TenantContext | null = null
+
   constructor(
     now: () => number = Date.now,
     sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -271,9 +276,10 @@ export class McpManager {
     this.sleep = sleep
   }
 
-  /** 配置文件路径：<userData>/mcp.json。 */
-  private configPath(): string {
-    return join(app.getPath('userData'), 'mcp.json')
+  /** 配置路径：`<userData>/config/<uid>/<device>/plugin-config.json`；无租户时返回 null。 */
+  private configPath(): string | null {
+    if (!this.tenant) return null
+    return pluginConfigFile(this.tenant)
   }
 
   /**
@@ -298,24 +304,31 @@ export class McpManager {
   }
 
   private loadConfig(): McpConfig {
+    const file = this.configPath()
+    // 无租户上下文（未登录）：不读取任何配置、不写盘。
+    if (!file) return { servers: {} }
     try {
-      // 首次运行：把默认配置**落盘**，让用户可直接编辑（而不是只藏在代码默认值里）。
-      if (!existsSync(this.configPath())) {
-        const def = defaultConfig()
-        try {
-          writeFileSync(this.configPath(), JSON.stringify(def, null, 2), 'utf-8')
-          console.log('[mcp] 已生成默认配置:', this.configPath())
-        } catch (e) {
-          console.warn('[mcp] 默认配置落盘失败（不影响本次使用）:', e)
+      if (!existsSync(file)) {
+        mkdirSync(dirname(file), { recursive: true })
+        // 首次登录：旧版整机配置优先继承（只复制、不删除，保留回滚空间）。
+        const legacy = legacyMcpConfigPath()
+        if (existsSync(legacy)) {
+          copyFileSync(legacy, file)
+          console.log('[mcp] 已把旧整机配置复制为账号配置（原文件保留）')
+        } else {
+          const def = defaultConfig()
+          writeFileSync(file, JSON.stringify(def, null, 2), 'utf-8')
+          console.log('[mcp] 已为当前账号生成默认配置')
+          return def
         }
-        return def
       }
-      const parsed = JSON.parse(readFileSync(this.configPath(), 'utf-8')) as McpConfig
-      if (!parsed?.servers || typeof parsed.servers !== 'object') return defaultConfig()
+      const parsed = JSON.parse(readFileSync(file, 'utf-8')) as McpConfig
+      // 本账号配置损坏：降级为空配置，不影响其它账号（fail-closed）。
+      if (!parsed?.servers || typeof parsed.servers !== 'object') return { servers: {} }
       return parsed
     } catch (e) {
-      console.warn('[mcp] 配置解析失败，改用默认配置:', e)
-      return defaultConfig()
+      console.warn('[mcp] 账号配置读取失败，本账号降级为空配置:', e)
+      return { servers: {} }
     }
   }
 
@@ -349,6 +362,11 @@ export class McpManager {
   /** 启动全部启用的 server，建立目录并生成工具；幂等，失败只降级。 */
   async start(): Promise<void> {
     if (this.status === 'starting' || this.status === 'ready') return
+    // 未登录：没有租户上下文，不启动任何 server。
+    if (!this.tenant) {
+      this.stop()
+      return
+    }
     this.status = 'starting'
     const config = this.loadConfig()
     this.route.clear()
@@ -432,6 +450,29 @@ export class McpManager {
    */
   async reload(): Promise<McpStatusInfo> {
     this.stop()
+    await this.start()
+    return this.statusInfo()
+  }
+
+  /**
+   * 切换租户（登录 / 切号 / 登出）。
+   *
+   * <p>`null` = 未登录：停掉全部 server 且不读取任何配置。相同租户不重复重载，
+   * 避免每次渲染层刷新都重启 server。</p>
+   */
+  async setTenant(next: TenantContext | null): Promise<McpStatusInfo> {
+    const same =
+      this.tenant !== null &&
+      next !== null &&
+      this.tenant.userId === next.userId &&
+      this.tenant.deviceId === next.deviceId
+    if (same) return this.statusInfo()
+    this.stop()
+    this.tenant = next
+    if (!next) {
+      this.publishTools([], 'stopped')
+      return this.statusInfo()
+    }
     await this.start()
     return this.statusInfo()
   }

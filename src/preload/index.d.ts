@@ -273,6 +273,8 @@ interface NovaAPI {
     status(): Promise<McpStatusInfo>
     /** 订阅服务就绪通知（就绪后应重新 listTools 刷新缓存），返回取消订阅函数。 */
     onReady(cb: (info: McpStatusInfo) => void): () => void
+    /** 租户切换：登录/切号/登出后调用；null = 未登录（停掉全部 server）。 */
+    reloadAccount(input: { userId: number | null; deviceId: string | null }): Promise<McpStatusInfo>
   }
   /**
    * 关窗确认订阅：主进程 intercept close 后询问渲染层。有活跃任务时弹确认

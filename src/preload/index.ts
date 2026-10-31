@@ -503,7 +503,17 @@ const nova = {
       return () => {
         ipcRenderer.removeListener('mcp:ready', listener)
       }
-    }
+    },
+    /**
+     * 租户切换：登录 / 切号 / 登出后调用。
+     *
+     * <p>传 `{ userId, deviceId }` 加载该账号的 MCP 配置；传 null 表示未登录
+     * （停掉全部 server，不读取任何账号配置）。</p>
+     */
+    reloadAccount: (input: {
+      userId: number | null
+      deviceId: string | null
+    }): Promise<McpStatusInfo> => ipcRenderer.invoke('mcp:reload-account', input)
   },
 
   // 关窗确认：主进程 intercept close 后询问渲染层（主进程无从知晓运行态）。
