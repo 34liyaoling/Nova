@@ -327,6 +327,8 @@ interface AppApi {
   openLogs(): Promise<string>
   /** 在系统文件管理器中打开指定目录，返回错误串（空串表示成功）。 */
   openPath(path: string): Promise<string>
+  /** 用系统浏览器打开外部链接（仅 https + 白名单域名）。 */
+  openExternal(url: string): Promise<{ ok: boolean; error?: string }>
   /** 关窗确认的放行信号：渲染层完成全部活跃回合的取消后调用。 */
   quit(): Promise<void>
   /** 关窗确认已接住：渲染层摆出确认框后调用，主进程据此撤掉 ACK 前的无响应兜底。 */

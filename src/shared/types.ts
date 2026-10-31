@@ -1258,6 +1258,12 @@ export interface PluginCatalogItem {
    * 或第三方市场域名（P4）。列表里用它标注来源。
    */
   source?: string
+  /** 发布者标识（P6）。 */
+  publisher?: string
+  /** 是否经过官方校验（仅展示，不代表安装授权）。 */
+  verified?: boolean
+  /** 生命周期：active | deprecated | removed（removed 不会出现在目录里）。 */
+  status?: 'active' | 'deprecated' | 'removed'
 }
 
 /** 安装关系（user × device）：GET /api/plugins/installed 与安装接口共用。 */

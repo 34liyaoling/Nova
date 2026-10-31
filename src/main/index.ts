@@ -27,6 +27,7 @@ import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerPluginHandlers } from './ipc/pluginHandlers'
 import { ensureDeviceLayout, binaryCacheRoot } from './paths/novaPaths'
 import { pruneBinaryCache } from './plugins/binaries'
+import { isAllowedExternalUrl } from './security/externalUrl'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
@@ -518,6 +519,20 @@ function registerAppHandlers(): void {
   // 在文件夹中打开日志。项目未单独设置日志路径（未调用 app.setAppLogsPath），
   // 因此回退到用户数据目录 —— 日志、缓存与配置均在其下，打开它是安全且始终存在的。
   ipcMain.handle('app:open-logs', () => shell.openPath(app.getPath('userData')))
+
+  // 打开外部链接：只放行 https + 白名单（归档域名与官方文档/站点）。
+  // 白名单外的地址一律拒绝，避免把主进程当作任意协议/任意站点的跳板。
+  ipcMain.handle('shell:open-external', async (_event, raw: unknown) => {
+    if (!isAllowedExternalUrl(raw)) {
+      return { ok: false, error: '不允许打开该链接' }
+    }
+    try {
+      await shell.openExternal(String(raw).trim())
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) }
+    }
+  })
 
   // 在系统文件管理器中打开指定目录（侧栏分组菜单「打开文件位置」）。
   // shell.openPath 返回空串表示成功，否则是系统给的错误描述，原样回传给渲染层提示。

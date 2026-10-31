@@ -51,6 +51,10 @@ export function PluginMarketPage(): JSX.Element {
   const [query, setQuery] = useState('')
   const [catalog, setCatalog] = useState<PluginCatalogItem[]>([])
   const [installed, setInstalled] = useState<Set<string>>(() => new Set())
+  const [installedVersions, setInstalledVersions] = useState<Map<string, string>>(
+    () => new Map()
+  )
+  const [pendingMcp, setPendingMcp] = useState<PluginCatalogItem | null>(null)
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
   const [marketPanelOpen, setMarketPanelOpen] = useState(false)
   const [sources, setSources] = useState<MarketSourceItem[]>([])
@@ -83,6 +87,7 @@ export function PluginMarketPage(): JSX.Element {
     const userId = user?.userId
     if (!userId) {
       setInstalled(new Set())
+      setInstalledVersions(new Map())
       return
     }
     let alive = true
@@ -91,6 +96,7 @@ export function PluginMarketPage(): JSX.Element {
         if (!alive) return
         const active = rows.filter((r) => r.status === 'installed')
         setInstalled(new Set(active.map((r) => r.pluginId)))
+        setInstalledVersions(new Map(active.map((r) => [r.pluginId, r.version])))
         // DB 是权威：用服务端列表修复本机 installed-plugins.json（非权威索引）。
         void window.nova?.plugins
           ?.syncIndex?.({
@@ -154,6 +160,49 @@ export function PluginMarketPage(): JSX.Element {
     }
   }
 
+  /** 真正的安装链路（已被 MCP 确认框与普通安装复用）。 */
+  const installCatalogItem = async (item: PluginCatalogItem): Promise<void> => {
+    if (!user) throw new Error('请先登录后再安装插件')
+    const bridge = window.nova?.plugins
+    const detail = await getPluginDetail(item.id)
+    if (bridge) {
+      const local = await bridge.install({
+        userId: user.userId,
+        pluginId: item.id,
+        version: item.version,
+        name: item.name,
+        manifest: detail.manifest
+      })
+      if (!local.ok) throw new Error(local.error || '安装失败')
+      if (local.error) {
+        // 配置已写但 server 未启动：如实提示，不当作成功。
+        showToast('warning', local.error)
+      }
+    }
+    // 落库（user × device）。失败则回滚本机文件，保持两端口径一致。
+    try {
+      await installPlugin(item.id)
+    } catch (e) {
+      if (bridge) {
+        await bridge.uninstall({
+          userId: user.userId,
+          pluginId: item.id,
+          name: item.name,
+          kind: item.type
+        })
+      }
+      throw e
+    }
+    setInstalled((prev) => new Set(prev).add(item.id))
+    setInstalledVersions((prev) => {
+      const next = new Map(prev)
+      next.set(item.id, item.version)
+      return next
+    })
+    await refreshLoader(item.type)
+    showToast('success', `已添加 ${item.displayName}`)
+  }
+
   const handleToggle = async (item: PluginCatalogItem): Promise<void> => {
     if (!user) {
       showToast('info', '请先登录后再安装插件')
@@ -162,14 +211,19 @@ export function PluginMarketPage(): JSX.Element {
     if (busyIds.has(item.id)) return
 
     const added = installed.has(item.id)
+    // MCP 会启动本地进程：安装前必须展示发布者与来源并二次确认（P6）。
+    if (!added && item.type === 'mcp') {
+      setPendingMcp(item)
+      return
+    }
+
     setBusyIds((prev) => new Set(prev).add(item.id))
-    const bridge = window.nova?.plugins
     try {
       if (added) {
         // 先落库（权威状态），再清本机文件/配置；本机清理失败只提示，不回滚状态。
         await uninstallPlugin(item.id)
-        if (bridge) {
-          const local = await bridge.uninstall({
+        if (window.nova?.plugins) {
+          const local = await window.nova.plugins.uninstall({
             userId: user.userId,
             pluginId: item.id,
             name: item.name,
@@ -184,43 +238,15 @@ export function PluginMarketPage(): JSX.Element {
           next.delete(item.id)
           return next
         })
+        setInstalledVersions((prev) => {
+          const next = new Map(prev)
+          next.delete(item.id)
+          return next
+        })
         await refreshLoader(item.type)
         showToast('info', `已移除 ${item.displayName}`)
       } else {
-        // 1) 取清单（下载地址 / 启动命令）
-        const detail = await getPluginDetail(item.id)
-        // 2) 本机下载 → 校验 → 落盘（技能复制到隔离目录、MCP 写配置并重载）
-        if (bridge) {
-          const local = await bridge.install({
-            userId: user.userId,
-            pluginId: item.id,
-            version: item.version,
-            name: item.name,
-            manifest: detail.manifest
-          })
-          if (!local.ok) throw new Error(local.error || '安装失败')
-          if (local.error) {
-            // 配置已写但 server 未启动：如实提示，不当作成功。
-            showToast('warning', local.error)
-          }
-        }
-        // 3) 落库（user × device）。失败则回滚本机文件，保持两端口径一致。
-        try {
-          await installPlugin(item.id)
-        } catch (e) {
-          if (bridge) {
-            await bridge.uninstall({
-              userId: user.userId,
-              pluginId: item.id,
-              name: item.name,
-              kind: item.type
-            })
-          }
-          throw e
-        }
-        setInstalled((prev) => new Set(prev).add(item.id))
-        await refreshLoader(item.type)
-        showToast('success', `已添加 ${item.displayName}`)
+        await installCatalogItem(item)
       }
     } catch (e) {
       showToast(
@@ -233,6 +259,34 @@ export function PluginMarketPage(): JSX.Element {
         next.delete(item.id)
         return next
       })
+    }
+  }
+
+  /** MCP 确认框的「确认安装」。 */
+  const confirmInstallMcp = async (): Promise<void> => {
+    const item = pendingMcp
+    if (!item) return
+    setPendingMcp(null)
+    setBusyIds((prev) => new Set(prev).add(item.id))
+    try {
+      await installCatalogItem(item)
+    } catch (e) {
+      showToast('error', describeLoadError(e, '添加失败，请稍后重试'))
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }
+
+  /** 打开来源仓库（主进程只放行 https + 白名单）。 */
+  const openSource = async (url?: string): Promise<void> => {
+    if (!url) return
+    const res = await window.nova?.app?.openExternal?.(url)
+    if (!res || !res.ok) {
+      showToast('error', res?.error ?? '无法打开该链接')
     }
   }
 
@@ -295,7 +349,9 @@ export function PluginMarketPage(): JSX.Element {
       showToast('info', `已移除市场 ${source.host}`)
       await loadCatalog(tab)
       const rows = await getInstalledPlugins().catch(() => [])
-      setInstalled(new Set(rows.filter((r) => r.status === 'installed').map((r) => r.pluginId)))
+      const active = rows.filter((r) => r.status === 'installed')
+      setInstalled(new Set(active.map((r) => r.pluginId)))
+      setInstalledVersions(new Map(active.map((r) => [r.pluginId, r.version])))
     } catch (e) {
       showToast('error', describeLoadError(e, '移除市场失败，请稍后重试'))
     } finally {
@@ -462,6 +518,56 @@ export function PluginMarketPage(): JSX.Element {
         </div>
       )}
 
+      {/* MCP 安装前确认：会启动本地进程，必须展示发布者与来源。 */}
+      {pendingMcp && (
+        <div className="mx-8 mt-4 rounded-xl border border-border bg-card p-4">
+          <div className="text-[13px] font-medium text-foreground">
+            安装 MCP：{pendingMcp.displayName}
+          </div>
+          <div className="mt-1 text-[12px] leading-5 text-muted-foreground">
+            这是一个本地 MCP server，安装后会在你的电脑上启动一个进程并暴露工具给模型。
+          </div>
+          <div className="mt-2 space-y-1 text-[12px]">
+            <div>
+              发布者：<span className="text-foreground">{pendingMcp.publisher || pendingMcp.author || '未声明'}</span>
+              {pendingMcp.verified ? ' · 已校验' : ' · 未校验'}
+            </div>
+            <div>
+              来源：
+              <span className="text-foreground">
+                {pendingMcp.source === 'index'
+                  ? '官方索引'
+                  : pendingMcp.source && pendingMcp.source !== 'manual'
+                    ? pendingMcp.source
+                    : 'Nova 目录'}
+              </span>
+            </div>
+            {pendingMcp.sourceRepo && (
+              <div className="truncate">
+                仓库：<span className="text-foreground">{pendingMcp.sourceRepo}</span>
+              </div>
+            )}
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => void confirmInstallMcp()}
+              disabled={busyIds.has(pendingMcp.id)}
+              className="inline-flex h-8 items-center rounded-md bg-foreground px-3 text-[12px] font-medium text-background disabled:opacity-60"
+            >
+              确认安装
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingMcp(null)}
+              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-[12px] text-muted-foreground hover:text-foreground"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ── 卡片网格：整块独立滚动，页签与搜索框固定 ────────────────── */}
       <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-5">
         <div className="mb-3 flex items-center justify-between text-[11px] text-muted-foreground">
@@ -503,6 +609,8 @@ export function PluginMarketPage(): JSX.Element {
               const Icon = iconFor(item.id, item.type)
               const added = installed.has(item.id)
               const busy = busyIds.has(item.id)
+              const installedVersion = installedVersions.get(item.id)
+              const outdated = added && !!installedVersion && installedVersion !== item.version
               return (
                 <article
                   key={item.id}
@@ -534,13 +642,34 @@ export function PluginMarketPage(): JSX.Element {
                             {item.source === 'index' ? '索引' : item.source}
                           </span>
                         )}
+                        {item.status === 'deprecated' && (
+                          <span
+                            className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-400"
+                            title="该插件已停止维护，仍可安装但不再更新"
+                          >
+                            已弃用
+                          </span>
+                        )}
+                        {outdated && (
+                          <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-400">
+                            可更新
+                          </span>
+                        )}
                       </div>
-                      <div
-                        className="mt-0.5 truncate text-[11px] text-muted-foreground"
-                        title={item.sourceRepo ? `来源：${item.sourceRepo}` : undefined}
-                      >
-                        {item.author}
-                        {item.license ? ` · ${item.license}` : ''}
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span className="min-w-0 truncate">
+                          {item.author}
+                          {item.license ? ` · ${item.license}` : ''}
+                        </span>
+                        {item.sourceRepo && (
+                          <button
+                            type="button"
+                            onClick={() => void openSource(item.sourceRepo)}
+                            className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
+                          >
+                            来源
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -576,8 +705,8 @@ export function PluginMarketPage(): JSX.Element {
                         '处理中…'
                       ) : (
                         <>
-                          {added && <Check className="h-3 w-3" />}
-                          {added ? '已添加' : '添加'}
+                          {added && !outdated && <Check className="h-3 w-3" />}
+                          {outdated ? '更新' : added ? '已添加' : '添加'}
                         </>
                       )}
                     </button>

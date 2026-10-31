@@ -14,6 +14,7 @@ import { loadTenantConfig, mcpManager, saveTenantConfig } from '../mcp/McpManage
 import { extractSubdir } from './archive'
 import { discardPrevious, swapDirectory } from './atomicSwap'
 import { forgetInstalled, recordInstalled } from './installIndex'
+import { isAllowedArchiveHost } from '../security/externalUrl'
 import type { PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /**
@@ -27,13 +28,6 @@ import type { PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /** 归档大小上限，防被清单里的超大文件拖死。 */
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-/**
- * 只允许 https 的归档来源。
- *
- * <p>内容完整性由清单里的 sha256 与大小双重钉死（{@link ensureArchive}），所以宿主白名单
- * 只作为"别从奇怪来源拉数据"的第二道闸：GitHub 归档 + 清单显式声明的自家 CDN。</p>
- */
-const ARCHIVE_HOSTS = new Set(['codeload.github.com', 'github.com'])
 /** MCP 允许的启动命令（市场条目只收这两个；本机自定义命令不走这里）。 */
 const MCP_COMMANDS = new Set(['npx', 'uvx'])
 
@@ -61,13 +55,20 @@ function ensureInside(base: string, target: string): string {
   return abs
 }
 
+/**
+ * 只允许 https 的归档来源。
+ *
+ * <p>内容完整性由清单里的 sha256 与大小双重钉死（{@link ensureArchive}），所以宿主白名单
+ * 只作为"别从奇怪来源拉数据"的第二道闸：GitHub 归档 + 清单显式声明的自家 CDN。
+ * 白名单与「打开外部链接」共用 {@link ARCHIVE_HOSTS}，避免两处漂移。</p>
+ */
 function assertHttpsArchive(url: unknown, extraHosts: string[] = []): string {
   if (typeof url !== 'string' || !url) throw new Error('缺少下载地址')
   const parsed = new URL(url)
   if (parsed.protocol !== 'https:') throw new Error('下载地址必须是 https')
-  const allowed = new Set(ARCHIVE_HOSTS)
-  for (const host of extraHosts) allowed.add(host)
-  if (!allowed.has(parsed.hostname)) throw new Error(`不允许的下载域名：${parsed.hostname}`)
+  if (!isAllowedArchiveHost(parsed.hostname, extraHosts)) {
+    throw new Error(`不允许的下载域名：${parsed.hostname}`)
+  }
   return url
 }
 

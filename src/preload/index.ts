@@ -629,7 +629,10 @@ const nova = {
     /** 关窗确认被用户取消：主进程据此撤掉本次关闭与兜底定时器。 */
     cancelQuit: (): Promise<void> => ipcRenderer.invoke('app:cancel-quit'),
     /** 取应用版本号。 */
-    getVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version')
+    getVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
+    /** 用系统浏览器打开外部链接（主进程只放行 https + 白名单）。 */
+    openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('shell:open-external', url)
   },
 
   // 插件市场：设备标识 + 本机隔离目录。
