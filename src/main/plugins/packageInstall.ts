@@ -25,7 +25,7 @@ export interface PackageInstallOptions {
   packageRoot: string
   manifest: NovaPackageManifest
   /** 账号 × 设备的市场技能根（`~/.nova/plugins/<uid>/<device>/skills`）。 */
-  skillsDir: string
+  skillsDir?: string
   /** 把包内声明的 MCP server 合并进账号配置（并热重载）。 */
   mergeMcpServers: (servers: Record<string, unknown>) => Promise<void>
   /** 全局二进制缓存根（`~/.nova/cache/bin`）；给出才会按平台下载并写指针。 */
@@ -98,6 +98,11 @@ export async function installPackageComponents(
       const src = ensureInside(opts.packageRoot, skill.path)
       if (!existsSync(join(src, 'SKILL.md'))) throw new Error(`技能缺少 SKILL.md：${skill.path}`)
 
+      if (!opts.skillsDir) {
+        // 包级布局（spec P3）：`skills/` 保持原位，由 P1 的扫描根（含包内 skills/）直接读。
+        installedSkills.push(skill.name)
+        continue
+      }
       const target = ensureInside(opts.skillsDir, skill.name)
       const temp = join(opts.skillsDir, `.${skill.name}.pkg-${Date.now()}`)
       await rm(temp, { recursive: true, force: true })

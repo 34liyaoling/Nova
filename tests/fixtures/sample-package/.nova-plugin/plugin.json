@@ -5,6 +5,8 @@
   "publisher": "nova-samples",
   "version": "1.0.0",
   "license": "MIT",
+  "author": "Nova Samples",
+  "keywords": ["sample", "validation"],
   "description": {
     "zh-CN": "仅用于校验测试的样例包，不上架",
     "en": "Validation fixture only, not published"
@@ -17,6 +19,7 @@
   "interface": {
     "displayName": { "zh-CN": "样例包", "en": "Sample Package" },
     "categories": ["productivity"],
-    "capabilities": ["skills", "mcp"]
+    "capabilities": ["skills", "mcp"],
+    "privacy": ["仅用于本地校验，不上传任何数据"]
   }
 }

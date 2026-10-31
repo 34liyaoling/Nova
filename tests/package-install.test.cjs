@@ -26,6 +26,7 @@ const pkg = load('src/main/plugins/packageInstall.ts', {
   './packageSpec': spec,
   './binaries': binaries
 })
+const sources = load('src/main/plugins/skillSources.ts', { fs, path })
 
 function fixture() {
   const root = path.resolve(__dirname, 'fixtures', 'sample-package')
@@ -78,6 +79,31 @@ test('非法清单直接失败（缺 license），不落任何技能', async () 
     assert.equal(outcome.ok, false)
     assert.ok(outcome.error.includes('license'))
     assert.equal(fs.readdirSync(skillsDir).length, 0)
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test('包级布局原地安装：skills/ 不复制，扫描根能直接发现两个技能', async () => {
+  const { root, manifest } = fixture()
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-pkg-install-'))
+  const tenantRoot = path.join(work, 'plugins', '2', 'device')
+  const packageRoot = path.join(tenantRoot, 'acme', 'sample', '1.0.0')
+  try {
+    fs.cpSync(root, packageRoot, { recursive: true })
+    const outcome = await pkg.installPackageComponents({
+      packageRoot,
+      manifest,
+      mergeMcpServers: async () => undefined
+    })
+    assert.equal(outcome.ok, true)
+    assert.deepEqual(outcome.skills, ['alpha', 'beta'])
+
+    // 技能保持原位：扫描根（tenantRoot → publisher/name/version/skills）能发现两个技能。
+    const roots = sources.listPluginSkillRoots(tenantRoot)
+    assert.ok(roots.includes(path.join(packageRoot, 'skills')))
+    assert.equal(fs.existsSync(path.join(packageRoot, 'skills', 'alpha', 'SKILL.md')), true)
+    assert.equal(fs.existsSync(path.join(packageRoot, 'skills', 'beta', 'SKILL.md')), true)
   } finally {
     fs.rmSync(work, { recursive: true, force: true })
   }

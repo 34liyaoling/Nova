@@ -3,6 +3,7 @@ import { existsSync } from 'fs'
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import {
+  binaryCacheRoot,
   installedPluginsFile,
   legacyMarketCacheRoot,
   legacyPluginRoot,
@@ -13,6 +14,7 @@ import { getDeviceId } from '../deviceId'
 import { loadTenantConfig, mcpManager, saveTenantConfig } from '../mcp/McpManager'
 import { extractSubdir } from './archive'
 import { discardPrevious, swapDirectory } from './atomicSwap'
+import { pruneBinaryCache } from './binaries'
 import { forgetInstalled, recordInstalled } from './installIndex'
 import { isAllowedArchiveHost } from '../security/externalUrl'
 import type { PluginInstallResult, PluginManifest } from '../../shared/types'
@@ -385,6 +387,8 @@ export async function uninstallPlugin(
     await forgetInstalled(installedPluginsFile({ userId, deviceId: getDeviceId() }), pluginId).catch(
       (e) => console.warn('[plugins] 本机安装索引清理失败:', e)
     )
+    // 卸载后触发一次 LRU：被删插件的二进制指针已不存在，缓存可按使用情况回收。
+    void pruneBinaryCache(binaryCacheRoot(), { maxEntries: 64 }).catch(() => undefined)
     return { ok: true }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }

@@ -56,6 +56,10 @@ export function PluginMarketPage(): JSX.Element {
     () => new Map()
   )
   const [pendingMcp, setPendingMcp] = useState<PluginCatalogItem | null>(null)
+  const [removedInstalled, setRemovedInstalled] = useState<
+    Array<{ pluginId: string; name: string; type?: PluginType; displayName?: string }>
+  >([])
+  const [cleanupBusy, setCleanupBusy] = useState(false)
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
   const [marketPanelOpen, setMarketPanelOpen] = useState(false)
   const [sources, setSources] = useState<MarketSourceItem[]>([])
@@ -89,6 +93,7 @@ export function PluginMarketPage(): JSX.Element {
     if (!userId) {
       setInstalled(new Set())
       setInstalledVersions(new Map())
+      setRemovedInstalled([])
       return
     }
     let alive = true
@@ -98,6 +103,16 @@ export function PluginMarketPage(): JSX.Element {
         const active = rows.filter((r) => r.status === 'installed')
         setInstalled(new Set(active.map((r) => r.pluginId)))
         setInstalledVersions(new Map(active.map((r) => [r.pluginId, r.version])))
+        setRemovedInstalled(
+          active
+            .filter((r) => r.lifecycle === 'removed')
+            .map((r) => ({
+              pluginId: r.pluginId,
+              name: r.name ?? r.pluginId,
+              type: r.type,
+              displayName: r.displayName
+            }))
+        )
         // DB 是权威：用服务端列表修复本机 installed-plugins.json（非权威索引）。
         void window.nova?.plugins
           ?.syncIndex?.({
@@ -293,6 +308,45 @@ export function PluginMarketPage(): JSX.Element {
     }
   }
 
+  /** 清理「已被下架但仍安装」的插件：先服务端软删，再清本机文件。 */
+  const cleanupRemovedInstalled = async (): Promise<void> => {
+    if (!user || removedInstalled.length === 0 || cleanupBusy) return
+    setCleanupBusy(true)
+    const ids = removedInstalled.map((e) => e.pluginId)
+    try {
+      for (const entry of removedInstalled) {
+        await uninstallPlugin(entry.pluginId)
+        if (entry.type) {
+          await window.nova?.plugins?.uninstall({
+            userId: user.userId,
+            pluginId: entry.pluginId,
+            name: entry.name,
+            kind: entry.type
+          })
+        }
+      }
+      setInstalled((prev) => {
+        const next = new Set(prev)
+        ids.forEach((id) => next.delete(id))
+        return next
+      })
+      setInstalledVersions((prev) => {
+        const next = new Map(prev)
+        ids.forEach((id) => next.delete(id))
+        return next
+      })
+      setRemovedInstalled([])
+      await useSkillStore.getState().scan(projectPath, user.userId)
+      await useAgentStore.getState().scan(user.userId)
+      await loadMcpTools()
+      showToast('success', `已清理 ${ids.length} 个已下架插件`)
+    } catch (e) {
+      showToast('error', describeLoadError(e, '清理已下架插件失败，请稍后重试'))
+    } finally {
+      setCleanupBusy(false)
+    }
+  }
+
   /** 打开来源仓库（主进程只放行 https + 白名单）。 */
   const openSource = async (url?: string): Promise<void> => {
     if (!url) return
@@ -430,6 +484,30 @@ export function PluginMarketPage(): JSX.Element {
           onChange={(value) => setTab(value as PluginType)}
         />
       </header>
+
+      {removedInstalled.length > 0 && (
+        <div className="mx-8 mt-4 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+          <div className="text-[12px] leading-5 text-foreground">
+            有 {removedInstalled.length} 个已安装插件已被下架：
+            {removedInstalled
+              .map((e) => e.displayName || e.name)
+              .slice(0, 4)
+              .join('、')}
+            {removedInstalled.length > 4 ? ' 等' : ''}
+          </div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            它们不会再更新，建议清理本机文件与配置。
+          </div>
+          <button
+            type="button"
+            onClick={() => void cleanupRemovedInstalled()}
+            disabled={cleanupBusy}
+            className="mt-2 inline-flex h-7 items-center rounded-md border border-border bg-card px-2.5 text-[11px] text-foreground hover:bg-accent disabled:opacity-60"
+          >
+            {cleanupBusy ? '清理中…' : '一键清理'}
+          </button>
+        </div>
+      )}
 
       {marketPanelOpen && (
         <div className="mx-8 mt-4 rounded-xl border border-border bg-card p-4">

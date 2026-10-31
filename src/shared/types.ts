@@ -1271,6 +1271,11 @@ export interface PluginInstallItem {
   pluginId: string
   version: string
   status: 'installed' | 'uninstalled'
+  /** 目录里的名称/类型/生命周期（用于「已下架」提示与清理，P6）。 */
+  type?: PluginType
+  name?: string
+  displayName?: string
+  lifecycle?: 'active' | 'deprecated' | 'removed'
 }
 
 /** 主进程隔离目录操作结果。 */

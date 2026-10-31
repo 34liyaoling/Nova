@@ -29,6 +29,7 @@ const novaPaths = {
   legacyPluginConfigFile: ({ userId, deviceId }) =>
     path.join(root, 'legacy-config', String(userId), deviceId, 'plugin-config.json'),
   marketCacheRoot: () => path.join(root, 'cache', 'market'),
+  binaryCacheRoot: () => path.join(root, 'cache', 'bin'),
   legacyMarketCacheRoot: () => path.join(root, 'legacy-cache'),
   legacyMcpConfigPath: () => path.join(root, 'mcp.json')
 }
@@ -60,6 +61,12 @@ const installer = load('src/main/plugins/installer.ts', {
     'adm-zip': { __esModule: true, default: require('adm-zip') }
   }),
   './atomicSwap': load('src/main/plugins/atomicSwap.ts', { fs, 'fs/promises': fsp, path }),
+  './binaries': load('src/main/plugins/binaries.ts', {
+    crypto: require('node:crypto'),
+    fs,
+    'fs/promises': fsp,
+    path
+  }),
   './installIndex': load('src/main/plugins/installIndex.ts', {
     fs,
     'fs/promises': fsp,
@@ -95,6 +102,36 @@ test('真实归档：下载 → 校验 → 解压 → 落盘 → 索引 → 卸�
 
   const after = JSON.parse(fs.readFileSync(novaPaths.installedPluginsFile({ userId: USER, deviceId: DEVICE }), 'utf-8'))
   assert.equal('skill.docx' in after.plugins, false)
+})
+
+test('全局回归：46MB 整仓技能（video-shotcraft）仍可安装', { skip: !NETWORK }, async () => {
+  const manifest = {
+    kind: 'skill',
+    archiveUrl:
+      'https://codeload.github.com/Vincentwei1021/video-shotcraft/zip/1266a3ec4831289c4d893d42dd5102723658039a',
+    archiveSha256: '576d7fd06fd9b586cb0dec134e05381a7710e95945386969b9d74185370e5fa2',
+    archiveSize: 48300535,
+    path: ''
+  }
+  const installed = await installer.installPlugin(
+    USER,
+    'skill.video-shotcraft',
+    '2026.10',
+    'video-shotcraft',
+    manifest
+  )
+  assert.equal(installed.ok, true, installed.error)
+
+  const skillsDir = path.join(novaPaths.pluginRoot({ userId: USER, deviceId: DEVICE }), 'skills')
+  assert.equal(fs.existsSync(path.join(skillsDir, 'video-shotcraft', 'SKILL.md')), true)
+
+  const removed = await installer.uninstallPlugin(
+    USER,
+    'skill.video-shotcraft',
+    'video-shotcraft',
+    'skill'
+  )
+  assert.equal(removed.ok, true, removed.error)
 })
 
 test.after(() => {

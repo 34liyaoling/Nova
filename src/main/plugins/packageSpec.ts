@@ -66,6 +66,8 @@ export interface PackageInterface {
   categories?: string[]
   /** 能力标签（展示用，不参与权限判定），最多 12 个。 */
   capabilities?: string[]
+  /** 隐私说明（采集了什么、回传到哪里），最多 4 条。 */
+  privacy?: I18nText[]
 }
 
 export interface NovaPackageManifest {
@@ -74,10 +76,14 @@ export interface NovaPackageManifest {
   name: string
   /** 发布者/组织标识，展示来源用。 */
   publisher: string
+  /** 维护方展示名（可缺省，缺省展示 publisher）。 */
+  author?: string
   version: string
   /** SPDX 许可证标识，必填。 */
   license: string
   description?: I18nText
+  /** 检索关键词（最多 8 个）。 */
+  keywords?: string[]
   interface?: PackageInterface
   skills?: PackageSkillRef[]
   mcp?: PackageMcpRef[]
@@ -144,6 +150,20 @@ export function validatePackageManifest(raw: unknown): ValidationResult {
   }
   if (m.description !== undefined && !isI18n(m.description)) {
     push('description', '必须是字符串或非空 i18n 对象')
+  }
+  if (m.author !== undefined && (typeof m.author !== 'string' || m.author.length > 64)) {
+    push('author', '给出时必须是 ≤64 的字符串')
+  }
+  if (m.keywords !== undefined) {
+    if (!Array.isArray(m.keywords) || m.keywords.length === 0 || m.keywords.length > 8) {
+      push('keywords', '给出时必须是 1–8 个关键词')
+    } else {
+      m.keywords.forEach((k, i) => {
+        if (typeof k !== 'string' || !k.trim() || k.length > 32) {
+          push(`keywords[${i}]`, '必须是非空且 ≤32 的字符串')
+        }
+      })
+    }
   }
 
   if (m.skills !== undefined) {
@@ -271,6 +291,15 @@ export function validatePackageManifest(raw: unknown): ValidationResult {
         list.forEach((item, i) => {
           if (typeof item !== 'string' || !item.trim()) push(`interface.${key}[${i}]`, '必须是非空字符串')
         })
+      }
+      if (ui.privacy !== undefined) {
+        if (!Array.isArray(ui.privacy) || ui.privacy.length === 0 || ui.privacy.length > 4) {
+          push('interface.privacy', '给出时必须是 1–4 条隐私说明')
+        } else {
+          ui.privacy.forEach((item, i) => {
+            if (!isI18n(item)) push(`interface.privacy[${i}]`, '必须是字符串或非空 i18n 对象')
+          })
+        }
       }
     }
   }

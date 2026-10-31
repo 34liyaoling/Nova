@@ -95,6 +95,34 @@ test('binaries：https、sha256、platform/arch 与去重', () => {
   )
 })
 
+test('author / keywords / privacy 字段校验', () => {
+  assert.deepEqual(
+    spec.validatePackageManifest({
+      ...base,
+      author: 'Nova Samples',
+      keywords: ['sample', 'validation'],
+      interface: { privacy: ['不上传数据'] }
+    }).issues,
+    []
+  )
+  assert.ok(
+    spec.validatePackageManifest({ ...base, author: 'x'.repeat(65) }).issues.some(
+      (i) => i.field === 'author'
+    )
+  )
+  assert.ok(
+    spec.validatePackageManifest({ ...base, keywords: new Array(9).fill('k') }).issues.some(
+      (i) => i.field === 'keywords'
+    )
+  )
+  assert.ok(
+    spec.validatePackageManifest({
+      ...base,
+      interface: { privacy: new Array(5).fill('p') }
+    }).issues.some((i) => i.field === 'interface.privacy')
+  )
+})
+
 test('i18n 字段与 interface 截图数量受限', () => {
   assert.equal(
     spec.validatePackageManifest({ ...base, description: 'ok' }).ok,
