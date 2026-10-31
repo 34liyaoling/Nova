@@ -11,7 +11,6 @@ import {
   Globe,
   LayoutTemplate,
   ListOrdered,
-  MessageSquare,
   PlugZap,
   Presentation,
   Table2,
@@ -52,8 +51,7 @@ const PLUGIN_ICONS: Record<string, LucideIcon> = {
   'mcp.fetch': Globe,
   'mcp.memory': Brain,
   'mcp.sequential-thinking': ListOrdered,
-  'mcp.time': Clock,
-  'mcp.qqbot': MessageSquare
+  'mcp.time': Clock
 }
 
 /** 目录里新增了前端还没画图标的条目时，按类型给一个中性图标。 */

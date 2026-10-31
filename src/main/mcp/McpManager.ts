@@ -30,7 +30,7 @@ export interface McpServerConfig {
   /**
    * 追加给子进程的环境变量（与父进程环境合并，同名覆盖）。
    *
-   * <p>需要凭据的 MCP 插件（如 QQ 机器人要 AppID/AppSecret）靠这条通道注入：
+   * <p>需要凭据的 MCP 插件靠这条通道注入：
    * 以前 spawn 只继承 Electron 进程环境，用户无法为自己的插件填密钥。</p>
    */
   env?: Record<string, string>
@@ -50,7 +50,7 @@ export interface McpServerConfig {
    * 允许「无路径类参数」的只读工具也直出。
    *
    * <p>默认 false（fail-closed）：免审批的前提是「只读 **且** 可施加沙箱根约束」，
-   * 文件系统类的 server 必须声明路径参数才能直出。非文件系统类（QQ / 邮件 / 日历等）
+   * 文件系统类的 server 必须声明路径参数才能直出。非文件系统类（邮件 / 日历等）
    * 根本不碰本地路径，根约束无从谈起，需要在这里显式开门；开门后仍受
    * {@link readOnlyTools} 名单与写类名字护栏约束。</p>
    */
@@ -334,7 +334,7 @@ export class McpManager {
       {
         callTimeoutMs: cfg.callTimeoutMs,
         maxConcurrent: cfg.maxConcurrent,
-        // 凭据类插件（QQ 机器人）的 AppID/AppSecret 由此注入子进程。
+        // 凭据类插件的密钥由此注入子进程。
         env: cfg.env,
         // 超时后客户端已自行杀掉进程树，这里负责把它重建回来，
         // 使下一次调用面对的是一个干净的 server，而不是半死进程。
@@ -698,7 +698,7 @@ export class McpManager {
         // "免审批"的前提是「只读 **且** 可受根约束」：没有路径类参数就无法约束
         // （会落回 server 自己的默认根），因此不直出。fail-closed，不放任。
         //
-        // 例外只对**非文件系统**的只读服务开（如 QQ 消息读取）：它们根本不碰本地路径，
+        // 例外只对**非文件系统**的只读服务开（如消息读取）：它们根本不碰本地路径，
         // 根约束无从谈起，必须由配置显式开门（exposeReadOnlyWithoutPath），
         // 默认仍是 fail-closed。
         console.warn(`[mcp:${server}] ${d.name} 无路径类参数，无法施加沙箱根约束，不列入直出`)

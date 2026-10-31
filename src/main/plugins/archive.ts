@@ -35,7 +35,7 @@ export function extractSubdir(
     const full = entry.entryName.replace(/\\/g, '/')
     // 三种归档布局都要支持：
     // ① GitHub 归档自带一层根目录（`skills-<sha>/skills/docx/...`）→ 用 `/子目录/` 定位；
-    // ② 自建分发把子目录打在压缩包最外层（`qq-mcp/src/index.mjs`）→ 用前缀定位，
+    // ② 自建分发把子目录打在压缩包最外层（`mcp-server/src/index.mjs`）→ 用前缀定位，
     //    否则 indexOf 永远 -1，归档里明明有内容却抽出 0 个文件；
     // ③ 子目录为空 = 整仓安装 → 去掉归档自带的第一层根目录，其余原样保留。
     let rel: string | null

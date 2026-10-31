@@ -29,7 +29,6 @@ import type {
   PluginInstallResult,
   PluginManifest,
   PluginType,
-  QqBotConfigView,
   AgentScanResult,
   ActionProfile,
   DescribeActionResult,
@@ -181,19 +180,6 @@ const nova = {
   ): Promise<ToolExecutionResult> =>
     ipcRenderer.invoke('tool:list-directory', path, conversationId),
 
-  // ── QQ 机器人（BYO 凭据） ──────────────────────────────────────
-  /**
-   * QQ 机器人（BYO）凭据配置。
-   *
-   * <p>只写不读：返回值里没有明文 AppSecret，只有「是否已设置 + 尾 4 位」。
-   * 保存后主进程会自动重启 qqbot 这个 MCP server，让新 env 生效。</p>
-   */
-  getQqBotConfig: (): Promise<QqBotConfigView> => ipcRenderer.invoke('qqbot:get-config'),
-
-  saveQqBotConfig: (input: {
-    appId?: string
-    secret?: string
-  }): Promise<QqBotConfigView & { ok: boolean }> => ipcRenderer.invoke('qqbot:save-config', input),
 
   // ── Agent Skills（本地技能，绕过项目沙箱；技能目录可能在 home 下） ──────
   /** 扫描全局 + 局部技能目录，返回合并去重后的技能元数据。 */

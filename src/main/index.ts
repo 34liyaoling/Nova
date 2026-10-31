@@ -25,7 +25,6 @@ import { cancelConfirmsFor } from './sandbox/confirm'
 import { registerImageHandlers } from './ipc/imageHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerPluginHandlers } from './ipc/pluginHandlers'
-import { registerQqBotHandlers } from './ipc/qqbotHandlers'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
@@ -568,7 +567,6 @@ app.whenReady().then(async () => {
   registerImageHandlers()
   registerSkillHandlers()
   registerPluginHandlers()
-  registerQqBotHandlers()
   registerMcpHandlers()
   registerTokenStoreHandlers()
   registerWebLoginHandlers()

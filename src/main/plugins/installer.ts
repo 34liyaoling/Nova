@@ -247,7 +247,7 @@ async function installMcp(
     ...(Array.isArray(manifest.denyTools) ? { denyTools: manifest.denyTools.map(String) } : {}),
     ...(manifest.exposeReadOnlyWithoutPath ? { exposeReadOnlyWithoutPath: true } : {}),
     ...(typeof manifest.callTimeoutMs === 'number' ? { callTimeoutMs: manifest.callTimeoutMs } : {}),
-    // 凭据类插件（QQ 机器人等）需要 env 通道：清单里只声明支持，真实值由用户装完后填写。
+    // 凭据类插件需要 env 通道：清单里只声明支持，真实值由用户装完后填写。
     ...(manifest.env && typeof manifest.env === 'object' ? { env: manifest.env } : {})
   }
   await writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8')
