@@ -70,9 +70,20 @@ export function PluginMarketPage(): JSX.Element {
     void getInstalledPlugins()
       .then((rows) => {
         if (!alive) return
-        setInstalled(
-          new Set(rows.filter((r) => r.status === 'installed').map((r) => r.pluginId))
-        )
+        const active = rows.filter((r) => r.status === 'installed')
+        setInstalled(new Set(active.map((r) => r.pluginId)))
+        // DB 是权威：用服务端列表修复本机 installed-plugins.json（非权威索引）。
+        void window.nova?.plugins
+          ?.syncIndex?.({
+            userId,
+            installed: active.map((r) => ({ pluginId: r.pluginId, version: r.version }))
+          })
+          .then((res) => {
+            if (res?.removed?.length) {
+              console.info('[market] 本机索引已按服务端清理:', res.removed)
+            }
+          })
+          .catch((e) => console.warn('[market] 本机索引同步失败:', e))
       })
       .catch((e) => {
         // 安装态加载失败不阻塞目录浏览：只在控制台留痕，卡片按「未安装」展示。

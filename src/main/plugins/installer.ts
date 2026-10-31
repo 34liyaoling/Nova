@@ -3,6 +3,7 @@ import { existsSync } from 'fs'
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import {
+  installedPluginsFile,
   legacyMarketCacheRoot,
   legacyPluginRoot,
   marketCacheRoot,
@@ -11,6 +12,8 @@ import {
 import { getDeviceId } from '../deviceId'
 import { loadTenantConfig, mcpManager, saveTenantConfig } from '../mcp/McpManager'
 import { extractSubdir } from './archive'
+import { discardPrevious, swapDirectory } from './atomicSwap'
+import { forgetInstalled, recordInstalled } from './installIndex'
 import type { PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /**
@@ -144,8 +147,8 @@ async function installSkill(
     const written = extractSubdir(archivePath, subPath, temp)
     if (written === 0) throw new Error(`归档里找不到技能目录：${subPath}`)
 
-    await rm(target, { recursive: true, force: true })
-    await rename(temp, target)
+    // 原子替换：旧版本留作 `.previous`，失败自动回滚（D3）。
+    await swapDirectory(temp, target)
     return { ok: true, path: target }
   } catch (e) {
     await rm(temp, { recursive: true, force: true }).catch(() => undefined)
@@ -225,8 +228,7 @@ async function installMcp(
     try {
       const written = extractSubdir(archivePath, subPath, temp)
       if (written === 0) throw new Error(`归档里找不到目录：${subPath}`)
-      await rm(target, { recursive: true, force: true })
-      await rename(temp, target)
+      await swapDirectory(temp, target)
     } catch (e) {
       await rm(temp, { recursive: true, force: true }).catch(() => undefined)
       throw e
@@ -309,6 +311,16 @@ export async function installPlugin(
       await mkdir(stampDir, { recursive: true })
       await writeFile(join(stampDir, '.installed'), new Date().toISOString(), 'utf-8')
     }
+    // 本机索引（非权威）：离线可列出、可判断是否需要重下；失败不影响安装本身。
+    await recordInstalled(installedPluginsFile({ userId, deviceId: getDeviceId() }), {
+      pluginId,
+      name: pluginName,
+      kind: kind === 'agent' ? 'agent' : kind === 'mcp' ? 'mcp' : 'skill',
+      version,
+      installedAt: new Date().toISOString(),
+      source: 'market',
+      ...(result.path ? { path: result.path } : {})
+    }).catch((e) => console.warn('[plugins] 本机安装索引写入失败:', e))
     return result
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
@@ -325,7 +337,9 @@ export async function uninstallPlugin(
     // 新旧两套目录都清：迁移前装的插件落在旧根，不清就会留孤儿文件。
     for (const root of [tenantRoot(userId), legacyRoot(userId)]) {
       if (kind === 'skill' && SKILL_NAME_RE.test(pluginName)) {
-        await rm(ensureInside(join(root, 'skills'), pluginName), { recursive: true, force: true })
+        const target = ensureInside(join(root, 'skills'), pluginName)
+        await rm(target, { recursive: true, force: true })
+        await discardPrevious(target)
       }
       if (kind === 'agent') {
         const agentsDir = join(root, 'agents')
@@ -347,7 +361,9 @@ export async function uninstallPlugin(
       }
       if (kind === 'mcp') {
         // 归档通道装下来的代码目录也要清掉，避免卸载后残留可执行脚本。
-        await rm(ensureInside(join(root, 'mcp'), pluginName), { recursive: true, force: true })
+        const target = ensureInside(join(root, 'mcp'), pluginName)
+        await rm(target, { recursive: true, force: true })
+        await discardPrevious(target)
       }
       await rm(ensureInside(root, pluginId), { recursive: true, force: true })
     }
@@ -365,6 +381,9 @@ export async function uninstallPlugin(
         // 配置文件不存在/损坏：没有可移除的 server，按成功处理。
       }
     }
+    await forgetInstalled(installedPluginsFile({ userId, deviceId: getDeviceId() }), pluginId).catch(
+      (e) => console.warn('[plugins] 本机安装索引清理失败:', e)
+    )
     return { ok: true }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }

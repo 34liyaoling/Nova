@@ -34,6 +34,12 @@ function requireUserId(userId: number): number {
   return userId
 }
 
+/** 租户维度必须完整合法：deviceId 只允许 UUID，杜绝 `..` / 绝对路径注入目录。 */
+function requireTenant(t: TenantContext): TenantContext {
+  if (!isValidTenant(t)) throw new Error('租户上下文非法')
+  return t
+}
+
 // ── 设备级（与账号无关，启动时即可建）────────────────────────────────────
 
 /** `<base>/state/device-id`：本机设备 UUID（设备级，跨账号共用）。 */
@@ -60,16 +66,19 @@ export function logsDir(base: string): string {
 
 /** `<base>/plugins/<userId>/<deviceId>`：插件文件根（含 skills/agents/mcp 或包目录）。 */
 export function pluginsDir(base: string, t: TenantContext): string {
+  requireTenant(t)
   return join(base, 'plugins', String(t.userId), t.deviceId)
 }
 
 /** `<base>/plugin-data/<userId>/<deviceId>`：插件运行时用户数据（卸载保留）。 */
 export function pluginDataDir(base: string, t: TenantContext): string {
+  requireTenant(t)
   return join(base, 'plugin-data', String(t.userId), t.deviceId)
 }
 
 /** `<base>/config/<userId>/<deviceId>`：账号配置目录。 */
 export function tenantConfigDir(base: string, t: TenantContext): string {
+  requireTenant(t)
   return join(base, 'config', String(t.userId), t.deviceId)
 }
 
@@ -80,6 +89,7 @@ export function tenantConfigFile(base: string, t: TenantContext): string {
 
 /** `<base>/mcps/<userId>/<deviceId>`：MCP 连接状态（与配置分离）。 */
 export function mcpStateDir(base: string, t: TenantContext): string {
+  requireTenant(t)
   return join(base, 'mcps', String(t.userId), t.deviceId)
 }
 
@@ -107,6 +117,7 @@ export function legacyDeviceIdFile(base: string): string {
 
 /** 旧插件根：`<base>/market/<userId>/<deviceId>`。 */
 export function legacyPluginsDir(base: string, t: TenantContext): string {
+  requireTenant(t)
   return join(base, 'market', String(t.userId), t.deviceId)
 }
 
@@ -117,6 +128,7 @@ export function legacyMarketCacheDir(base: string): string {
 
 /** 旧账号配置：`<base>/config/<userId>/<deviceId>`（P0 落盘位置）。 */
 export function legacyTenantConfigFile(base: string, t: TenantContext): string {
+  requireTenant(t)
   return join(base, 'config', String(t.userId), t.deviceId, 'plugin-config.json')
 }
 

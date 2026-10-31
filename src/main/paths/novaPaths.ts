@@ -30,6 +30,7 @@ import {
   pluginDataDir,
   pluginsDir,
   stateFile,
+  tenantConfigDir,
   tenantConfigFile,
   type TenantContext
 } from './novaPathRules'
@@ -96,6 +97,11 @@ export function pluginDataRoot(t: TenantContext): string {
 /** `~/.nova/config/<uid>/<device>/plugin-config.json` */
 export function pluginConfigFile(t: TenantContext): string {
   return tenantConfigFile(novaRoot(), t)
+}
+
+/** `~/.nova/config/<uid>/<device>/installed-plugins.json`：本机安装索引（非权威）。 */
+export function installedPluginsFile(t: TenantContext): string {
+  return join(tenantConfigDir(novaRoot(), t), 'installed-plugins.json')
 }
 
 /** 旧账号配置 `<userData>/config/<uid>/<device>/plugin-config.json`（P0 位置）。 */

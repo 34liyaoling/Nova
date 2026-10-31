@@ -2,9 +2,10 @@ import { ipcMain } from 'electron'
 import { mkdir, rm } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { getDeviceId } from '../deviceId'
-import { legacyPluginRoot, pluginRoot } from '../paths/novaPaths'
+import { installedPluginsFile, legacyPluginRoot, pluginRoot } from '../paths/novaPaths'
 import type { TenantContext } from '../paths/novaPathRules'
 import { installPlugin, uninstallPlugin } from '../plugins/installer'
+import { syncInstalledWithDb } from '../plugins/installIndex'
 import { scanAgentsDir } from '../plugins/agents'
 import type { AgentDefinition, PluginInstallResult, PluginManifest } from '../../shared/types'
 
@@ -81,6 +82,10 @@ async function handleRemoveInstall(
     const dir = resolve(root, pluginId)
     ensureInside(root, dir)
     await rm(dir, { recursive: true, force: true })
+    // 迁移前的旧目录同样清掉（该 IPC 供安装前准备/清理，与 uninstall 口径一致）。
+    const legacyDir = resolve(legacyPluginRoot(tenantOf(userId)), pluginId)
+    ensureInside(legacyPluginRoot(tenantOf(userId)), legacyDir)
+    await rm(legacyDir, { recursive: true, force: true })
     return { ok: true }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
@@ -122,6 +127,35 @@ export function registerPluginHandlers(): void {
   ipcMain.handle('plugins:remove-install', handleRemoveInstall)
   ipcMain.handle('plugins:scan-agents', handleScanAgents)
   ipcMain.handle('plugins:get-device-id', () => getDeviceId())
+
+  // 以 DB 安装关系修复本机索引（C4：DB 是权威，本机 JSON 只是索引）。
+  // 渲染层在拉取 /api/plugins/installed 后调用；DB 里没有的条目从索引剔除。
+  ipcMain.handle(
+    'plugins:sync-index',
+    async (
+      _event,
+      payload: { userId?: unknown; installed?: unknown }
+    ): Promise<{ ok: boolean; removed?: string[]; error?: string }> => {
+      try {
+        const t = tenantOf(payload?.userId)
+        if (!Array.isArray(payload?.installed)) throw new Error('安装列表非法')
+        const rows: Array<{ pluginId: string; version?: string }> = []
+        for (const raw of payload.installed.slice(0, 500)) {
+          if (!raw || typeof raw !== 'object') continue
+          const row = raw as { pluginId?: unknown; version?: unknown }
+          if (typeof row.pluginId !== 'string' || !PLUGIN_ID_RE.test(row.pluginId)) continue
+          rows.push({
+            pluginId: row.pluginId,
+            ...(typeof row.version === 'string' && row.version ? { version: row.version } : {})
+          })
+        }
+        const result = await syncInstalledWithDb(installedPluginsFile(t), rows)
+        return { ok: true, removed: result.removed }
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      }
+    }
+  )
 
   // 真正的安装/卸载：下载 → 校验 → 落盘 → 注册到加载器。
   // 入参是一个对象而不是长参数列表，后续加字段（进度回调、镜像源）不必改通道。

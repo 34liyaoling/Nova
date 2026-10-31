@@ -663,6 +663,12 @@ const nova = {
       name: string
       manifest: PluginManifest
     }): Promise<PluginInstallResult> => ipcRenderer.invoke('plugins:install', payload),
+    /** 用服务端安装关系（DB，权威）修复本机 installed-plugins.json 索引（非权威）。 */
+    syncIndex: (payload: {
+      userId: number
+      installed: Array<{ pluginId: string; version?: string }>
+    }): Promise<{ ok: boolean; removed?: string[]; error?: string }> =>
+      ipcRenderer.invoke('plugins:sync-index', payload),
     /** 卸载：删隔离目录，技能/专家连带删加载路径，MCP 删除配置并重载。 */
     uninstall: (payload: {
       userId: number

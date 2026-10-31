@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import { mcpManager } from '../mcp/McpManager'
 import { ensureTenantLayout } from '../paths/novaPaths'
 import { isValidTenant } from '../paths/novaPathRules'
+import { migrateTenant, purgeMigratedLegacy } from '../plugins/tenantMigration'
 import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/types'
 
 // ---------------------------------------------------------------------------
@@ -40,7 +41,22 @@ export function registerMcpHandlers(): void {
     async (_event, input: unknown): Promise<McpStatusInfo> => {
       const tenant = isValidTenant(input) ? { userId: input.userId, deviceId: input.deviceId } : null
       // 登录后建账号级目录骨架（登录前没有 uid/device，不提前建）。
-      if (tenant) ensureTenantLayout(tenant)
+      if (tenant) {
+        ensureTenantLayout(tenant)
+        // 旧布局按账号迁移（先复制、成功才标记；不阻塞登录，扫描同时读新旧两套根）。
+        void migrateTenant(tenant)
+          .then(async (outcome) => {
+            if (outcome.status === 'failed') {
+              console.warn('[plugins] 旧布局迁移失败，继续使用旧目录:', outcome.error)
+              return
+            }
+            if (outcome.status === 'done') {
+              const purged = await purgeMigratedLegacy(tenant)
+              if (purged === 'purged') console.log('[plugins] 旧插件目录已过保留期，已清理')
+            }
+          })
+          .catch((e) => console.warn('[plugins] 迁移流程异常:', e))
+      }
       return mcpManager.setTenant(tenant)
     }
   )

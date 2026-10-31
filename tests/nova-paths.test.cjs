@@ -46,6 +46,25 @@ test('非法 userId 抛错而不是拼出错误路径', () => {
   assert.throws(() => rules.memoryDir(base, -3), /用户标识非法/)
 })
 
+test('租户路径拒绝越界注入：deviceId 必须是 UUID，userId 必须是正整数', () => {
+  assert.throws(
+    () => rules.pluginsDir(base, { userId: 1, deviceId: '../evil' }),
+    /租户上下文非法/
+  )
+  assert.throws(
+    () => rules.pluginDataDir(base, { userId: 1, deviceId: path.resolve('/tmp/abs') }),
+    /租户上下文非法/
+  )
+  assert.throws(
+    () => rules.mcpStateDir(base, { userId: NaN, deviceId: A.deviceId }),
+    /租户上下文非法/
+  )
+  assert.throws(
+    () => rules.legacyPluginsDir(base, { userId: 1, deviceId: '' }),
+    /租户上下文非法/
+  )
+})
+
 test('旧布局路径可单独定位（迁移期只读兼容）', () => {
   assert.equal(
     rules.legacyPluginsDir(base, A),

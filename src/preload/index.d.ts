@@ -353,6 +353,11 @@ interface PluginsApi {
     name: string
     manifest: PluginManifest
   }): Promise<PluginInstallResult>
+  /** 用服务端安装关系（DB，权威）修复本机索引（非权威）。 */
+  syncIndex(payload: {
+    userId: number
+    installed: Array<{ pluginId: string; version?: string }>
+  }): Promise<{ ok: boolean; removed?: string[]; error?: string }>
   /** 卸载并清理加载路径 / MCP 配置。 */
   uninstall(payload: {
     userId: number

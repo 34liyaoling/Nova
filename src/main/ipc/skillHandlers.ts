@@ -148,6 +148,8 @@ async function collectSkills(
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
+      // 隐藏目录（如升级回滚副本 `.<name>.previous`）不是技能。
+      if (entry.name.startsWith('.')) continue
       const dir = join(root.dir, entry.name)
       const meta = await readSkillMeta(dir, entry.name)
       if (!meta) continue
