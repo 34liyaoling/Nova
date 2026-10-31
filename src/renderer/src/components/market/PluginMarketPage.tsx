@@ -25,8 +25,8 @@ import { MARKET_TABS, iconFor } from './marketData'
  * 同一台电脑换账号、同一账号换设备，看到的「已添加」都不同。
  *
  * 安装链路：取 manifest → 主进程下载/校验/落盘 → 再写 DB 安装关系。
- * 技能落 <userData>/market/<userId>/<deviceId>/skills 并被技能扫描纳入；
- * MCP 写 mcp.json 后热重载；专家的定义先落盘（执行链路待接入）。
+ * 技能落 ~/.nova/plugins/<userId>/<deviceId>/skills 并被技能扫描纳入；
+ * MCP 写账号配置（plugin-config.json）后热重载；专家的定义先落盘（执行链路待接入）。
  */
 export function PluginMarketPage(): JSX.Element {
   const closeMarket = useWorkspaceStore((s) => s.closeMarket)

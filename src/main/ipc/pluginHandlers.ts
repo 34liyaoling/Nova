@@ -1,22 +1,24 @@
-import { app, ipcMain } from 'electron'
+import { ipcMain } from 'electron'
 import { mkdir, rm } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { getDeviceId } from '../deviceId'
+import { legacyPluginRoot, pluginRoot } from '../paths/novaPaths'
+import type { TenantContext } from '../paths/novaPathRules'
 import { installPlugin, uninstallPlugin } from '../plugins/installer'
 import { scanAgentsDir } from '../plugins/agents'
 import type { AgentDefinition, PluginInstallResult, PluginManifest } from '../../shared/types'
 
 /**
- * 插件隔离目录：<userData>/market/<user_id>/<device_id>/
+ * 插件隔离目录：`~/.nova/plugins/<user_id>/<device_id>/`
  *
  * <p>三层隔离的来源：</p>
  * <ul>
- *   <li>userData 本身按 Windows 用户隔离；</li>
+ *   <li>用户 home 本身按 Windows 用户隔离；</li>
  *   <li>user_id 让同一台电脑上的不同 Nova 账号互不可见；</li>
- *   <li>device_id 防止 %APPDATA% 在域环境漫游时把 A 机器的插件带到 B 机器。</li>
+ *   <li>device_id 防止机器间搬运数据时把 A 机器的插件带到 B 机器。</li>
  * </ul>
  *
- * <p>本阶段只建空目录（安装关系已落库，文件下载下一阶段接）。</p>
+ * <p>路径一律经 `novaPaths`，本文件不再自己拼。</p>
  */
 const PLUGIN_ID_RE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/
 const VERSION_RE = /^[A-Za-z0-9._-]{1,32}$/
@@ -27,11 +29,12 @@ interface PluginDirResult {
   error?: string
 }
 
-function marketRoot(userId: unknown): string {
+/** 严格校验 userId 并组装租户上下文（设备标识统一由 deviceId 模块给出）。 */
+function tenantOf(userId: unknown): TenantContext {
   if (typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) {
     throw new Error('用户标识非法')
   }
-  return join(app.getPath('userData'), 'market', String(userId), getDeviceId())
+  return { userId, deviceId: getDeviceId() }
 }
 
 /** 词法越界校验：target 必须落在 root 之内。 */
@@ -55,7 +58,7 @@ async function handlePrepareInstall(
       throw new Error('插件标识非法')
     }
     const ver = typeof version === 'string' && VERSION_RE.test(version) ? version : '0.0.0'
-    const root = marketRoot(userId)
+    const root = pluginRoot(tenantOf(userId))
     const dir = resolve(root, pluginId, ver)
     ensureInside(root, dir)
     await mkdir(dir, { recursive: true })
@@ -74,7 +77,7 @@ async function handleRemoveInstall(
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId) || pluginId.length > 64) {
       throw new Error('插件标识非法')
     }
-    const root = marketRoot(userId)
+    const root = pluginRoot(tenantOf(userId))
     const dir = resolve(root, pluginId)
     ensureInside(root, dir)
     await rm(dir, { recursive: true, force: true })
@@ -99,8 +102,16 @@ async function handleScanAgents(
   userId: unknown
 ): Promise<{ ok: boolean; agents?: AgentDefinition[]; error?: string }> {
   try {
-    const agents = await scanAgentsDir(join(marketRoot(userId), 'agents'))
-    return { ok: true, agents }
+    const t = tenantOf(userId)
+    // 新布局优先；迁移前的旧目录作为只读补充（同 code 以新布局为准）。
+    const byCode = new Map<string, AgentDefinition>()
+    for (const agent of await scanAgentsDir(join(legacyPluginRoot(t), 'agents'))) {
+      byCode.set(agent.code, agent)
+    }
+    for (const agent of await scanAgentsDir(join(pluginRoot(t), 'agents'))) {
+      byCode.set(agent.code, agent)
+    }
+    return { ok: true, agents: Array.from(byCode.values()) }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }

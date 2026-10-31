@@ -1,8 +1,11 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises'
-import { app, ipcMain } from 'electron'
+import { ipcMain } from 'electron'
 import { homedir } from 'os'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { getDeviceId } from '../deviceId'
+import { legacyPluginRoot, pluginRoot } from '../paths/novaPaths'
+import type { TenantContext } from '../paths/novaPathRules'
+import { buildSkillRoots, dedupeByPriority, listPluginSkillRoots } from '../plugins/skillSources'
 import type {
   SkillInfo,
   SkillOpResult,
@@ -14,10 +17,11 @@ import { resolveProjectRootForConversation } from './fileHandlers'
 // ──────────────────────────────────────────────────────────────────────────
 // Agent Skills —— 本地技能文件访问
 //
-// 技能只存在用户电脑本地，服务端不存储。两档目录（沿用 TRAE 约定，品牌名换成 Nova）：
-//   全局技能：~/.nova/skills/<skill-name>/SKILL.md        （对所有项目生效）
-//   局部技能：<项目根>/.nova/skills/<skill-name>/SKILL.md  （仅对该项目生效，可提交 git）
-// 同名冲突时局部技能覆盖全局技能。
+// 技能只存在用户电脑本地，服务端不存储。三档目录（优先级：项目 > 市场 > 全局）：
+//   项目技能：<项目根>/.nova/skills/<skill-name>/SKILL.md  （仅对该项目生效，可提交 git）
+//   市场技能：~/.nova/plugins/<uid>/<device>/{skills, 包内 skills}/  （按账号 × 设备隔离）
+//   全局技能：~/.nova/skills/<skill-name>/SKILL.md        （机器级，对所有项目生效）
+// 同名冲突时高优先级档覆盖低优先级档（Q5）。
 //
 // 这些操作刻意不走 fileHandlers 的 authorize：技能目录可能落在项目根之外
 // （全局技能在 home 下），会被项目沙箱拦截。这里改用「技能根之内」的自有校验。
@@ -32,26 +36,25 @@ const SKILL_FILE = 'SKILL.md'
 /** 技能名规则：小写字母/数字/连字符，≤64，与目录名一致。 */
 const SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
 
-interface SkillRoot {
-  scope: SkillScope
-  dir: string
+/** 账号合法时返回租户上下文；否则 null（未登录不扫描任何市场技能）。 */
+function tenantOf(userId?: number | null): TenantContext | null {
+  if (typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) return null
+  return { userId, deviceId: getDeviceId() }
 }
 
-/** 两档技能根目录；未设置项目根时只有全局档。 */
-function skillRoots(projectPath?: string | null, userId?: number | null): SkillRoot[] {
-  const roots: SkillRoot[] = [{ scope: 'global', dir: join(homedir(), SKILL_DIR) }]
-  // 插件市场安装的技能：按 user × device 隔离，独立于 ~/.nova/skills，
-  // 避免同一台电脑上不同 Nova 账号互相看到对方的技能。
-  if (typeof userId === 'number' && Number.isInteger(userId) && userId > 0) {
-    roots.push({
-      scope: 'global',
-      dir: join(app.getPath('userData'), 'market', String(userId), getDeviceId(), 'skills')
-    })
-  }
-  if (projectPath && projectPath.trim()) {
-    roots.push({ scope: 'local', dir: join(projectPath.trim(), SKILL_DIR) })
-  }
-  return roots
+/**
+ * 技能扫描根（按优先级从低到高排列，去重时后写覆盖）：
+ * 全局手工 → 旧市场（迁移前只读）→ 新市场（含包内 skills/）→ 项目级。
+ */
+function skillRoots(projectPath?: string | null, userId?: number | null) {
+  const t = tenantOf(userId)
+  const project = projectPath && projectPath.trim() ? join(projectPath.trim(), SKILL_DIR) : null
+  return buildSkillRoots({
+    globalRoot: join(homedir(), SKILL_DIR),
+    legacyPluginRoots: t ? listPluginSkillRoots(legacyPluginRoot(t)) : [],
+    pluginRoots: t ? listPluginSkillRoots(pluginRoot(t)) : [],
+    projectRoot: project
+  })
 }
 
 /**
@@ -154,13 +157,9 @@ async function collectSkills(
   return out
 }
 
-/** 同名去重：局部技能覆盖全局技能；按 scope 再按名称排序。 */
+/** 同名去重：高优先级档覆盖低优先级档（项目 > 市场 > 全局）；按 scope 再按名称排序。 */
 function dedupeSkills(all: SkillInfo[]): SkillInfo[] {
-  const byName = new Map<string, SkillInfo>()
-  for (const skill of all) {
-    byName.set(skill.name, skill) // 根顺序 global → local，后写覆盖
-  }
-  return Array.from(byName.values()).sort((a, b) =>
+  return dedupeByPriority(all).sort((a, b) =>
     a.scope === b.scope ? a.name.localeCompare(b.name) : a.scope === 'global' ? -1 : 1
   )
 }

@@ -118,7 +118,7 @@ export async function executeTool(
             conversationId,
             null,
             // 市场安装的技能按 user × device 隔离：这里带上当前登录用户，
-            // 主进程才能把 <userData>/market/<userId>/<deviceId>/skills 纳入扫描。
+            // 主进程才能把 ~/.nova/plugins/<userId>/<deviceId>/skills 纳入扫描。
             useAuthStore.getState().user?.userId ?? null
           )
         default:

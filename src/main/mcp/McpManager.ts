@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
-import { legacyMcpConfigPath, pluginConfigFile } from '../paths/novaPaths'
+import { legacyMcpConfigPath, legacyPluginConfigFile, pluginConfigFile } from '../paths/novaPaths'
 import type { TenantContext } from '../paths/novaPathRules'
 import { homedir } from 'os'
 import { McpClient, type McpToolDef } from './McpClient'
@@ -87,8 +87,52 @@ export interface McpServerConfig {
   shell?: boolean
 }
 
-interface McpConfig {
+export interface McpConfig {
   servers: Record<string, McpServerConfig>
+}
+
+/**
+ * 读取账号配置。
+ *
+ * <p>文件不存在时按「旧账号配置（P0 位置）→ 旧整机配置 → 默认」顺序继承并落盘；
+ * 原文件一律保留，作为回滚窗口（P2 迁移完成前不回删）。</p>
+ */
+export function loadTenantConfig(t: TenantContext): McpConfig {
+  const file = pluginConfigFile(t)
+  try {
+    if (!existsSync(file)) {
+      mkdirSync(dirname(file), { recursive: true })
+      const legacyTenant = legacyPluginConfigFile(t)
+      const legacyMachine = legacyMcpConfigPath()
+      if (existsSync(legacyTenant)) {
+        copyFileSync(legacyTenant, file)
+        console.log('[mcp] 已把旧账号配置迁移到 ~/.nova（原文件保留）')
+      } else if (existsSync(legacyMachine)) {
+        copyFileSync(legacyMachine, file)
+        console.log('[mcp] 已把旧整机配置复制为账号配置（原文件保留）')
+      } else {
+        const def = defaultConfig()
+        writeFileSync(file, JSON.stringify(def, null, 2), 'utf-8')
+        console.log('[mcp] 已为当前账号生成默认配置')
+        return def
+      }
+    }
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as McpConfig
+    // 本账号配置损坏：降级为空配置，不影响其它账号（fail-closed）。
+    if (!parsed?.servers || typeof parsed.servers !== 'object') return { servers: {} }
+    return parsed
+  } catch (e) {
+    console.warn('[mcp] 账号配置读取失败，本账号降级为空配置:', e)
+    return { servers: {} }
+  }
+}
+
+/** 写账号配置（安装器与用户编辑共用同一入口）。 */
+export function saveTenantConfig(t: TenantContext, config: McpConfig): string {
+  const file = pluginConfigFile(t)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(config, null, 2), 'utf-8')
+  return file
 }
 
 /** 通用 MCP 工具名前缀：mcp__<server>__(describe|call)。 */
@@ -276,12 +320,6 @@ export class McpManager {
     this.sleep = sleep
   }
 
-  /** 配置路径：`<userData>/config/<uid>/<device>/plugin-config.json`；无租户时返回 null。 */
-  private configPath(): string | null {
-    if (!this.tenant) return null
-    return pluginConfigFile(this.tenant)
-  }
-
   /**
    * 解析可执行文件路径。Electron 应用（尤其打包版）常不继承用户 PATH，
    * 直接 spawn `uvx` 会 ENOENT（windows-mcp 官方文档专门警告过这一点）。
@@ -304,32 +342,9 @@ export class McpManager {
   }
 
   private loadConfig(): McpConfig {
-    const file = this.configPath()
     // 无租户上下文（未登录）：不读取任何配置、不写盘。
-    if (!file) return { servers: {} }
-    try {
-      if (!existsSync(file)) {
-        mkdirSync(dirname(file), { recursive: true })
-        // 首次登录：旧版整机配置优先继承（只复制、不删除，保留回滚空间）。
-        const legacy = legacyMcpConfigPath()
-        if (existsSync(legacy)) {
-          copyFileSync(legacy, file)
-          console.log('[mcp] 已把旧整机配置复制为账号配置（原文件保留）')
-        } else {
-          const def = defaultConfig()
-          writeFileSync(file, JSON.stringify(def, null, 2), 'utf-8')
-          console.log('[mcp] 已为当前账号生成默认配置')
-          return def
-        }
-      }
-      const parsed = JSON.parse(readFileSync(file, 'utf-8')) as McpConfig
-      // 本账号配置损坏：降级为空配置，不影响其它账号（fail-closed）。
-      if (!parsed?.servers || typeof parsed.servers !== 'object') return { servers: {} }
-      return parsed
-    } catch (e) {
-      console.warn('[mcp] 账号配置读取失败，本账号降级为空配置:', e)
-      return { servers: {} }
-    }
+    if (!this.tenant) return { servers: {} }
+    return loadTenantConfig(this.tenant)
   }
 
   /** 按配置为一个 server 构造客户端（不启动）。 */
@@ -615,7 +630,7 @@ export class McpManager {
    *
    * <p>两条来源，命中任一即可：</p>
    * <ol>
-   *   <li><b>mcp.json 手写</b>的 `readOnlyTools` —— 老路径，保留；</li>
+   *   <li><b>账号配置手写</b>的 `readOnlyTools` —— 老路径，保留；</li>
    *   <li><b>信任的服务自报只读</b>（`annotations.readOnlyHint === true`）—— 本版新增。</li>
    * </ol>
    *

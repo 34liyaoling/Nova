@@ -636,9 +636,9 @@ const nova = {
   // 安装关系走 /api/plugins（见 renderer/services/plugins.ts），这里只负责
   // 「同机不同账号 / 同账号不同设备互不可见」的文件侧准备与清理。
   plugins: {
-    /** 本机设备 UUID（首次调用时生成并持久化到 userData/device-id）。 */
+    /** 本机设备 UUID（首次调用时生成并持久化到 ~/.nova/state/device-id）。 */
     getDeviceId: (): Promise<string> => ipcRenderer.invoke('plugins:get-device-id'),
-    /** 在 <userData>/market/<userId>/<deviceId>/<pluginId>/<version>/ 下建目录。 */
+    /** 在 ~/.nova/plugins/<userId>/<deviceId>/<pluginId>/<version>/ 下建目录。 */
     prepareInstall: (
       userId: number,
       pluginId: string,

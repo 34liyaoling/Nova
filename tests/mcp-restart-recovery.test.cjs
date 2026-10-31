@@ -32,6 +32,7 @@ const { McpManager, shouldAttemptRecovery } = load(
     // 租户路径：测试里不触盘，只提供稳定路径，避免依赖 Electron。
     '../paths/novaPaths': {
       pluginConfigFile: () => 'C:/tmp/nova/config/1/tenant/plugin-config.json',
+      legacyPluginConfigFile: () => 'C:/tmp/nova/config-legacy/1/tenant/plugin-config.json',
       legacyMcpConfigPath: () => 'C:/tmp/nova/mcp.json'
     },
     '../ipc/fileHandlers': {

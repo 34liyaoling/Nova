@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import { mcpManager } from '../mcp/McpManager'
+import { ensureTenantLayout } from '../paths/novaPaths'
 import { isValidTenant } from '../paths/novaPathRules'
 import type { McpCallResult, McpStatusInfo, McpToolInfo } from '../../shared/types'
 
@@ -38,6 +39,8 @@ export function registerMcpHandlers(): void {
     MCP_CHANNELS.RELOAD_ACCOUNT,
     async (_event, input: unknown): Promise<McpStatusInfo> => {
       const tenant = isValidTenant(input) ? { userId: input.userId, deviceId: input.deviceId } : null
+      // 登录后建账号级目录骨架（登录前没有 uid/device，不提前建）。
+      if (tenant) ensureTenantLayout(tenant)
       return mcpManager.setTenant(tenant)
     }
   )

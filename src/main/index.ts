@@ -25,6 +25,7 @@ import { cancelConfirmsFor } from './sandbox/confirm'
 import { registerImageHandlers } from './ipc/imageHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
 import { registerPluginHandlers } from './ipc/pluginHandlers'
+import { ensureDeviceLayout } from './paths/novaPaths'
 import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
@@ -558,6 +559,8 @@ app.whenReady().then(async () => {
 
   // Register all file-system and command IPC handlers BEFORE the window
   // is created, so they are available as soon as the renderer loads.
+  // 设备级目录（state/cache/logs）在登录前就建好；账号级目录等登录后由租户切换建。
+  ensureDeviceLayout()
   registerFileHandlers()
 
   // MCP 与审批的接线放在组合根：两边的模块互相 import 会成环，这里两边都认识。
