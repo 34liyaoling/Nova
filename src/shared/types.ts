@@ -1245,6 +1245,10 @@ export interface PluginCatalogItem {
   name: string
   displayName: string
   author: string
+  /** 许可证标识（如 Apache-2.0）；空串表示未声明。 */
+  license?: string
+  /** 上游仓库地址，仅用于溯源展示。 */
+  sourceRepo?: string
   description: string
   category: string
   version: string

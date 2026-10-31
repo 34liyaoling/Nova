@@ -94,7 +94,12 @@ async function ensureArchive(manifest: PluginManifest): Promise<string> {
   return cacheFile
 }
 
-/** 从仓库归档中抽出 manifest.path 指向的子目录，写到隔离目录下的 skills/<name>。 */
+/**
+ * 从仓库归档中抽出 manifest.path 指向的子目录，写到隔离目录下的 skills/<name>。
+ *
+ * <p>{@code path} 允许为空：表示**整仓即技能**（SKILL.md 在仓库根，如 video-shotcraft），
+ * 此时由 {@link extractSubdir} 去掉归档自带的第一层根目录后原样落盘。</p>
+ */
 async function installSkill(
   userId: number,
   name: string,
@@ -103,7 +108,7 @@ async function installSkill(
   if (!SKILL_NAME_RE.test(name)) throw new Error('技能名非法')
   const archivePath = await ensureArchive(manifest)
   const subPath = String(manifest.path ?? '').replace(/^\/+|\/+$/g, '')
-  if (!subPath || subPath.includes('..')) throw new Error('技能路径非法')
+  if (subPath.split('/').some((seg) => seg === '..')) throw new Error('技能路径非法')
 
   const root = marketRoot(userId)
   const skillsDir = join(root, 'skills')

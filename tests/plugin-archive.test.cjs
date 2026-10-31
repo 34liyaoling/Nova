@@ -86,3 +86,25 @@ test('含 .. 的条目被跳过，不会写出目标目录', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('子目录为空时整仓安装：去掉归档自带根目录', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-archive-'))
+  try {
+    const archive = makeArchive(dir, {
+      'repo-abc/SKILL.md': '# whole',
+      'repo-abc/references/a.md': 'ref',
+      'repo-abc/../evil.txt': 'pwned'
+    })
+    const target = path.join(dir, 'out')
+    fs.mkdirSync(target, { recursive: true })
+
+    const written = extractSubdir(archive, '', target)
+
+    assert.equal(written, 2)
+    assert.equal(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf-8'), '# whole')
+    assert.equal(fs.existsSync(path.join(target, 'references', 'a.md')), true)
+    assert.equal(fs.existsSync(path.join(dir, 'evil.txt')), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

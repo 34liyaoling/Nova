@@ -309,8 +309,12 @@ export function PluginMarketPage(): JSX.Element {
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      <div
+                        className="mt-0.5 truncate text-[11px] text-muted-foreground"
+                        title={item.sourceRepo ? `来源：${item.sourceRepo}` : undefined}
+                      >
                         {item.author}
+                        {item.license ? ` · ${item.license}` : ''}
                       </div>
                     </div>
                   </div>
