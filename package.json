@@ -5,6 +5,7 @@
   "main": "./out/main/index.js",
   "scripts": {
     "test": "node --test tests/*.test.cjs",
+    "market:validate": "node scripts/market-validate.mjs",
     "dev": "electron-vite dev",
     "build": "electron-vite build && node scripts/verify-bundle.mjs",
     "preview": "electron-vite preview",

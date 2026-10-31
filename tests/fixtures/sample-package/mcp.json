@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "sample-tools": {
+      "command": "npx",
+      "args": ["-y", "sample-tools-mcp"],
+      "enabled": true,
+      "readOnlyTools": ["sample-tools__list"]
+    }
+  }
+}

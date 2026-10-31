@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "sample.package",
+  "name": "sample-package",
+  "publisher": "nova-samples",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": {
+    "zh-CN": "仅用于校验测试的样例包，不上架",
+    "en": "Validation fixture only, not published"
+  },
+  "skills": [
+    { "name": "alpha", "path": "skills/alpha" },
+    { "name": "beta", "path": "skills/beta" }
+  ],
+  "mcp": [{ "name": "sample-tools" }],
+  "interface": {
+    "displayName": { "zh-CN": "样例包", "en": "Sample Package" },
+    "categories": ["productivity"],
+    "capabilities": ["skills", "mcp"]
+  }
+}
