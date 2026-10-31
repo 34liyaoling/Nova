@@ -12,12 +12,19 @@ const { load } = require('./helpers/load-ts.cjs')
 
 const atomic = load('src/main/plugins/atomicSwap.ts', { fs, 'fs/promises': fsp, path })
 const spec = load('src/main/plugins/packageSpec.ts', { 'node:path': path })
+const binaries = load('src/main/plugins/binaries.ts', {
+  crypto: require('node:crypto'),
+  fs,
+  'fs/promises': fsp,
+  path
+})
 const pkg = load('src/main/plugins/packageInstall.ts', {
   fs,
   'fs/promises': fsp,
   path,
   './atomicSwap': atomic,
-  './packageSpec': spec
+  './packageSpec': spec,
+  './binaries': binaries
 })
 
 function fixture() {

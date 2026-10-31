@@ -28,8 +28,10 @@ export type BinaryArch = (typeof BINARY_ARCHES)[number]
 export interface PackageBinary {
   platform: BinaryPlatform
   arch: BinaryArch
-  /** 必须是 https。 */
+  /** 首选下载地址（必须是 https）。 */
   url: string
+  /** 备用镜像（同一份字节，sha256 相同；逐源回退）。 */
+  mirrors?: string[]
   sha256: string
   /** 字节数（可选，给出时用于下载前预检）。 */
   size?: number
@@ -208,6 +210,21 @@ export function validatePackageManifest(raw: unknown): ValidationResult {
           }
         } catch {
           push(`${at}.url`, '不是合法的 URL')
+        }
+        if (bin.mirrors !== undefined) {
+          if (!Array.isArray(bin.mirrors) || bin.mirrors.length === 0) {
+            push(`${at}.mirrors`, '给出时必须是非空数组')
+          } else {
+            bin.mirrors.forEach((mirror: unknown, m: number) => {
+              try {
+                if (typeof mirror !== 'string' || new URL(mirror).protocol !== 'https:') {
+                  push(`${at}.mirrors[${m}]`, '必须是 https 地址')
+                }
+              } catch {
+                push(`${at}.mirrors[${m}]`, '不是合法的 URL')
+              }
+            })
+          }
         }
         if (typeof bin.sha256 !== 'string' || !SHA256_RE.test(bin.sha256)) {
           push(`${at}.sha256`, '必须是 64 位十六进制')

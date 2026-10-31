@@ -67,6 +67,11 @@ export function marketCacheRoot(): string {
   return marketCacheDir(novaRoot())
 }
 
+/** `~/.nova/cache/bin`：按平台二进制缓存（内容寻址 `<sha256>/`，跨账号共享）。 */
+export function binaryCacheRoot(): string {
+  return join(cacheRoot(), 'bin')
+}
+
 /** 旧缓存 `<userData>/market-cache`（只读复用，P2 迁移后移除）。 */
 export function legacyMarketCacheRoot(): string {
   return legacyMarketCacheDir(userDataDir())

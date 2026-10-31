@@ -83,6 +83,16 @@ test('binaries：https、sha256、platform/arch 与去重', () => {
   assert.ok(issues.some((i) => i.field === 'binaries[2].arch'))
   assert.ok(issues.some((i) => i.field === 'binaries[3].dest'))
   assert.ok(issues.some((i) => i.field === 'binaries[5]' && i.message.includes('重复')))
+
+  // 镜像同样必须 https（逐源回退时不能降级到明文源）。
+  assert.ok(
+    spec
+      .validatePackageManifest({
+        ...base,
+        binaries: [{ ...bin, mirrors: ['http://mirror.example.com/tool.zip'] }]
+      })
+      .issues.some((i) => i.field === 'binaries[0].mirrors[0]')
+  )
 })
 
 test('i18n 字段与 interface 截图数量受限', () => {

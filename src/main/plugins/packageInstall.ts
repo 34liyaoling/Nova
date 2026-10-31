@@ -10,6 +10,12 @@ import { mkdir, readFile, readdir, rm, copyFile } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { swapDirectory } from './atomicSwap'
 import {
+  ensureBinary,
+  selectBinaries,
+  writeBinaryPointer,
+  type BinaryDeps
+} from './binaries'
+import {
   PACKAGE_NAME_RE,
   validatePackageManifest,
   type NovaPackageManifest
@@ -22,12 +28,21 @@ export interface PackageInstallOptions {
   skillsDir: string
   /** 把包内声明的 MCP server 合并进账号配置（并热重载）。 */
   mergeMcpServers: (servers: Record<string, unknown>) => Promise<void>
+  /** 全局二进制缓存根（`~/.nova/cache/bin`）；给出才会按平台下载并写指针。 */
+  binaryCacheDir?: string
+  /** 覆盖平台判断（默认当前进程）。 */
+  platform?: string
+  arch?: string
+  /** 测试注入：下载实现与时钟。 */
+  binaryDeps?: BinaryDeps
 }
 
 export interface PackageInstallOutcome {
   ok: boolean
   skills: string[]
   mcpServers: string[]
+  /** 本次按平台落地的二进制（dest 名称）。 */
+  binaries: string[]
   error?: string
 }
 
@@ -71,11 +86,12 @@ export async function installPackageComponents(
   const validated = validatePackageManifest(opts.manifest)
   if (!validated.ok) {
     const detail = validated.issues.map((i) => `${i.field}: ${i.message}`).join('; ')
-    return { ok: false, skills: [], mcpServers: [], error: `包清单非法：${detail}` }
+    return { ok: false, skills: [], mcpServers: [], binaries: [], error: `包清单非法：${detail}` }
   }
 
   const installedSkills: string[] = []
   const installedMcp: string[] = []
+  const installedBinaries: string[] = []
 
   try {
     for (const skill of opts.manifest.skills ?? []) {
@@ -121,12 +137,32 @@ export async function installPackageComponents(
       installedMcp.push(...Object.keys(servers))
     }
 
-    return { ok: true, skills: installedSkills, mcpServers: installedMcp }
+    // 二进制：真实字节进全局缓存，包内只写指针（P5）。
+    if (opts.binaryCacheDir) {
+      const platform = opts.platform ?? process.platform
+      const arch = opts.arch ?? process.arch
+      for (const bin of selectBinaries(opts.manifest.binaries, platform, arch)) {
+        const result = await ensureBinary(bin, opts.binaryCacheDir, opts.binaryDeps)
+        if (!result.ok || !result.path) {
+          throw new Error(`二进制不可用（${bin.dest}）：${result.error ?? '未知原因'}`)
+        }
+        await writeBinaryPointer(opts.packageRoot, bin, result.path)
+        installedBinaries.push(bin.dest)
+      }
+    }
+
+    return {
+      ok: true,
+      skills: installedSkills,
+      mcpServers: installedMcp,
+      binaries: installedBinaries
+    }
   } catch (e) {
     return {
       ok: false,
       skills: installedSkills,
       mcpServers: installedMcp,
+      binaries: installedBinaries,
       error: e instanceof Error ? e.message : String(e)
     }
   }
