@@ -11,6 +11,8 @@ release3/
 # 按版本号命名的产物目录（NOVA_OUT_DIR=release-1.0.5 之类）：
 # 内含安装包与 win-unpacked，单版本 500M+，绝不能进仓库
 release-*/
+# 打 1.0.11 时 release3 的旧产物被扫描服务占住，改用 release4
+release4/
 
 # Logs
 *.log
