@@ -1,20 +1,17 @@
 import {
+  BookOpen,
   Brain,
   Bug,
   Clock,
   CodeXml,
-  File,
-  FileText,
   Film,
   FolderOpen,
   GitBranch,
   Globe,
-  LayoutTemplate,
+  Lightbulb,
   ListOrdered,
   PlugZap,
-  Presentation,
-  Table2,
-  TestTube,
+  Search,
   WandSparkles,
   Wrench,
   type LucideIcon
@@ -35,23 +32,21 @@ export const MARKET_TABS: Array<{ value: PluginType; label: string; hint: string
   { value: 'mcp', label: '应用接入', hint: '通过 MCP 协议连接本地文件、仓库与第三方服务' }
 ]
 
-/** 已知插件的图标（id 与 plugin_catalog.id 一一对应）。 */
+/** 已知插件的图标（id 与 plugin_catalog.id 一一对应；只含第三方收录条目）。 */
 const PLUGIN_ICONS: Record<string, LucideIcon> = {
-  'skill.docx': FileText,
-  'skill.xlsx': Table2,
-  'skill.pptx': Presentation,
-  'skill.pdf': File,
-  'skill.frontend-design': LayoutTemplate,
-  'skill.webapp-testing': TestTube,
   'skill.video-shotcraft': Film,
-  'agent.code-reviewer': CodeXml,
-  'agent.debugger': Bug,
+  'skill.brainstorming': Lightbulb,
+  'skill.systematic-debugging': Bug,
+  'agent.wshobson-code-reviewer': CodeXml,
+  'agent.wshobson-debugger': Bug,
   'mcp.filesystem': FolderOpen,
   'mcp.git': GitBranch,
   'mcp.fetch': Globe,
   'mcp.memory': Brain,
   'mcp.sequential-thinking': ListOrdered,
-  'mcp.time': Clock
+  'mcp.time': Clock,
+  'mcp.context7': BookOpen,
+  'mcp.duckduckgo': Search
 }
 
 /** 目录里新增了前端还没画图标的条目时，按类型给一个中性图标。 */
