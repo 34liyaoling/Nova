@@ -1,6 +1,6 @@
 {
   "name": "nova",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "Nova - AI Desktop Assistant powered by LLM Server",
   "main": "./out/main/index.js",
   "scripts": {
