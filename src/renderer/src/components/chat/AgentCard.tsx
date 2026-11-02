@@ -37,6 +37,18 @@ const STATUS_META = {
     cls: 'text-yellow-600 dark:text-yellow-500',
     dot: 'bg-yellow-500',
   },
+  // 保护性终止：不是故障、也不是用户操作，用琥珀色并写明原因方向。
+  loop_guard: {
+    label: '循环保护终止',
+    cls: 'text-amber-600 dark:text-amber-500',
+    dot: 'bg-amber-500',
+  },
+  // 预算超限：本回合调用/派发/token 越界，属保护性终止。
+  budget_exceeded: {
+    label: '预算超限',
+    cls: 'text-amber-600 dark:text-amber-500',
+    dot: 'bg-amber-500',
+  },
 } as const
 
 /** 渲染单个子代理内部的一条执行记录。 */
