@@ -9,18 +9,35 @@ import type { AgentDefinition } from '@shared/types'
  */
 interface AgentState {
   agents: AgentDefinition[]
+  /**
+   * 市场专家总开关（来自服务端 `/api/agent/policy.marketAgentEnabled`）。
+   *
+   * <p>默认 false = 下线；拉取失败也按 false 处理（fail-closed），入口与请求上送
+   * 均以本字段为准。内置子代理不读这个字段。</p>
+   */
+  enabled: boolean
   scanning: boolean
   error: string | null
+  setEnabled: (enabled: boolean) => void
   scan: (userId?: number | null) => Promise<void>
   reset: () => void
 }
 
-export const useAgentStore = create<AgentState>((set) => ({
+export const useAgentStore = create<AgentState>((set, get) => ({
   agents: [],
+  enabled: false,
   scanning: false,
   error: null,
 
+  setEnabled: (enabled) =>
+    set(enabled ? { enabled: true } : { enabled: false, agents: [], scanning: false, error: null }),
+
   scan: async (userId) => {
+    // 下线状态下不触碰本地专家目录，并清空可能残留的旧缓存。
+    if (!get().enabled) {
+      set({ agents: [], scanning: false, error: null })
+      return
+    }
     if (typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) {
       set({ agents: [], scanning: false, error: null })
       return
@@ -42,5 +59,5 @@ export const useAgentStore = create<AgentState>((set) => ({
     }
   },
 
-  reset: () => set({ agents: [], scanning: false, error: null }),
+  reset: () => set({ agents: [], enabled: false, scanning: false, error: null }),
 }))

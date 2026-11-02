@@ -47,6 +47,8 @@ export function PluginMarketPage(): JSX.Element {
   const closeMarket = useWorkspaceStore((s) => s.closeMarket)
   const projectPath = useWorkspaceStore((s) => s.projectPath)
   const user = useAuthStore((s) => s.user)
+  // 市场专家总开关：关闭时“专家”分区从页签与目录里一并消失。
+  const marketAgentEnabled = useAgentStore((s) => s.enabled)
 
   const [tab, setTab] = useState<PluginType>('skill')
   const [query, setQuery] = useState('')
@@ -68,7 +70,15 @@ export function PluginMarketPage(): JSX.Element {
   const [sourceBusy, setSourceBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const activeTab = MARKET_TABS.find((t) => t.value === tab) ?? MARKET_TABS[0]
+  const visibleTabs = marketAgentEnabled
+    ? MARKET_TABS
+    : MARKET_TABS.filter((t) => t.value !== 'agent')
+  const activeTab = visibleTabs.find((t) => t.value === tab) ?? visibleTabs[0]
+
+  // 开关切到关闭时，若当前停在专家页签，退回技能页，避免请求空的 agent 目录。
+  useEffect(() => {
+    if (!marketAgentEnabled && tab === 'agent') setTab('skill')
+  }, [marketAgentEnabled, tab])
 
   const loadCatalog = useCallback(async (type: PluginType): Promise<void> => {
     setLoading(true)
@@ -132,7 +142,7 @@ export function PluginMarketPage(): JSX.Element {
             if (!alive || !res?.removed?.length) return
             console.info('[market] 已清理本机残留:', res.removed)
             void useSkillStore.getState().scan(projectPath, userId)
-            void useAgentStore.getState().scan(userId)
+            if (marketAgentEnabled) void useAgentStore.getState().scan(userId)
             void loadMcpTools()
           })
           .catch((e) => console.warn('[market] 本机残留清理失败:', e))
@@ -182,7 +192,7 @@ export function PluginMarketPage(): JSX.Element {
       await useSkillStore.getState().scan(projectPath, user?.userId ?? null)
     } else if (type === 'mcp') {
       await loadMcpTools()
-    } else if (type === 'agent') {
+    } else if (type === 'agent' && marketAgentEnabled) {
       await useAgentStore.getState().scan(user?.userId ?? null)
     }
   }
@@ -337,7 +347,7 @@ export function PluginMarketPage(): JSX.Element {
       })
       setRemovedInstalled([])
       await useSkillStore.getState().scan(projectPath, user.userId)
-      await useAgentStore.getState().scan(user.userId)
+      if (marketAgentEnabled) await useAgentStore.getState().scan(user.userId)
       await loadMcpTools()
       showToast('success', `已清理 ${ids.length} 个已下架插件`)
     } catch (e) {
@@ -465,7 +475,9 @@ export function PluginMarketPage(): JSX.Element {
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索技能、专家或 MCP 服务"
+                placeholder={
+                  marketAgentEnabled ? '搜索技能、专家或 MCP 服务' : '搜索技能或 MCP 服务'
+                }
                 spellCheck={false}
                 className={cn(
                   'h-9 w-full rounded-lg border border-border bg-surface-sunken pl-9 pr-3 text-[13px] text-foreground',
@@ -479,7 +491,7 @@ export function PluginMarketPage(): JSX.Element {
 
         <Tabs
           className="mt-5"
-          tabs={MARKET_TABS.map((t) => ({ label: t.label, value: t.value }))}
+          tabs={visibleTabs.map((t) => ({ label: t.label, value: t.value }))}
           value={tab}
           onChange={(value) => setTab(value as PluginType)}
         />

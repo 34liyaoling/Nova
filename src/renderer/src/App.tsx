@@ -16,6 +16,7 @@ import { useSkillStore } from '@/stores/skillStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { useChatStore } from '@/stores/chatStore'
 import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
+import { getAgentPolicy } from '@/services/policy'
 import { primeRuntimeEnv } from '@/services/runtimeEnv'
 import { registerRuntimeProgressToasts } from '@/services/runtimeProgress'
 
@@ -28,6 +29,8 @@ function MainApp(): JSX.Element {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const userId = useAuthStore((s) => s.user?.userId)
   const projectPath = useWorkspaceStore((s) => s.projectPath)
+  // 市场专家总开关（服务端下发）：默认关闭，关闭时不扫描、不上送专家定义。
+  const marketAgentEnabled = useAgentStore((s) => s.enabled)
   // 插件市场占据主画布：打开时右栏（步骤检视器）与拖拽条一并让位，保持整页观感。
   const marketOpen = useWorkspaceStore((s) => s.marketOpen)
 
@@ -72,15 +75,37 @@ function MainApp(): JSX.Element {
     void useSkillStore.getState().scan(projectPath || null, userId ?? null)
   }, [isAuthenticated, projectPath, userId])
 
-  // 市场专家扫描：定义在用户本地（user × device 隔离），登录后读一次；
+  // 市场专家开关：登录后先读服务端策略；读取失败按关闭处理（fail-closed）。
+  useEffect(() => {
+    if (!isAuthenticated) {
+      useAgentStore.getState().setEnabled(false)
+      return
+    }
+    let alive = true
+    void getAgentPolicy()
+      .then((p) => {
+        if (alive) useAgentStore.getState().setEnabled(p.marketAgentEnabled === true)
+      })
+      .catch((e) => {
+        if (!alive) return
+        console.warn('[market-agent] 策略读取失败，按关闭处理:', e)
+        useAgentStore.getState().setEnabled(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [isAuthenticated, userId])
+
+  // 市场专家扫描：仅在开关打开时执行。定义在用户本地（user × device 隔离），
   // 服务端读不到这些文件，聊天时由 chatStore 随请求上送。
   useEffect(() => {
     if (!isAuthenticated) {
       useAgentStore.getState().reset()
       return
     }
+    if (!marketAgentEnabled) return
     void useAgentStore.getState().scan(userId ?? null)
-  }, [isAuthenticated, userId])
+  }, [isAuthenticated, userId, marketAgentEnabled])
 
   // MCP 租户切换：登录 / 换号 / 登出都必须重挂 server。
   // 不做这件事的话，上一个账号的 server（含其 env 凭据）会继续跑，

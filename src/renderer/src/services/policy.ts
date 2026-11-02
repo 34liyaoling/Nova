@@ -11,6 +11,8 @@ import { apiGet } from './api'
 export interface AgentPolicySnapshot {
   /** 审批卡在服务端最多等待多少秒，超时按拒绝处理。 */
   approvalTimeoutSeconds: number
+  /** 市场专家（插件市场 type=agent）总开关；缺失/拉取失败时前端按 false 处理。 */
+  marketAgentEnabled: boolean
 }
 
 export function getAgentPolicy(): Promise<AgentPolicySnapshot> {

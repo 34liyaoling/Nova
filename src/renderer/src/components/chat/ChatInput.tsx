@@ -97,7 +97,13 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const disabledSkills = useSkillStore((s) => s.disabled)
   // 市场专家同样进这个菜单，但语义不同：选中后写入「请使用某专家」的指令，
   // 由模型按工具清单里的 sub_agent__<code> 派发；专家不是 /命令，不能补全成 /name。
-  const agents = useAgentStore((s) => s.agents)
+  const installedAgents = useAgentStore((s) => s.agents)
+  const marketAgentEnabled = useAgentStore((s) => s.enabled)
+  // 专家下线后不并入斜杠候选；保留空数组避免每次渲染产生新引用。
+  const agents = useMemo(
+    () => (marketAgentEnabled ? installedAgents : []),
+    [marketAgentEnabled, installedAgents]
+  )
 
   const [value, setValue] = useState('')
   // 已附加的文本/代码文件（随本条消息上传，发送后清空）。

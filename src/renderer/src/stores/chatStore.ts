@@ -1650,8 +1650,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       images: options?.images?.map(toImagePayload),
       skills: useSkillStore.getState().enabledSkills(),
       // 市场专家定义在用户本地（服务端读不到），由客户端扫描后随请求上送；
-      // 无专家时不带该字段，保持与旧行为完全一致。
-      ...(useAgentStore.getState().agents.length > 0
+      // 无专家或总开关关闭时不带该字段，保持与旧行为完全一致。
+      ...(useAgentStore.getState().enabled && useAgentStore.getState().agents.length > 0
         ? { agents: useAgentStore.getState().agents }
         : {}),
       forcedSkill: options?.forcedSkill,
