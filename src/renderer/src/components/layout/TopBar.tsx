@@ -82,8 +82,8 @@ export function TopBar() {
             type="button"
             onClick={() => setPreviewOpen(true)}
             aria-expanded={false}
-            aria-label="打开工具面板"
-            title="打开工具面板"
+            aria-label="打开工具面板，恢复到关闭前的宽度"
+            title="打开面板"
             className={cn(
               'flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground',
               'transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground',

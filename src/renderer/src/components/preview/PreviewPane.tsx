@@ -556,8 +556,13 @@ export const PreviewPane: FC = () => {
       type="button"
       onClick={() => setPreviewExpanded(!previewExpanded)}
       aria-expanded={previewExpanded}
-      aria-label={previewExpanded ? '收起' : '展开'}
-      title={previewExpanded ? '收起，恢复面板原宽度' : '展开，铺满会话主区域'}
+      // 悬停只给眼睛看：四个字；完整语义留给读屏。
+      aria-label={
+        previewExpanded
+          ? '将工具面板恢复到原来的宽度'
+          : '将工具面板铺满整个会话区域，再次点击恢复原宽度'
+      }
+      title={previewExpanded ? '恢复宽度' : '铺满会话'}
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
     >
       {previewExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -571,8 +576,8 @@ export const PreviewPane: FC = () => {
       type="button"
       onClick={() => setPreviewOpen(false)}
       aria-expanded={true}
-      aria-label="关闭工具面板"
-      title="关闭工具面板"
+      aria-label="关闭工具面板，聊天画布恢复占满整个会话区域"
+      title="关闭面板"
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
     >
       <PanelRightClose className="h-4 w-4" />
@@ -606,7 +611,7 @@ export const PreviewPane: FC = () => {
               // 返回产物汇总/进入 diff 前的步骤检视器（closeDiff 只切视图态）。
               onClick={closeDiff}
               aria-label="返回产物汇总"
-              title="返回产物汇总"
+              title="返回汇总"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -636,7 +641,7 @@ export const PreviewPane: FC = () => {
               type="button"
               onClick={() => inspectStep(null)}
               aria-label="返回产物汇总"
-              title="返回产物汇总"
+              title="返回汇总"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
             >
               <ChevronLeft className="h-4 w-4" />
