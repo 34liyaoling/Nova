@@ -135,6 +135,36 @@ test('没有增删的文件整份视为一段；≤6 行时全显', () => {
   assert.equal(shortRows.filter((r) => r.kind === 'fold').length, 0)
 })
 
+test('折叠行标注的省略数等于实际隐藏的未变行数', () => {
+  const sample = (n, changed) => {
+    let text = makeFile(n)
+    for (const k of changed) text = text.replace(`line ${k}\n`, `line ${k} changed\n`)
+    return text
+  }
+  for (const [n, changed] of [
+    [30, [5, 16, 27]],
+    [11, [3, 11]],
+    [100, [50]]
+  ]) {
+    const numbered = numberDiffRows(computeLineDiff(makeFile(n), sample(n, changed)))
+    const rows = buildDiffDisplayRows(numbered, { showAll: false })
+    const folds = rows.filter((r) => r.kind === 'fold')
+    const sameTotal = numbered.filter((r) => r.row.type === 'same').length
+    const sameShown = rows.filter((r) => r.kind === 'line' && r.row.type === 'same').length
+    assert.equal(
+      folds.reduce((sum, r) => sum + r.skipped, 0),
+      sameTotal - sameShown,
+      `${n} 行样例：各折叠行标注的省略数之和必须等于实际隐藏的未变行数`
+    )
+    for (const f of folds) {
+      assert.ok(
+        numbered.slice(f.key, f.key + f.skipped).every((r) => r.row.type === 'same'),
+        '省略段必须全部是未变行，不能把改动行算进省略数'
+      )
+    }
+  }
+})
+
 test('10 行未变 + 改动被分散：每段未变整段折叠，不再只藏 4 行', () => {
   // 真实形态：30 行文件里改了第 5/16/27 行，两段 10 行未变夹在中间。
   const oldText = makeFile(30)
