@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FC } from 'react'
+import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 import { FileCode, Plus, Minus, ChevronDown, ChevronRight } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { computeLineDiff, type LineDiffRow as DiffRow } from '@shared/lineDiff'
@@ -38,10 +38,10 @@ const FoldRow: FC<{
       type="button"
       onClick={onToggle}
       title={expanded ? '收起该段' : '展开该段'}
-      className="sticky left-0 z-10 flex items-center gap-1 px-2 py-px text-left font-mono text-[10px] leading-5 text-muted-foreground transition-colors duration-fast ease-standard hover:text-foreground"
+      className="sticky left-0 z-10 flex select-none items-center gap-1 px-2 py-px text-left font-mono text-[10px] leading-5 text-muted-foreground transition-colors duration-fast ease-standard hover:text-foreground"
     >
       {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-      <span className="select-none">
+      <span>
         {expanded ? `⋯ 收起（${skipped} 行）` : `⋯ 省略 ${skipped} 行`}
       </span>
     </button>
@@ -66,34 +66,35 @@ const DiffLine: FC<{
         isAdd ? 'bg-emerald-500/10' : isDel ? 'bg-red-500/10' : ''
       )}
     >
-      {/* 行号槽整体 sticky：横向滚动时固定可见，且用不透明底色盖住滑过的正文 */}
-      <span className="sticky left-0 z-10 flex shrink-0 bg-card">
-        <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] leading-5 text-muted-foreground/50">
+      {/* 行号槽整体 sticky：横向滚动时固定可见，且用不透明底色盖住滑过的正文。
+          整槽 select-none：复制代码时不能把行号/标记带进剪贴板。 */}
+      <span className="sticky left-0 z-10 flex shrink-0 select-none bg-card">
+        <span className="w-9 shrink-0 pr-1.5 text-right text-[10px] leading-5 text-muted-foreground">
           {oldNo ?? ''}
         </span>
-        <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] leading-5 text-muted-foreground/50">
+        <span className="w-9 shrink-0 pr-1.5 text-right text-[10px] leading-5 text-muted-foreground">
           {newNo ?? ''}
         </span>
         <span
           className={cn(
-            'w-4 shrink-0 select-none text-center font-semibold',
-            isAdd ? 'text-emerald-600 dark:text-emerald-400' : '',
-            isDel ? 'text-red-500 dark:text-red-400' : '',
+            'w-4 shrink-0 text-center font-semibold',
+            isAdd ? 'text-emerald-700 dark:text-emerald-400' : '',
+            isDel ? 'text-red-600 dark:text-red-400' : '',
             !isAdd && !isDel ? 'text-transparent' : ''
           )}
         >
           {isAdd ? '+' : isDel ? '-' : ' '}
         </span>
       </span>
+      {/* 空内容不再用 NBSP 占位：那会被复制进剪贴板（不可见字符）。行高由左侧
+          行号槽撑住，空行直接留空即可。 */}
       {html ? (
         <span
           className="whitespace-pre pr-3 text-foreground/90"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <span className="whitespace-pre pr-3 text-foreground/90">
-          {content === '' ? '\u00A0' : content}
-        </span>
+        <span className="whitespace-pre pr-3 text-foreground/90">{content}</span>
       )}
     </div>
   )
@@ -134,11 +135,11 @@ const FileRow: FC<{
         </span>
       ) : null}
       <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
-        <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+        <span className="flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400">
           <Plus className="h-2.5 w-2.5" />
           {file.additions}
         </span>
-        <span className="flex items-center gap-0.5 text-red-500 dark:text-red-400">
+        <span className="flex items-center gap-0.5 text-red-600 dark:text-red-400">
           <Minus className="h-2.5 w-2.5" />
           {file.deletions}
         </span>
@@ -154,6 +155,8 @@ export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
   const [viewMode, setViewMode] = useState<'changes' | 'all'>('changes')
   /** 已展开的折叠段（键为折叠段在完整 diff 中的起始下标）。 */
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set())
+  /** diff 正文滚动容器：切文件时必须把横向/纵向偏移归零。 */
+  const scrollRef = useRef<HTMLDivElement | null>(null)
 
   // 选中项跟随文件清单：清单里还在就保持，否则回落到第一个。
   useEffect(() => {
@@ -180,9 +183,15 @@ export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
     [numbered, viewMode, expanded]
   )
 
-  // 切文件时收起所有展开段，避免把上一份文件的展开状态带过去。
+  // 切文件时收起所有展开段，并把滚动位置归零：同一个滚动容器复用在所有文件上，
+  // 残留的偏移会让新文件一打开就停在中段（甚至横向停在半截路径上）。
   useEffect(() => {
     setExpanded(new Set())
+    const el = scrollRef.current
+    if (el) {
+      el.scrollTop = 0
+      el.scrollLeft = 0
+    }
   }, [selected?.absPath])
 
   // 整文件高亮一次（新旧各一次），按行取用；未知语言/超长文件为 null，安静退回纯文本。
@@ -269,25 +278,40 @@ export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
             <span>仅记录了该文件的行数变化（改动由命令行或 MCP 工具产生），没有可逐行预览的内容</span>
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-auto pt-1">
-            {display.map((item, idx) =>
-              item.kind === 'fold' ? (
-                <FoldRow
-                  key={`fold-${item.key}-${idx}`}
-                  skipped={item.skipped}
-                  expanded={item.expanded}
-                  onToggle={() => toggleFold(item.key)}
-                />
-              ) : (
-                <DiffLine
-                  key={idx}
-                  row={item.row}
-                  oldNo={item.oldNo}
-                  newNo={item.newNo}
-                  html={item.row.type === 'del'
-                    ? highlighted?.old?.[item.oldNo ? item.oldNo - 1 : -1] ?? null
-                    : highlighted?.new?.[item.newNo ? item.newNo - 1 : -1] ?? null}
-                />
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto pt-1">
+            {display.length === 0 ? (
+              // 0 行 ≠ 渲染失败：新建/清空/删除的空文件本来就没有 diff 行。
+              // 给一句明确说明，避免用户把空白面板读成「没改动」。
+              <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center text-xs text-muted-foreground">
+                <span className="font-mono text-foreground/80">{selected.path}</span>
+                <span>
+                  {selected.kind === 'created'
+                    ? '空文件（0 行）：本轮新建，没有内容'
+                    : selected.kind === 'deleted'
+                      ? '空文件（0 行）：本轮删除，没有内容'
+                      : '文件为空（0 行），本轮没有内容改动'}
+                </span>
+              </div>
+            ) : (
+              display.map((item, idx) =>
+                item.kind === 'fold' ? (
+                  <FoldRow
+                    key={`fold-${item.key}-${idx}`}
+                    skipped={item.skipped}
+                    expanded={item.expanded}
+                    onToggle={() => toggleFold(item.key)}
+                  />
+                ) : (
+                  <DiffLine
+                    key={idx}
+                    row={item.row}
+                    oldNo={item.oldNo}
+                    newNo={item.newNo}
+                    html={item.row.type === 'del'
+                      ? highlighted?.old?.[item.oldNo ? item.oldNo - 1 : -1] ?? null
+                      : highlighted?.new?.[item.newNo ? item.newNo - 1 : -1] ?? null}
+                  />
+                )
               )
             )}
           </div>
