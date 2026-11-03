@@ -1,3 +1,4 @@
+import { PanelRightOpen } from 'lucide-react'
 import { useChatStore } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { usePreviewPaneWidth } from '@/hooks/usePreviewPaneWidth'
@@ -33,6 +34,9 @@ export function TopBar() {
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)
   // 插件市场占据主画布时右栏被隐藏，顶栏占位同步归零，避免右侧空出一格。
   const marketOpen = useWorkspaceStore((s) => s.marketOpen)
+  // 面板关闭后唯一的重新打开入口就在这里（右栏整块卸载，不再留 40px 轨道）。
+  const previewOpen = useChatStore((s) => s.previewOpen)
+  const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
   const isMac = window.nova?.platform === 'darwin'
 
   return (
@@ -69,9 +73,29 @@ export function TopBar() {
         <AppMenuBar />
       </div>
 
-      {/* ── Middle: drag region ────────────────────────────────────────── */}
-      {/* 右侧整片是拖拽区，留给系统叠层按钮。不要往最右端加可点元素。 */}
-      <div className="min-w-0 flex-1" />
+      {/* ── Middle: drag region + 面板关闭时的重开入口 ───────────────────── */}
+      {/* 右侧整片是拖拽区，留给系统叠层按钮。唯一的可点元素（打开工具面板）
+          要显式 no-drag，并在 Windows/Linux 留出叠层按钮的宽度，不能被它们压住。 */}
+      <div className="flex min-w-0 flex-1 items-center justify-end">
+        {!previewOpen && !marketOpen ? (
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            aria-expanded={false}
+            aria-label="打开工具面板"
+            title="打开工具面板"
+            className={cn(
+              'flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground',
+              'transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground',
+              '[-webkit-app-region:no-drag]',
+              // Windows/Linux 的叠层按钮（最小化/最大化/关闭）约 138px，再留 8px 呼吸。
+              isMac ? 'mr-3' : 'mr-[146px]'
+            )}
+          >
+            <PanelRightOpen className="h-4 w-4" />
+          </button>
+        ) : null}
+      </div>
 
       {/* ── Right: 宽度对齐右栏（仅占位，不画分界线）──────────────────── */}
       {/* 宽度和过渡与 PreviewPane 的 aside 完全一致，开合/拖拽都不会错位。 */}
@@ -79,7 +103,7 @@ export function TopBar() {
         style={{ width: marketOpen ? 0 : previewPaneWidth }}
         className={cn(
           'shrink-0',
-          !previewResizing && 'transition-[width] duration-base ease-standard'
+          !previewResizing && 'transition-[width] duration-fast ease-standard'
         )}
       />
     </header>

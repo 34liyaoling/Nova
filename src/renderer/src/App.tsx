@@ -36,6 +36,7 @@ function MainApp(): JSX.Element {
   // 右栏展开（铺满会话主区域）：纯 CSS 布局切换 —— 直接把聊天画布 display:none，
   // 右栏靠 flex-1 吃掉剩余宽度；不测量、不重排 diff。
   const previewExpanded = useChatStore((s) => s.previewExpanded)
+  const previewOpen = useChatStore((s) => s.previewOpen)
   const paneExpanded = previewExpanded && !marketOpen
 
   // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
@@ -312,10 +313,11 @@ function MainApp(): JSX.Element {
 
         {/* 聊天画布 / 右栏之间的零宽拖拽分隔条（右栏保持无容器观感，见组件注释）。
             展开态没有可拖动的对象，整条隐藏。 */}
-        {!marketOpen && !previewExpanded && <PreviewResizer />}
+        {previewOpen && !marketOpen && !previewExpanded && <PreviewResizer />}
 
-        {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步 */}
-        {!marketOpen && <PreviewPane />}
+        {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步。
+            关闭态整块不渲染（聊天画布占满），重开入口在顶栏（TopBar）。 */}
+        {previewOpen && !marketOpen && <PreviewPane />}
       </div>
 
       {/* Toast Notifications */}

@@ -445,7 +445,6 @@ export const PreviewPane: FC = () => {
   const paneWidth = usePreviewPaneWidth()
   const previewExpanded = useChatStore((s) => s.previewExpanded)
   const setPreviewExpanded = useChatStore((s) => s.setPreviewExpanded)
-  const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
   const closeDiff = useChatStore((s) => s.closeDiff)
   const conversationId = currentConversation?.id ?? 0
@@ -565,6 +564,21 @@ export const PreviewPane: FC = () => {
     </button>
   ) : null
 
+  // 面板开关：关闭整块工具面板（聊天画布占满），重开入口在顶栏。
+  // 与展开/恢复是两个独立控件，图标也不同（PanelRightClose vs Minimize2）。
+  const panelToggle = (
+    <button
+      type="button"
+      onClick={() => setPreviewOpen(false)}
+      aria-expanded={true}
+      aria-label="关闭工具面板"
+      title="关闭工具面板"
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+    >
+      <PanelRightClose className="h-4 w-4" />
+    </button>
+  )
+
   return (
     <aside
       // 展开态交给 flex-1 吃掉聊天画布让出的宽度；不写死像素，也就没有测量与抖动。
@@ -585,17 +599,7 @@ export const PreviewPane: FC = () => {
       )}
     >
       <div className="flex h-11 shrink-0 items-center gap-1 px-2">
-        {!previewOpen ? (
-          <button
-            type="button"
-            onClick={() => setPreviewOpen(true)}
-            aria-label="展开面板"
-            title="展开面板"
-            className="mx-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
-          >
-            <PanelRightOpen className="h-4 w-4" />
-          </button>
-        ) : previewView === 'diff' ? (
+        {previewView === 'diff' ? (
           <>
             <button
               type="button"
@@ -624,17 +628,7 @@ export const PreviewPane: FC = () => {
               </span>
             ) : null}
             {sizeToggle}
-            <button
-              type="button"
-              // 只折叠、不退出 diff：再展开必须还是这份文件修改明细。
-              // 视图归位只发生在切换会话（clearInspectedStep）时。
-              onClick={() => setPreviewOpen(false)}
-              aria-label="收起面板"
-              title="收起面板"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
-            >
-              <PanelRightClose className="h-4 w-4" />
-            </button>
+            {panelToggle}
           </>
         ) : view ? (
           <>
@@ -656,15 +650,7 @@ export const PreviewPane: FC = () => {
                 : STEP_TITLE[view.kind]}
             </span>
             {sizeToggle}
-            <button
-              type="button"
-              onClick={togglePreview}
-              aria-label="收起面板"
-              title="收起面板"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
-            >
-              <PanelRightClose className="h-4 w-4" />
-            </button>
+            {panelToggle}
           </>
         ) : (
           <>
@@ -675,15 +661,7 @@ export const PreviewPane: FC = () => {
               产物汇总
             </span>
             {sizeToggle}
-            <button
-              type="button"
-              onClick={togglePreview}
-              aria-label="收起面板"
-              title="收起面板"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
-            >
-              <PanelRightClose className="h-4 w-4" />
-            </button>
+            {panelToggle}
           </>
         )}
       </div>

@@ -78,7 +78,7 @@ export function PreviewResizer() {
     window.addEventListener('pointerup', handleUp)
   }
 
-  // 折叠轨道态（40px 展开按钮）不提供拖拽。
+  // 面板关闭时没有可拖拽的对象（右栏整块不渲染）。
   if (!previewOpen) return null
 
   return (
