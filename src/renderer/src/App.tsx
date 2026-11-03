@@ -316,8 +316,8 @@ function MainApp(): JSX.Element {
         {previewOpen && !marketOpen && !previewExpanded && <PreviewResizer />}
 
         {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步。
-            关闭态整块不渲染（聊天画布占满），重开入口在顶栏（TopBar）。 */}
-        {previewOpen && !marketOpen && <PreviewPane />}
+            常驻挂载：关闭态折成 40px 轨道，展开入口就在轨道内（原位置）。 */}
+        {!marketOpen && <PreviewPane />}
       </div>
 
       {/* Toast Notifications */}

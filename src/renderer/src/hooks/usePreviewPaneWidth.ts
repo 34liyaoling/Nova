@@ -5,8 +5,8 @@ import { useChatStore } from '@/stores/chatStore'
  * 右栏宽度的唯一口径 —— PreviewPane 的 <aside> 与 TopBar 右侧占位格都从这里取值，
  * 两处永远只差一帧以内，开合/拖拽动画不会错位。
  *
- * 关闭态返回 0：面板整块不渲染，聊天画布吃掉全部宽度，重新打开入口在顶栏
- * （见 TopBar 的「打开工具面板」按钮），不再保留 40px 折叠轨道。
+ * 关闭态返回 40px 折叠轨道：右栏仍挂载，头部只有一个居中的展开按钮
+ * （与改造前的形态一致），聊天画布让出这 40px。
  *
  * 其余三档语义保持改版前的默认值：
  * - 步骤检视器：340px；
@@ -15,6 +15,7 @@ import { useChatStore } from '@/stores/chatStore'
  * 用户拖过分隔条后 previewWidth 非 null，检视器与 diff 统一用该自定义值；
  * 双击分隔条清除偏好，回到这里的自适应默认档。
  */
+export const PREVIEW_RAIL_WIDTH = 40
 const INSPECTOR_DEFAULT_WIDTH = 340
 
 const DIFF_DEFAULT_MIN = 360
@@ -41,7 +42,7 @@ export function usePreviewPaneWidth(): number {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  if (!previewOpen) return 0
+  if (!previewOpen) return PREVIEW_RAIL_WIDTH
   if (customWidth != null) return customWidth
   return previewView === 'diff'
     ? diffDefaultWidth(viewportWidth)

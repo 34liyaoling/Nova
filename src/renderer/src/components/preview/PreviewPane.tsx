@@ -604,7 +604,17 @@ export const PreviewPane: FC = () => {
       )}
     >
       <div className="flex h-11 shrink-0 items-center gap-1 px-2">
-        {previewView === 'diff' ? (
+        {!previewOpen ? (
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            aria-label="打开工具面板，恢复到关闭前的宽度"
+            title="打开面板"
+            className="mx-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+          >
+            <PanelRightOpen className="h-4 w-4" />
+          </button>
+        ) : previewView === 'diff' ? (
           <>
             <button
               type="button"
