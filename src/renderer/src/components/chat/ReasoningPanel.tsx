@@ -11,7 +11,7 @@ export interface ReasoningPanelProps {
 }
 
 /** 思考内容超过可视高度后启用的滚动区上限：留在视口内，底部入口才跟得住。 */
-const CONTENT_MAX_HEIGHT = '70vh'
+const CONTENT_MAX_HEIGHT = '60vh'
 
 /**
  * Collapsible panel that renders the model's chain-of-thought reasoning.
@@ -48,7 +48,10 @@ export const ReasoningPanel: FC<ReasoningPanelProps> = ({ content, isStreaming }
       return
     }
     const measure = (): void => {
-      setOverflowing(box.scrollHeight > box.clientHeight + 1)
+      // 只认「真的能滚」：内容恰好放下时 scrollHeight == clientHeight，不会多出横条；
+      // 也不能留容差，否则内容溢出 1px 时反而漏挂入口。高度上限只由 CSS 决定，
+      // 这里不写任何与 60vh 相关的数字，改上限不影响判定。
+      setOverflowing(box.scrollHeight > box.clientHeight)
     }
     measure()
     const ro = new ResizeObserver(measure)
