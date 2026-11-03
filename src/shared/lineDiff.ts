@@ -23,10 +23,14 @@ export const MAX_DIFF_CELLS = 4_000_000
  * （"a\nb\n" 是 2 行而非 3 行，与 git 的行数口径一致）。
  * 额外剥掉行尾遗留的 '\r'：CRLF 仓库（Windows git autocrlf 检出）按 '\n'
  * 切行后每行末尾都挂着 '\r'，一旦某次写入用了 LF，未改动行也会被误判为增删。
+ * 首行的 UTF-8 BOM 也一并剥掉：磁盘读取（decodeFileText）已剥，而 `git show`
+ * 的输出没剥，两者对同一文件口径不一致时，第一行会凭空多出一对 +1/-1。
+ * BOM 属于编码标记而非内容，VS Code 也只把它当 encoding 显示。
  */
 export function toLogicalLines(text: string | null | undefined): string[] {
   if (!text) return []
-  const lines = text.split('\n')
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const lines = src.split('\n')
   if (lines[lines.length - 1] === '') lines.pop()
   return lines.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
 }

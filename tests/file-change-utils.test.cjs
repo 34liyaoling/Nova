@@ -80,6 +80,19 @@ test('toLogicalLines 剥掉 CRLF 的 \\r，避免未改动行被误判为增删'
   assert.deepEqual(toLogicalLines(null), [])
 })
 
+test('toLogicalLines 统一剥离 UTF-8 BOM：HEAD 与磁盘不再对第一行误报', () => {
+  assert.deepEqual(toLogicalLines('\uFEFFa\nb'), ['a', 'b'])
+  assert.deepEqual(toLogicalLines('\uFEFFa\nb'), toLogicalLines('a\nb'))
+  // 只有 BOM 不同（git show 保留 BOM、decodeFileText 已剥）时必须判为无改动
+  assert.deepEqual(
+    computeLineDiff('\uFEFFa\nb\n', 'a\nb\n').filter((r) => r.type !== 'same'),
+    []
+  )
+  assert.deepEqual(countDiffLines('\uFEFFa\nb\n', 'a\nb\n'), { additions: 0, deletions: 0 })
+  // BOM 单独占一个文件时按空文件处理（VS Code 也只把它当编码标记）
+  assert.deepEqual(toLogicalLines('\uFEFF'), [])
+})
+
 test('超大文件不跑 LCS：退化为整份替换，结果仍是有限值', () => {
   const big = Array.from({ length: 3000 }, (_, i) => `line-${i}`).join('\n')
   const bigger = Array.from({ length: 3000 }, (_, i) => `other-${i}`).join('\n')
