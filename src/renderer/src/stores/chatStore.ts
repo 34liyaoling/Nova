@@ -553,6 +553,15 @@ export interface ChatState {
   togglePreview: () => void
 
   /**
+   * 右栏是否铺满会话主区域（展开态）。
+   *
+   * <p>纯 UI 状态，**不进 localStorage**：收起要回到用户拖动的宽度，展开不能污染
+   * 那份宽度偏好。收起面板（折叠成 40px 轨道）时自动归位为 false。</p>
+   */
+  previewExpanded: boolean
+  setPreviewExpanded: (expanded: boolean) => void
+
+  /**
    * 设定右栏自定义宽度并持久化；传 null 清除偏好、回到各视图自适应默认档
    * （分隔条双击即复位）。
    */
@@ -1415,6 +1424,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   diffTurnKey: null,
   previewWidth: readStoredPreviewWidth(),
   previewResizing: false,
+  // 展开态是本机临时 UI 状态：不落盘，刷新后按用户拖动的宽度显示。
+  previewExpanded: false,
   stepFocus: null,
   composerDraft: null,
   composerReset: null,
@@ -2015,6 +2026,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             inspectedStep: null,
             previewView: 'inspector',
             previewOpen: false,
+            previewExpanded: false,
             stepFocus: null,
             // diff 指定的轮次属于上一个会话，一并归位，否则切过去仍指向旧数据
             diffSummary: null,
@@ -2034,9 +2046,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ...(step ? { previewOpen: true } : {}),
     }),
 
-  setPreviewOpen: (open) => set({ previewOpen: open }),
+  // 收起面板时一并退出展开态：只剩 40px 轨道时没有「铺满」这回事，
+  // 否则下次点开右栏会立刻铺满整个主区域。
+  setPreviewOpen: (open) =>
+    set(open ? { previewOpen: true } : { previewOpen: false, previewExpanded: false }),
 
-  togglePreview: () => set((state) => ({ previewOpen: !state.previewOpen })),
+  togglePreview: () =>
+    set((state) =>
+      state.previewOpen
+        ? { previewOpen: false, previewExpanded: false }
+        : { previewOpen: true }
+    ),
+
+  // 只切布局状态，不碰 previewWidth / localStorage。
+  setPreviewExpanded: (expanded) => set({ previewExpanded: expanded }),
 
   setPreviewWidth: (width) => {
     if (width == null) {

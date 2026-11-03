@@ -33,6 +33,10 @@ function MainApp(): JSX.Element {
   const marketAgentEnabled = useAgentStore((s) => s.enabled)
   // 插件市场占据主画布：打开时右栏（步骤检视器）与拖拽条一并让位，保持整页观感。
   const marketOpen = useWorkspaceStore((s) => s.marketOpen)
+  // 右栏展开（铺满会话主区域）：纯 CSS 布局切换 —— 直接把聊天画布 display:none，
+  // 右栏靠 flex-1 吃掉剩余宽度；不测量、不重排 diff。
+  const previewExpanded = useChatStore((s) => s.previewExpanded)
+  const paneExpanded = previewExpanded && !marketOpen
 
   // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
   // 会话/模型数据 —— 现在未登录也停在主界面，不清空就会把它们暴露在界面上。
@@ -291,7 +295,10 @@ function MainApp(): JSX.Element {
 
             未登录时这张画布不再放行对话：整块让给 <LoginPage />，登录成功后
             isAuthenticated 变化，自动切回 <ChatView />。 */}
-        <main className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard">
+        <main
+          style={paneExpanded ? { display: 'none' } : undefined}
+          className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-elevation-1 transition-colors duration-slow ease-standard"
+        >
           {isAuthenticated ? (
             marketOpen ? (
               <PluginMarketPage />
@@ -303,8 +310,9 @@ function MainApp(): JSX.Element {
           )}
         </main>
 
-        {/* 聊天画布 / 右栏之间的零宽拖拽分隔条（右栏保持无容器观感，见组件注释） */}
-        {!marketOpen && <PreviewResizer />}
+        {/* 聊天画布 / 右栏之间的零宽拖拽分隔条（右栏保持无容器观感，见组件注释）。
+            展开态没有可拖动的对象，整条隐藏。 */}
+        {!marketOpen && !previewExpanded && <PreviewResizer />}
 
         {/* Right pane — 步骤检视器：跟随主叙事区里被点中的那一步 */}
         {!marketOpen && <PreviewPane />}

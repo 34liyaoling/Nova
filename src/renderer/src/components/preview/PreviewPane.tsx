@@ -3,7 +3,9 @@ import {
   Bot,
   Brain,
   ChevronLeft,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   PanelRightClose,
   PanelRightOpen,
 } from 'lucide-react'
@@ -441,6 +443,8 @@ export const PreviewPane: FC = () => {
   const previewView = useChatStore((s) => s.previewView)
   const previewResizing = useChatStore((s) => s.previewResizing)
   const paneWidth = usePreviewPaneWidth()
+  const previewExpanded = useChatStore((s) => s.previewExpanded)
+  const setPreviewExpanded = useChatStore((s) => s.setPreviewExpanded)
   const togglePreview = useChatStore((s) => s.togglePreview)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
   const closeDiff = useChatStore((s) => s.closeDiff)
@@ -525,9 +529,46 @@ export const PreviewPane: FC = () => {
     setBodyShown(previewOpen)
   }
 
+  // Esc 收起展开态：只在展开态挂监听；焦点在输入框/可编辑区时不拦（聊天框的
+  // Esc 有自己的语义，不能因为右栏铺满就被吞掉）。
+  useEffect(() => {
+    if (!previewExpanded) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        if (
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable
+        ) {
+          return
+        }
+      }
+      setPreviewExpanded(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [previewExpanded, setPreviewExpanded])
+
+  // 右栏铺满/恢复。图标随状态切换，与面板折叠按钮分开摆放（同一行、最右侧）。
+  const sizeToggle = previewOpen ? (
+    <button
+      type="button"
+      onClick={() => setPreviewExpanded(!previewExpanded)}
+      aria-expanded={previewExpanded}
+      aria-label={previewExpanded ? '收起' : '展开'}
+      title={previewExpanded ? '收起，恢复面板原宽度' : '展开，铺满会话主区域'}
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+    >
+      {previewExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+    </button>
+  ) : null
+
   return (
     <aside
-      style={{ width: paneWidth }}
+      // 展开态交给 flex-1 吃掉聊天画布让出的宽度；不写死像素，也就没有测量与抖动。
+      style={previewExpanded ? undefined : { width: paneWidth }}
       onTransitionEnd={handleWidthTransitionEnd}
       className={cn(
         // 右栏同左栏：与顶栏同底色连成一整块轨道、不画分界线，Mica 可用时一起让开
@@ -535,9 +576,12 @@ export const PreviewPane: FC = () => {
         // 注意：右栏刻意保持「无容器」观感，宽度拖拽只改这一个 width，
         // 不套外框、不加底色/描边。宽度口径统一走 usePreviewPaneWidth：
         // 折叠 40px / 检视器 340px / diff 360–660px 自适应 / 用户自定义 px。
-        'mica-surface flex shrink-0 flex-col',
+        'mica-surface flex flex-col',
+        previewExpanded ? 'min-w-0 flex-1' : 'shrink-0',
         // 拖拽中关掉宽度过渡，否则宽度会迟滞于鼠标；开合/双击复位时保留动效。
-        !previewResizing && 'transition-[width] duration-base ease-standard'
+        // 120ms（duration-fast）覆盖开合与双击复位；偏好减少动态效果时完全不加动画。
+        !previewResizing &&
+          'transition-[width] duration-fast ease-standard motion-reduce:transition-none'
       )}
     >
       <div className="flex h-11 shrink-0 items-center gap-1 px-2">
@@ -579,6 +623,7 @@ export const PreviewPane: FC = () => {
                 </span>
               </span>
             ) : null}
+            {sizeToggle}
             <button
               type="button"
               // 只折叠、不退出 diff：再展开必须还是这份文件修改明细。
@@ -610,6 +655,7 @@ export const PreviewPane: FC = () => {
                 ? getToolLabel(view.tool?.name)
                 : STEP_TITLE[view.kind]}
             </span>
+            {sizeToggle}
             <button
               type="button"
               onClick={togglePreview}
@@ -628,6 +674,7 @@ export const PreviewPane: FC = () => {
             <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
               产物汇总
             </span>
+            {sizeToggle}
             <button
               type="button"
               onClick={togglePreview}
