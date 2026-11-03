@@ -30,7 +30,14 @@ import {
   setTurnRootResolver,
   type TurnCommitEvent,
 } from './fileTurnSnapshots'
-import { isTrackableStatus, parsePorcelainZ } from './fileChangeUtils'
+import {
+  classifyFileContent,
+  fitsContentBudget,
+  isTrackableStatus,
+  parsePorcelainZ,
+  resolveDeletedRecord,
+  type ContentUnavailableReason,
+} from './fileChangeUtils'
 import { countDiffLines } from '../../shared/lineDiff'
 import { languageForPath } from '../../shared/codeLanguage'
 import { buildCommandEnv } from '../runtimes/env'
@@ -526,6 +533,8 @@ interface FileChangeRecord {
    * 界面必须据此显示「无内容可预览」，而不是把空串当成「文件被清空」。
    */
   contentAvailable?: boolean
+  /** 无正文的具体原因：二进制 / 超大文件 / 会话预算用尽。界面据此给准确文案。 */
+  contentUnavailableReason?: ContentUnavailableReason
   /** 改动性质；缺省按 oldContent 是否为 null 判定。 */
   kind?: 'created' | 'modified' | 'deleted'
 }
@@ -850,15 +859,16 @@ function trackFileChange(
   root: string,
   absPath: string,
   oldContent: string | null,
-  newContent: string
+  newContent: string,
+  opts?: {
+    unavailableReason?: ContentUnavailableReason
+    kindOverride?: 'created' | 'modified' | 'deleted'
+  }
 ): void {
   if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) return
   // 只记项目根内的文件：智能体经常把探针脚本写到 %TEMP%（或仓库外的临时目录），
   // 它们不是本项目的改动，出现在「文件已更改」里纯属噪音 —— 而且多半随后就被删掉。
   if (!isInsideRoot(absPath, root)) return
-  // 文本且体积合规才记：二进制/超大内容不进卡片、也不落盘
-  if (!isTrackableText(newContent)) return
-  if (oldContent !== null && !isTrackableText(oldContent)) return
   try {
     // 写路径必须先读盘：主进程重启后内存为空，直接新建会把磁盘上的历史轮覆盖掉
     const tracking = trackingForWrite(conversationId)
@@ -873,8 +883,19 @@ function trackFileChange(
     // 留在卡片里 —— 而这轮它本该没有任何痕迹。
     const existing = recs.get(absPath)
     const baseline = existing ? existing.oldContent : oldContent
-    // 与轮起点完全一致 = 这轮写了个寂寞（读后原样写回），不占卡片也不占磁盘
-    if (baseline === newContent) {
+
+    // 二进制 / 超大文件：不存正文，但**仍然保留一条记录**。
+    // 旧实现直接 return，文件从卡片里凭空消失，用户以为本轮没碰过它；
+    // GitHub/GitLab 的做法是列出来并标注「Binary / too large」。
+    const newClass = classifyFileContent(newContent, MAX_TRACKED_FILE_CHARS)
+    const oldClass =
+      oldContent === null ? ('text' as const) : classifyFileContent(oldContent, MAX_TRACKED_FILE_CHARS)
+    const contentIssue: ContentUnavailableReason | null =
+      newClass !== 'text' ? newClass : oldClass !== 'text' ? oldClass : null
+
+    // 与轮起点完全一致 = 这轮写了个寂寞（读后原样写回），不占卡片也不占磁盘。
+    // 无正文记录（newContent 为空串）不参与这个判断，否则第二次捕获会把整条删掉。
+    if (contentIssue === null && opts?.unavailableReason === undefined && baseline === newContent) {
       if (existing) {
         recs.delete(absPath)
         scheduleTrackingFlush(conversationId)
@@ -892,15 +913,36 @@ function trackFileChange(
       }
     }
     // 总量预算按整个会话算（旧实现只算当前轮，多轮累积后照样能撑爆 IPC）。
+    // 判断必须扣掉该路径已有记录的占用：旧实现用 `!recs.has(absPath)`，等于让
+    // 已记录的文件永久绕过预算。
     // 超预算时仍记录文件与行数，只是不带正文 —— 卡片要显示「哪些文件改了」，
     // 预览区再提示无内容可看，比整条记录消失有用得多。
+    const existingChars = existing
+      ? (existing.oldContent?.length ?? 0) + existing.newContent.length
+      : 0
     const overBudget =
-      !recs.has(absPath) && convContentChars(tracking) >= MAX_TOTAL_CONTENT_CHARS
+      contentIssue === null &&
+      opts?.unavailableReason === undefined &&
+      !fitsContentBudget({
+        totalChars: convContentChars(tracking),
+        existingChars,
+        incomingChars: (baseline?.length ?? 0) + newContent.length,
+        limit: MAX_TOTAL_CONTENT_CHARS,
+      })
     if (overBudget) console.warn('[trackFileChange] 会话内容预算用尽，只保留统计:', absPath)
-    const contentAvailable = !overBudget
-    const { additions, deletions } = countDiffLines(baseline, newContent)
+    const unavailableReason: ContentUnavailableReason | null =
+      opts?.unavailableReason ?? contentIssue ?? (overBudget ? 'budget' : null)
+    const contentAvailable = unavailableReason === null
+    // 二进制不按 UTF-8 切行算增删：旧实现实测把 2.4MB 的 jar 算成 11537 行；
+    // 文本（含超大文本）仍给真实行数。
+    const { additions, deletions } =
+      unavailableReason === 'binary'
+        ? { additions: 0, deletions: 0 }
+        : countDiffLines(baseline, newContent)
     // 性质按磁盘现状判断：写空文件 ≠ 删除，只有文件真的不在才算 deleted
     const existsAfter = existsSync(absPath)
+    const kind =
+      opts?.kindOverride ?? (!existsAfter ? 'deleted' : baseline === null ? 'created' : 'modified')
     recs.set(absPath, {
       oldContent: contentAvailable ? baseline : null,
       newContent: contentAvailable ? newContent : '',
@@ -908,7 +950,8 @@ function trackFileChange(
       additions,
       deletions,
       contentAvailable,
-      kind: !existsAfter ? 'deleted' : baseline === null ? 'created' : 'modified',
+      contentUnavailableReason: unavailableReason ?? undefined,
+      kind,
     })
     scheduleTrackingFlush(conversationId)
 
@@ -3566,17 +3609,6 @@ function execGit(
 }
 
 /**
- * 内容是否值得记进变更卡片（文本且体积在限内）。
- *
- * 二进制文件（含 NUL 字节）一律跳过：它们既不能在 diff 面板里阅读，
- * 按 UTF-8 切行算出来的行数也毫无意义 —— 实测一个 2.4MB 的 jar 被算成 11537 行。
- */
-function isTrackableText(content: string): boolean {
-  if (content.length > MAX_TRACKED_FILE_CHARS) return false
-  return !content.slice(0, 8000).includes('\u0000')
-}
-
-/**
  * 路径是否在会话工作目录内（Windows 大小写不敏感，按分隔符对齐避免 `proj2` 命中 `proj`）。
  *
  * <p>用 realpath 前的字面比较即可：absPath 与 root 都来自同一套 resolve，符号链接
@@ -3647,6 +3679,26 @@ async function captureGitChanges(
       // 记进去就是「追踪错误」（卡片列出用户根本没在本项目里动过的文件）。
       if (!isInsideRoot(absPath, root)) continue
 
+      // 超大文件不读盘：读出几 MB 再丢掉没有收益。仍然记一条「存在改动」，
+      // 由界面提示「超过 2 MB，不做逐行预览」。旧实现把它整条 continue 掉，
+      // 用户会以为什么都没发生。
+      const createdByStatus = entry.status.trim() === '??' || entry.status.trim() === 'A'
+      if (!isDeletion) {
+        let size: number | null = null
+        try {
+          size = (await stat(absPath)).size
+        } catch {
+          size = null
+        }
+        if (size !== null && size > MAX_TRACKED_FILE_CHARS) {
+          trackFileChange(conversationId, root, absPath, null, '', {
+            unavailableReason: 'too-large',
+            kindOverride: createdByStatus ? 'created' : 'modified',
+          })
+          continue
+        }
+      }
+
       // 旧内容：git show HEAD:<path>（未跟踪/新增文件会失败 → null）
       let oldContent: string | null = null
       try {
@@ -3665,12 +3717,10 @@ async function captureGitChanges(
         newContent = null
       }
 
+      // 二进制/超大由 trackFileChange 分类：仍会留下记录，只是不带正文。
       if (newContent !== null) {
-        if (!isTrackableText(newContent)) continue
-        if (oldContent !== null && !isTrackableText(oldContent)) continue
         trackFileChange(conversationId, root, absPath, oldContent, newContent)
       } else if (oldContent !== null) {
-        if (!isTrackableText(oldContent)) continue
         trackFileChange(conversationId, root, absPath, oldContent, '')
       }
     }
@@ -3918,23 +3968,18 @@ function reconcileRecordsWithDisk(recs: Map<string, FileChangeRecord>): number {
       exists = true
     }
     if (exists) continue
-    const kind = rec.kind ?? (rec.oldContent === null ? 'created' : 'modified')
-    if (kind === 'created') {
+    // 新建后又被删掉 → 整条抹掉；其余改成 deleted。
+    // 无正文的记录不能重算删除行数（重算会得到 0），保留写入时的统计。
+    const next = resolveDeletedRecord(rec)
+    if (next === null) {
       recs.delete(absPath)
       changed += 1
       continue
     }
-    if (kind === 'deleted') continue
-    const { deletions } = countDiffLines(rec.oldContent ?? '', '')
-    recs.set(absPath, {
-      ...rec,
-      oldContent: rec.oldContent ?? '',
-      newContent: '',
-      additions: 0,
-      deletions,
-      kind: 'deleted',
-    })
-    changed += 1
+    if (next !== rec) {
+      recs.set(absPath, next)
+      changed += 1
+    }
   }
   return changed
 }
@@ -4002,6 +4047,10 @@ function buildSummary(
       deletions: rec.deletions,
       kind: rec.kind,
       contentAvailable: withContent && contentAvailable,
+      // 只有「确实拿不到正文」时才带原因；withContent=false 是列表场景，界面不读它。
+      contentUnavailableReason: withContent && !contentAvailable
+        ? rec.contentUnavailableReason
+        : undefined,
     }
   })
   return {

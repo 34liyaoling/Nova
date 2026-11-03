@@ -3,10 +3,18 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { load } = require('./helpers/load-ts.cjs')
 
-const { isDeletedStatus, isTrackableStatus, parsePorcelainZ } = load(
-  'src/main/ipc/fileChangeUtils.ts'
-)
-const { countDiffLines, computeLineDiff, toLogicalLines } = load('src/shared/lineDiff.ts')
+const lineDiff = load('src/shared/lineDiff.ts')
+const {
+  classifyFileContent,
+  fitsContentBudget,
+  isDeletedStatus,
+  isTrackableStatus,
+  parsePorcelainZ,
+  resolveDeletedRecord,
+} = load('src/main/ipc/fileChangeUtils.ts', {
+  '../../shared/lineDiff': lineDiff,
+})
+const { countDiffLines, computeLineDiff, toLogicalLines } = lineDiff
 
 test('parsePorcelainZ 原样保留中文/空格路径，并消费重命名的原路径', () => {
   const stdout = [
@@ -92,4 +100,73 @@ test('computeLineDiff 不为空内容造幻行（新建/清空文件）', () => 
   const cleared = computeLineDiff('a\nb\n', '')
   assert.deepEqual(cleared.map((r) => r.type), ['del', 'del'])
   assert.deepEqual(computeLineDiff(null, ''), [])
+})
+
+test('classifyFileContent：二进制与超大文件不再被静默丢弃', () => {
+  assert.equal(classifyFileContent(null, 100), 'text')
+  assert.equal(classifyFileContent('', 100), 'text')
+  assert.equal(classifyFileContent('hello\nworld', 100), 'text')
+  assert.equal(classifyFileContent('PK\u0000\u0001binary', 100), 'binary', '含 NUL 即二进制')
+  assert.equal(classifyFileContent('x'.repeat(101), 100), 'too-large')
+  assert.equal(classifyFileContent('x'.repeat(100), 100), 'text', '恰好等于上限不算超')
+})
+
+test('fitsContentBudget：已记录的文件不能绕过预算', () => {
+  const limit = 1000
+  // 已记录 400 字符的文件再写 300 字符 → 净增 300，仍然放得下
+  assert.equal(
+    fitsContentBudget({ totalChars: 400, existingChars: 400, incomingChars: 300, limit }),
+    true
+  )
+  // 旧实现只看「有没有记录」，于是这条永远返回 true —— 现在必须拦住
+  assert.equal(
+    fitsContentBudget({ totalChars: 900, existingChars: 400, incomingChars: 600, limit }),
+    false,
+    '扣掉旧占用后 1100 > 1000，必须判为超预算'
+  )
+  assert.equal(
+    fitsContentBudget({ totalChars: 0, existingChars: 0, incomingChars: 1000, limit }),
+    false,
+    '恰好达到上限按超预算处理（与旧口径一致）'
+  )
+})
+
+test('resolveDeletedRecord：新建后删掉整条抹除，无正文记录保留统计', () => {
+  assert.equal(
+    resolveDeletedRecord({
+      oldContent: null,
+      newContent: 'a\nb',
+      additions: 2,
+      deletions: 0,
+      kind: 'created',
+    }),
+    null
+  )
+
+  const available = resolveDeletedRecord({
+    oldContent: 'a\nb\nc\n',
+    newContent: 'a\nb\nc\nd\n',
+    additions: 1,
+    deletions: 0,
+    kind: 'modified',
+  })
+  assert.equal(available.kind, 'deleted')
+  assert.equal(available.newContent, '')
+  assert.equal(available.additions, 0)
+  assert.equal(available.deletions, 3, '删除行数按旧内容重算')
+
+  // 超预算/超大/二进制记录没有正文：不能重算成 0，否则卡片上的 −N 凭空消失
+  const unavailable = resolveDeletedRecord({
+    oldContent: null,
+    newContent: '',
+    additions: 4,
+    deletions: 2,
+    kind: 'modified',
+    contentAvailable: false,
+    contentUnavailableReason: 'too-large',
+  })
+  assert.equal(unavailable.kind, 'deleted')
+  assert.equal(unavailable.additions, 0)
+  assert.equal(unavailable.deletions, 2, '无正文时保留写入时的删除行数')
+  assert.equal(unavailable.contentUnavailableReason, 'too-large')
 })

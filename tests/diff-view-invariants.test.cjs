@@ -82,3 +82,13 @@ test('0 行的空文件有明确说明，不是空白面板', () => {
   assert.match(source, /空文件（0 行）：本轮新建，没有内容/)
   assert.match(source, /空文件（0 行）：本轮删除，没有内容/)
 })
+
+test('无正文文案按真实原因区分（二进制/超大/预算）', () => {
+  assert.match(source, /case 'binary':[\s\S]*?二进制文件，不做逐行预览/)
+  assert.match(source, /case 'too-large':[\s\S]*?文件超过 2 MB，不做逐行预览/)
+  assert.match(source, /case 'budget':[\s\S]*?预览内容预算已用尽/)
+  assert.ok(
+    !/改动由命令行或 MCP 工具产生/.test(source),
+    '不能再把预算/二进制/超大文件都归因给命令行或 MCP'
+  )
+})

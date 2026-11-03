@@ -7,6 +7,75 @@
  * 行级 diff 的行数统计不在这里 —— 它与右栏渲染共用 {@link ../shared/lineDiff}，
  * 避免主进程与渲染层各算一套、数字对不上。
  */
+import { countDiffLines } from '../../shared/lineDiff'
+
+/** 单条内容能否进 diff 面板：正常文本 / 二进制（含 NUL）/ 超出单文件上限。 */
+export type ContentClass = 'text' | 'binary' | 'too-large'
+
+/** 没有正文时告诉界面「为什么没有」，避免把超预算、二进制、超大文件都说成命令行改动。 */
+export type ContentUnavailableReason = 'binary' | 'too-large' | 'budget'
+
+/** 追踪记录里与「内容是否可预览」相关的最小字段集合。 */
+export interface FileRecordLike {
+  oldContent: string | null
+  newContent: string
+  additions: number
+  deletions: number
+  contentAvailable?: boolean
+  kind?: 'created' | 'modified' | 'deleted'
+  contentUnavailableReason?: ContentUnavailableReason
+  renamedFrom?: string
+}
+
+/**
+ * 判定内容类别。只看文件**前 8000 字符**是否含 NUL：整份扫描对大文件没有收益，
+ * 常见二进制（图片/压缩包/可执行文件）头部就会命中。
+ */
+export function classifyFileContent(content: string | null, maxChars: number): ContentClass {
+  if (content === null) return 'text'
+  if (content.length > maxChars) return 'too-large'
+  return content.slice(0, 8000).includes('\u0000') ? 'binary' : 'text'
+}
+
+/**
+ * 会话内容预算是否够存放这次记录。
+ *
+ * <p>必须扣掉该路径**已有**记录占用：旧实现只看「这条路径有没有记录」，
+ * 已记录的文件可以无视预算无限刷新，多轮累积后仍能把 IPC 撑爆。</p>
+ */
+export function fitsContentBudget(args: {
+  totalChars: number
+  existingChars: number
+  incomingChars: number
+  limit: number
+}): boolean {
+  return args.totalChars - args.existingChars + args.incomingChars < args.limit
+}
+
+/**
+ * 文件在磁盘上已消失时，该记录该怎么改。
+ *
+ * <p>返回 null = 本轮新建又删掉，整条抹掉；返回新记录 = 改成 deleted。
+ * 没有正文的记录无法重算删除行数，只能**保留写入时的统计** —— 旧实现会把它
+ * 重算成 0，卡片上的 −N 凭空消失。</p>
+ */
+export function resolveDeletedRecord<T extends FileRecordLike>(rec: T): T | null {
+  const kind = rec.kind ?? (rec.oldContent === null ? 'created' : 'modified')
+  if (kind === 'created') return null
+  if (kind === 'deleted') return rec
+  if (rec.contentAvailable === false) {
+    return { ...rec, newContent: '', additions: 0, kind: 'deleted' }
+  }
+  const { deletions } = countDiffLines(rec.oldContent ?? '', '')
+  return {
+    ...rec,
+    oldContent: rec.oldContent ?? '',
+    newContent: '',
+    additions: 0,
+    deletions,
+    kind: 'deleted',
+  }
+}
 
 export interface PorcelainEntry {
   /** 两列状态（XY），如 " M" / "??" / "R "。 */

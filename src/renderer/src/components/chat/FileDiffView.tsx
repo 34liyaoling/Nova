@@ -148,6 +148,21 @@ const FileRow: FC<{
   )
 }
 
+/** 无正文时的文案：按主进程给的真实原因说清楚，别一律怪给命令行/MCP。 */
+function unavailableText(reason: FileChangeInfo['contentUnavailableReason']): string {
+  switch (reason) {
+    case 'binary':
+      return '二进制文件，不做逐行预览（仅保留行数统计）'
+    case 'too-large':
+      return '文件超过 2 MB，不做逐行预览（仅保留行数统计）'
+    case 'budget':
+      return '本轮会话的预览内容预算已用尽，仅保留行数统计'
+    default:
+      // 列表态（withContent=false）不会走到这里；保留兜底文案。
+      return '仅记录了该文件的行数变化，没有可逐行预览的内容'
+  }
+}
+
 export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
   const files = summary?.files ?? []
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
@@ -275,7 +290,7 @@ export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
             <span className="font-mono text-[11px]">
               +{selected.additions} -{selected.deletions}
             </span>
-            <span>仅记录了该文件的行数变化（改动由命令行或 MCP 工具产生），没有可逐行预览的内容</span>
+            <span>{unavailableText(selected.contentUnavailableReason)}</span>
           </div>
         ) : (
           <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto pt-1">

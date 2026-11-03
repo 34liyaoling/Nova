@@ -910,6 +910,8 @@ export interface FileChangeInfo {
    * 界面据此显示「无内容可预览」，不能把空串当成「文件被清空」。
    */
   contentAvailable?: boolean
+  /** 无正文的具体原因；只有 contentAvailable=false 时才有值。 */
+  contentUnavailableReason?: 'binary' | 'too-large' | 'budget'
 }
 
 /** 一次任务（agent run）结束后返回的文件变更汇总 */
