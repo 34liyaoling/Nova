@@ -301,43 +301,57 @@ export const FileDiffView: FC<FileDiffViewProps> = ({ summary }) => {
             <span>{unavailableText(selected.contentUnavailableReason)}</span>
           </div>
         ) : (
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto pt-1">
-            {display.length === 0 ? (
-              // 0 行 ≠ 渲染失败：新建/清空/删除的空文件本来就没有 diff 行。
-              // 给一句明确说明，避免用户把空白面板读成「没改动」。
-              <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center text-xs text-muted-foreground">
-                <span className="font-mono text-foreground/80">{selected.path}</span>
-                <span>
-                  {selected.kind === 'created'
-                    ? '空文件（0 行）：本轮新建，没有内容'
-                    : selected.kind === 'deleted'
-                      ? '空文件（0 行）：本轮删除，没有内容'
-                      : '文件为空（0 行），本轮没有内容改动'}
-                </span>
+          <>
+            {/* 纯改名时 diff 里全是未变行，正文看起来和「没有改动」一样。GitHub 会在
+                文件头写明 “File renamed without changes”，这里给同口径的显式说明。 */}
+            {selected.renamedFrom ? (
+              <div className="flex shrink-0 items-center gap-1 border-b border-border/30 bg-sky-500/5 px-2 py-1 text-[10px] text-sky-700 dark:text-sky-400">
+                <span className="min-w-0 truncate font-mono">{selected.renamedFrom}</span>
+                <span aria-hidden="true">→</span>
+                <span className="min-w-0 truncate font-mono">{selected.path}</span>
+                {numbered.every((r) => r.row.type === 'same') ? (
+                  <span className="shrink-0">（内容未改动）</span>
+                ) : null}
               </div>
-            ) : (
-              display.map((item, idx) =>
-                item.kind === 'fold' ? (
-                  <FoldRow
-                    key={`fold-${item.key}-${idx}`}
-                    skipped={item.skipped}
-                    expanded={item.expanded}
-                    onToggle={() => toggleFold(item.key)}
-                  />
-                ) : (
-                  <DiffLine
-                    key={idx}
-                    row={item.row}
-                    oldNo={item.oldNo}
-                    newNo={item.newNo}
-                    html={item.row.type === 'del'
-                      ? highlighted?.old?.[item.oldNo ? item.oldNo - 1 : -1] ?? null
-                      : highlighted?.new?.[item.newNo ? item.newNo - 1 : -1] ?? null}
-                  />
+            ) : null}
+            <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto pt-1">
+              {display.length === 0 ? (
+                // 0 行 ≠ 渲染失败：新建/清空/删除的空文件本来就没有 diff 行。
+                // 给一句明确说明，避免用户把空白面板读成「没改动」。
+                <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center text-xs text-muted-foreground">
+                  <span className="font-mono text-foreground/80">{selected.path}</span>
+                  <span>
+                    {selected.kind === 'created'
+                      ? '空文件（0 行）：本轮新建，没有内容'
+                      : selected.kind === 'deleted'
+                        ? '空文件（0 行）：本轮删除，没有内容'
+                        : '文件为空（0 行），本轮没有内容改动'}
+                  </span>
+                </div>
+              ) : (
+                display.map((item, idx) =>
+                  item.kind === 'fold' ? (
+                    <FoldRow
+                      key={`fold-${item.key}-${idx}`}
+                      skipped={item.skipped}
+                      expanded={item.expanded}
+                      onToggle={() => toggleFold(item.key)}
+                    />
+                  ) : (
+                    <DiffLine
+                      key={idx}
+                      row={item.row}
+                      oldNo={item.oldNo}
+                      newNo={item.newNo}
+                      html={item.row.type === 'del'
+                        ? highlighted?.old?.[item.oldNo ? item.oldNo - 1 : -1] ?? null
+                        : highlighted?.new?.[item.newNo ? item.newNo - 1 : -1] ?? null}
+                    />
+                  )
                 )
-              )
-            )}
-          </div>
+              )}
+            </div>
+          </>
         )
       ) : (
         <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">

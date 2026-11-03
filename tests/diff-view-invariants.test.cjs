@@ -103,3 +103,9 @@ test('重命名有独立标识，且优先于「新增」', () => {
   const createdIdx = source.indexOf("kind === 'created' ? (")
   assert.ok(renameIdx >= 0 && createdIdx > renameIdx, '重命名徽标必须优先于新增/删除')
 })
+
+test('纯改名的正文标明「内容未改动」，不再只剩一段折叠行', () => {
+  assert.match(source, /selected\.renamedFrom \? \(/, '正文要显示改名来源')
+  assert.match(source, /numbered\.every\(\(r\) => r\.row\.type === 'same'\)/, '只有全部未变时才判定为纯改名')
+  assert.match(source, /（内容未改动）/, '纯改名要有明确文案')
+})
