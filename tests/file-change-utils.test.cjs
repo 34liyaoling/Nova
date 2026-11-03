@@ -36,6 +36,15 @@ test('parsePorcelainZ 原样保留中文/空格路径，并消费重命名的原
     ],
     '重命名的原路径必须被消费，不能多出一条假记录'
   )
+  assert.equal(entries[2].oldPath, '旧名字.txt', '改名必须留下原路径，供 HEAD:原路径 取基线')
+  assert.equal(entries[0].oldPath, undefined, '普通记录不能带 oldPath')
+  assert.equal(entries[1].oldPath, undefined)
+})
+
+test('parsePorcelainZ 复制（C）同样消费原路径，但不当作改名基线', () => {
+  const entries = parsePorcelainZ('C  副本.txt\0原件.txt\0')
+  assert.deepEqual(entries.map((e) => [e.status, e.path]), [['C ', '副本.txt']])
+  assert.equal(entries[0].oldPath, '原件.txt', '原路径要留下，由调用方按状态决定是否当改名')
 })
 
 test('parsePorcelainZ 丢弃空串与残项，不抛错', () => {

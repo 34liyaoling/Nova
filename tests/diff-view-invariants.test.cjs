@@ -92,3 +92,14 @@ test('无正文文案按真实原因区分（二进制/超大/预算）', () => 
     '不能再把预算/二进制/超大文件都归因给命令行或 MCP'
   )
 })
+
+test('重命名有独立标识，且优先于「新增」', () => {
+  assert.match(source, /file\.renamedFrom \? \(/, '必须读取主进程给的 renamedFrom')
+  assert.match(source, /title=\{`由 \$\{file\.renamedFrom\} 重命名`\}/, '悬停要能看到从哪个路径改名而来')
+  assert.match(source, /\n\s*重命名\n/, '徽标文案必须是「重命名」')
+  // renamedFrom 分支必须排在 created/deleted 之前：纯改名的新路径在 HEAD 里不存在，
+  // 若让 kind 先命中，会被误标成「新增」并显示 +N（整份标绿）。
+  const renameIdx = source.indexOf('file.renamedFrom ? (')
+  const createdIdx = source.indexOf("kind === 'created' ? (")
+  assert.ok(renameIdx >= 0 && createdIdx > renameIdx, '重命名徽标必须优先于新增/删除')
+})

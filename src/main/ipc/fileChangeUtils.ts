@@ -82,6 +82,8 @@ export interface PorcelainEntry {
   status: string
   /** 相对项目根的路径；重命名取新路径。 */
   path: string
+  /** 重命名/复制的原路径；-z 输出里紧跟在新路径之后。 */
+  oldPath?: string
 }
 
 /**
@@ -101,9 +103,12 @@ export function parsePorcelainZ(stdout: string): PorcelainEntry[] {
     if (!raw || raw.length < 4) continue
     const status = raw.slice(0, 2)
     const path = raw.slice(3)
-    // 重命名/复制：-z 下紧跟一条「原路径」，必须消费掉，否则它会变成一条假记录
-    if (status.includes('R') || status.includes('C')) i++
-    if (path) entries.push({ status, path })
+    // 重命名/复制：-z 下紧跟一条「原路径」，必须消费掉，否则它会变成一条假记录。
+    // 同时把原路径留下来 —— diff 基线要取 `HEAD:原路径`，否则新路径在 HEAD 里不存在，
+    // 会被误判成「新建 + 全文新增」，把一次改名渲染成满屏红绿。
+    const renamed = status.includes('R') || status.includes('C')
+    const oldPath = renamed ? parts[++i] : undefined
+    if (path) entries.push({ status, path, oldPath: oldPath || undefined })
   }
   return entries
 }

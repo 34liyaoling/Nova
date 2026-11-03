@@ -535,6 +535,8 @@ interface FileChangeRecord {
   contentAvailable?: boolean
   /** 无正文的具体原因：二进制 / 超大文件 / 会话预算用尽。界面据此给准确文案。 */
   contentUnavailableReason?: ContentUnavailableReason
+  /** 重命名的原路径；有值时说明本条是一次改名，而不是新建。 */
+  renamedFrom?: string
   /** 改动性质；缺省按 oldContent 是否为 null 判定。 */
   kind?: 'created' | 'modified' | 'deleted'
 }
@@ -863,6 +865,7 @@ function trackFileChange(
   opts?: {
     unavailableReason?: ContentUnavailableReason
     kindOverride?: 'created' | 'modified' | 'deleted'
+    renamedFrom?: string
   }
 ): void {
   if (typeof conversationId !== 'number' || !Number.isInteger(conversationId)) return
@@ -895,7 +898,14 @@ function trackFileChange(
 
     // 与轮起点完全一致 = 这轮写了个寂寞（读后原样写回），不占卡片也不占磁盘。
     // 无正文记录（newContent 为空串）不参与这个判断，否则第二次捕获会把整条删掉。
-    if (contentIssue === null && opts?.unavailableReason === undefined && baseline === newContent) {
+    // 纯改名时 oldContent 与新内容完全相同，但这一条**必须保留**：用户需要看到
+    // “文件从 A 改成 B”。只有普通的原样写回才抹掉。
+    if (
+      contentIssue === null &&
+      opts?.unavailableReason === undefined &&
+      opts?.renamedFrom === undefined &&
+      baseline === newContent
+    ) {
       if (existing) {
         recs.delete(absPath)
         scheduleTrackingFlush(conversationId)
@@ -951,6 +961,7 @@ function trackFileChange(
       deletions,
       contentAvailable,
       contentUnavailableReason: unavailableReason ?? undefined,
+      renamedFrom: opts?.renamedFrom,
       kind,
     })
     scheduleTrackingFlush(conversationId)
@@ -3679,6 +3690,19 @@ async function captureGitChanges(
       // 记进去就是「追踪错误」（卡片列出用户根本没在本项目里动过的文件）。
       if (!isInsideRoot(absPath, root)) continue
 
+      // 重命名：基线要取原路径在 HEAD 的内容，否则新路径在 HEAD 不存在 →
+      // 被当成「新建」并整份标绿（git 的 --stat 对纯改名是 0/0）。
+      // 复制（C）不在此列：git 把复制出的新文件按新增计行，用原路径当基线会把它
+      // 显示成一次 0/0 的「改名」，掩盖了新文件本身的 N 行。
+      const renamedFrom =
+        entry.status.includes('R') &&
+        entry.oldPath &&
+        entry.oldPath !== target &&
+        isInsideRoot(resolve(repoRoot, entry.oldPath), root)
+          ? entry.oldPath
+          : undefined
+      const baselineTarget = renamedFrom ?? target
+
       // 超大文件不读盘：读出几 MB 再丢掉没有收益。仍然记一条「存在改动」，
       // 由界面提示「超过 2 MB，不做逐行预览」。旧实现把它整条 continue 掉，
       // 用户会以为什么都没发生。
@@ -3694,6 +3718,7 @@ async function captureGitChanges(
           trackFileChange(conversationId, root, absPath, null, '', {
             unavailableReason: 'too-large',
             kindOverride: createdByStatus ? 'created' : 'modified',
+            renamedFrom,
           })
           continue
         }
@@ -3702,7 +3727,7 @@ async function captureGitChanges(
       // 旧内容：git show HEAD:<path>（未跟踪/新增文件会失败 → null）
       let oldContent: string | null = null
       try {
-        const show = await execGit(['show', `HEAD:${target}`], cwd)
+        const show = await execGit(['show', `HEAD:${baselineTarget}`], cwd)
         oldContent = show.stdout
       } catch {
         oldContent = null
@@ -3719,9 +3744,9 @@ async function captureGitChanges(
 
       // 二进制/超大由 trackFileChange 分类：仍会留下记录，只是不带正文。
       if (newContent !== null) {
-        trackFileChange(conversationId, root, absPath, oldContent, newContent)
+        trackFileChange(conversationId, root, absPath, oldContent, newContent, { renamedFrom })
       } else if (oldContent !== null) {
-        trackFileChange(conversationId, root, absPath, oldContent, '')
+        trackFileChange(conversationId, root, absPath, oldContent, '', { renamedFrom })
       }
     }
   } catch (e) {
@@ -4051,6 +4076,7 @@ function buildSummary(
       contentUnavailableReason: withContent && !contentAvailable
         ? rec.contentUnavailableReason
         : undefined,
+      renamedFrom: rec.renamedFrom,
     }
   })
   return {

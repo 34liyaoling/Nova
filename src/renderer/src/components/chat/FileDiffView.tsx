@@ -125,7 +125,15 @@ const FileRow: FC<{
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
         {file.path}
       </span>
-      {kind === 'created' ? (
+      {file.renamedFrom ? (
+        // 重命名要单独标出来：否则卡片只显示新路径、0 增删，用户会以为文件凭空出现。
+        <span
+          title={`由 ${file.renamedFrom} 重命名`}
+          className="shrink-0 rounded bg-sky-500/15 px-1 py-px text-[9px] font-medium text-sky-700 dark:text-sky-400"
+        >
+          重命名
+        </span>
+      ) : kind === 'created' ? (
         <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-px text-[9px] font-medium text-emerald-700 dark:text-emerald-400">
           新增
         </span>

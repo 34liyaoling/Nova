@@ -912,6 +912,8 @@ export interface FileChangeInfo {
   contentAvailable?: boolean
   /** 无正文的具体原因；只有 contentAvailable=false 时才有值。 */
   contentUnavailableReason?: 'binary' | 'too-large' | 'budget'
+  /** 重命名的原路径（相对项目根）；有值说明本条是一次改名，不是新建。 */
+  renamedFrom?: string
 }
 
 /** 一次任务（agent run）结束后返回的文件变更汇总 */
