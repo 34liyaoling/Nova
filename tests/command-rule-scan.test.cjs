@@ -28,6 +28,7 @@ const mod = load(
     },
     './fileChangeUtils': { isTrackableStatus: () => false, parsePorcelainZ: () => [] },
     '../../shared/lineDiff': { countDiffLines: () => ({ additions: 0, deletions: 0 }) },
+    '../../shared/codeLanguage': { languageForPath: () => 'text' },
     '../runtimes/env': { buildCommandEnv: () => ({}) },
     '../runtimes/commandHint': { detectRuntimeHint: () => null },
     '../runtimes/install': { installPython: async () => ({ ok: false }) },

@@ -42,6 +42,10 @@ test('background conversation tools must retain their own selected project', asy
     '../../shared/lineDiff': {
       countDiffLines: () => ({ additions: 0, deletions: 0 })
     },
+    // 扩展名 → highlight.js 语言，主进程只用来打标签，本用例给最小实现。
+    '../../shared/codeLanguage': {
+      languageForPath: () => 'text'
+    },
     // 沙箱策略与确认框已从 fileHandlers 抽成独立模块（权限状态是跨 IPC 面的横切
     // 关注点，继续内联会让工具实现与授权状态互相缠绕）。本用例只验证「会话绑定
     // 自己的项目根」，所以策略一律给"可写 + 标准审批"，确认框一律判拒 ——

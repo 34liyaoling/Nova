@@ -22,6 +22,7 @@ const { clampCommandTimeout, clampTaskWait } = load('src/main/ipc/fileHandlers.t
   './fileTurnSnapshots': {},
   './fileChangeUtils': {},
   '../../shared/lineDiff': {},
+  '../../shared/codeLanguage': {},
   '../runtimes/env': {},
   '../runtimes/commandHint': {},
   '../runtimes/install': {},

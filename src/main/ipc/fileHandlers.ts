@@ -20,7 +20,7 @@ import {
   type WriteStream
 } from 'fs'
 import { dialog, ipcMain, BrowserWindow, app, shell } from 'electron'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import {
@@ -32,6 +32,7 @@ import {
 } from './fileTurnSnapshots'
 import { isTrackableStatus, parsePorcelainZ } from './fileChangeUtils'
 import { countDiffLines } from '../../shared/lineDiff'
+import { languageForPath } from '../../shared/codeLanguage'
 import { buildCommandEnv } from '../runtimes/env'
 import { detectRuntimeHint } from '../runtimes/commandHint'
 import { installPython } from '../runtimes/install'
@@ -232,47 +233,6 @@ const MAX_ATTACHMENT_BYTES = 256 * 1024
 
 /** 一次最多附加的文件数量。 */
 const MAX_ATTACHMENT_FILES = 10
-
-/** 常见扩展名 → 代码围栏语言标识（未命中回退 text）。 */
-const EXT_LANGUAGE: Record<string, string> = {
-  '.ts': 'typescript',
-  '.tsx': 'tsx',
-  '.js': 'javascript',
-  '.jsx': 'jsx',
-  '.mjs': 'javascript',
-  '.cjs': 'javascript',
-  '.py': 'python',
-  '.java': 'java',
-  '.go': 'go',
-  '.rs': 'rust',
-  '.c': 'c',
-  '.h': 'c',
-  '.cpp': 'cpp',
-  '.hpp': 'cpp',
-  '.cs': 'csharp',
-  '.rb': 'ruby',
-  '.php': 'php',
-  '.kt': 'kotlin',
-  '.swift': 'swift',
-  '.json': 'json',
-  '.yaml': 'yaml',
-  '.yml': 'yaml',
-  '.toml': 'toml',
-  '.ini': 'ini',
-  '.md': 'markdown',
-  '.html': 'html',
-  '.css': 'css',
-  '.scss': 'scss',
-  '.less': 'less',
-  '.sql': 'sql',
-  '.sh': 'bash',
-  '.bat': 'batch',
-  '.ps1': 'powershell',
-  '.xml': 'xml',
-  '.txt': 'text',
-  '.log': 'text',
-  '.csv': 'text'
-}
 
 /**
  * 主进程硬校验：拒绝明显破坏性的系统命令，防止被渲染页或提示注入诱导执行。
@@ -1806,7 +1766,7 @@ async function readAttachment(
   return {
     content: decodeOutput(buf, truncated),
     truncated,
-    language: EXT_LANGUAGE[extname(absPath).toLowerCase()] ?? 'text',
+    language: languageForPath(absPath),
     size: st.size
   }
 }
