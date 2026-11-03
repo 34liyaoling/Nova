@@ -28,39 +28,40 @@ const lineNos = (rows) =>
     .filter((r) => r.kind === 'line')
     .map((r) => [r.oldNo, r.newNo])
 
-test('100 行只改第 50 行：折叠后行号是 47–53，而不是重数的 1–7', () => {
+test('100 行只改第 50 行：未变段整段折叠，行号仍是文件真实行号', () => {
   const oldText = makeFile(100)
   const newText = oldText.replace('line 50', 'line 50 changed')
   const rows = view(oldText, newText)
 
-  const oldNos = [...new Set(lineNos(rows).map(([o]) => o).filter((n) => n != null))]
-  const newNos = [...new Set(lineNos(rows).map(([, n]) => n).filter((n) => n != null))]
-  assert.deepEqual(oldNos, [47, 48, 49, 50, 51, 52, 53])
-  assert.deepEqual(newNos, [47, 48, 49, 50, 51, 52, 53])
+  assert.deepEqual(
+    lineNos(rows),
+    [[50, null], [null, 50]],
+    '仅看改动下只剩删/增两条，行号仍是文件里的第 50 行'
+  )
   assert.deepEqual(
     rows.filter((r) => r.kind === 'fold').map((r) => r.skipped),
-    [46, 47],
-    '首段省略 46 行（1–46），尾段省略 47 行（54–100）'
+    [49, 50],
+    '首段 1–49、尾段 51–100 整段折叠'
   )
 })
 
-test('改动在第 1 行：没有多余的首部省略，尾部省略行数正确', () => {
+test('改动在第 1 行：末尾长段整段折叠', () => {
   const oldText = makeFile(100)
   const newText = oldText.replace('line 1\n', 'line 1 changed\n')
   const rows = view(oldText, newText)
   const folds = rows.filter((r) => r.kind === 'fold')
   assert.equal(folds.length, 1)
-  assert.equal(folds[0].skipped, 96, '第 2–100 行共 99 行，保留 3 行后省略 96 行')
+  assert.equal(folds[0].skipped, 99, '第 2–100 行共 99 行，整段折叠')
   assert.equal(rows[0].kind, 'line')
 })
 
-test('改动在最后一行：没有多余的尾部省略，首部省略行数正确', () => {
+test('改动在最后一行：开头长段整段折叠', () => {
   const oldText = makeFile(100)
   const newText = oldText.replace('line 100', 'line 100 changed')
   const rows = view(oldText, newText)
   const folds = rows.filter((r) => r.kind === 'fold')
   assert.equal(folds.length, 1)
-  assert.equal(folds[0].skipped, 96, '第 1–99 行共 99 行，保留 3 行后省略 96 行')
+  assert.equal(folds[0].skipped, 99, '第 1–99 行共 99 行，整段折叠')
   assert.equal(rows[rows.length - 1].kind, 'line')
 })
 
@@ -77,12 +78,12 @@ test('两段改动间距恰好 2×CONTEXT（6 行）时不出现省略标记', (
   assert.deepEqual(mid, [4, 5, 6, 7, 8, 9])
 })
 
-test('间距 7 行时省略 1 行且计数正确', () => {
+test('间距 7 行时整段折叠，省略行数等于真实行数', () => {
   const oldText = makeFile(11)
   const newText = oldText.replace('line 3\n', 'line 3 changed\n').replace('line 11', 'line 11 changed')
   const folds = view(oldText, newText).filter((r) => r.kind === 'fold')
   assert.equal(folds.length, 1)
-  assert.equal(folds[0].skipped, 1)
+  assert.equal(folds[0].skipped, 7)
 })
 
 test('显示全部：没有省略标记，行数等于完整 diff 行数', () => {
@@ -106,12 +107,16 @@ test('展开省略段后能看到全部被折叠行，且保留收起入口', ()
 
   const fold = expanded.find((r) => r.kind === 'fold')
   assert.equal(fold.expanded, true)
-  assert.equal(fold.skipped, 46)
+  assert.equal(fold.skipped, 49, '收起的行数等于该段真实行数')
   assert.deepEqual(lineNos(expanded)[0], [1, 1], '展开后从文件第 1 行开始显示')
-  assert.equal(expanded.filter((r) => r.kind === 'line').length, 54, '展开首段 49 行 + 改动 2 行 + 尾部上下文 3 行')
+  assert.equal(
+    expanded.filter((r) => r.kind === 'line').length,
+    51,
+    '展开首段 49 行 + 改动 2 行；尾部未展开'
+  )
 })
 
-test('没有增删的文件整份视为一段；展开后显示全部行', () => {
+test('没有增删的文件整份视为一段；≤6 行时全显', () => {
   const text = makeFile(12)
   const numbered = numberDiffRows(computeLineDiff(text, text))
   const rows = buildDiffDisplayRows(numbered, { showAll: false })
@@ -123,6 +128,29 @@ test('没有增删的文件整份视为一段；展开后显示全部行', () =>
     expanded: new Set([0])
   })
   assert.equal(expanded.filter((r) => r.kind === 'line').length, 12)
+
+  const short = numberDiffRows(computeLineDiff(makeFile(5), makeFile(5)))
+  const shortRows = buildDiffDisplayRows(short, { showAll: false })
+  assert.equal(shortRows.length, 5, '5 行未变（≤6）必须整段显示，不能出现省略行')
+  assert.equal(shortRows.filter((r) => r.kind === 'fold').length, 0)
+})
+
+test('10 行未变 + 改动被分散：每段未变整段折叠，不再只藏 4 行', () => {
+  // 真实形态：30 行文件里改了第 5/16/27 行，两段 10 行未变夹在中间。
+  const oldText = makeFile(30)
+  const newText = oldText
+    .replace('line 5\n', 'line 5 changed\n')
+    .replace('line 16\n', 'line 16 changed\n')
+    .replace('line 27\n', 'line 27 changed\n')
+  const rows = view(oldText, newText)
+  const folds = rows.filter((r) => r.kind === 'fold')
+  assert.deepEqual(folds.map((r) => r.skipped), [10, 10], '两段 10 行未变各折成一条，省略行数等于真实行数')
+  assert.equal(
+    rows.filter((r) => r.kind === 'line').length,
+    13,
+    '只剩 3 处改动共 6 条 + 首尾短段 4/3 条；两段 10 行未变不再各露出 6 行'
+  )
+  assert.equal(rows.length, 15, '2 条省略 + 13 条可见')
 })
 
 test('纯新增/纯删除时两侧行号各自独立', () => {

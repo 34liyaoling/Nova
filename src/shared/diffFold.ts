@@ -7,8 +7,18 @@
 
 import type { LineDiffRow } from './lineDiff'
 
-/** 折叠块前后保留的上下文行数。 */
+/** 折叠提示行前后保留的上下文行数。 */
 export const DIFF_CONTEXT = 3
+
+/**
+ * 「仅看改动」下短段落的阈值：连续未变行 ≤ 2×CONTEXT（6 行）时整段显示，
+ * 超过就**整段折成一条省略行**。
+ *
+ * <p>此前是「保留两侧各 CONTEXT 行、只藏中间」：9 行未变只藏 3 行、显示 6 行，
+ * 用户看到的是「有一部分没折叠」，而不是真的只看改动。整段折叠后，省略行数
+ * 等于该段真实行数，展开也仍是全段。</p>
+ */
+const SMALL_RUN = DIFF_CONTEXT * 2
 
 /** 完整 diff 行 + 两侧各自独立的文件行号。 */
 export interface NumberedDiffRow {
@@ -51,23 +61,24 @@ const toLine = (r: NumberedDiffRow): DiffDisplayRow => ({
 /**
  * 把带行号的 diff 切成渲染行。
  *
- * <p>`showAll=true` 时不产生任何省略行；否则按 {@link DIFF_CONTEXT} 保留上下文：
- * 文件首段留尾部 3 行、尾段留头部 3 行、中间段两侧各 3 行，其余折成一个带真实
- * 跳过行数的省略行。`expanded` 里的段（键为该段起始下标）整段展开，并保留一个
- * 「收起」行；没有任何增删的文件整体视为一段。</p>
+ * <p>`showAll=true` 时不产生任何省略行；否则按 {@link SMALL_RUN} 处理未变段：
+ * 连续未变 ≤6 行整段显示，≥7 行整段折成一个带真实跳过行数的省略行。`expanded`
+ * 里的段（键为该段起始下标）整段展开，并保留一个「收起」行；没有任何增删的文件
+ * 整体视为一段。</p>
  */
 export function buildDiffDisplayRows(
   rows: NumberedDiffRow[],
   options: { showAll: boolean; expanded?: ReadonlySet<number>; context?: number }
 ): DiffDisplayRow[] {
   const context = options.context ?? DIFF_CONTEXT
+  const small = context * 2
   const expanded = options.expanded ?? new Set<number>()
   const out: DiffDisplayRow[] = []
   if (rows.length === 0) return out
 
   const hasChange = rows.some((r) => r.row.type !== 'same')
   if (!hasChange) {
-    if (options.showAll || rows.length <= context) return rows.map(toLine)
+    if (options.showAll || rows.length <= small) return rows.map(toLine)
     const key = 0
     if (expanded.has(key)) {
       return [{ kind: 'fold', key, skipped: rows.length, expanded: true }, ...rows.map(toLine)]
@@ -90,24 +101,14 @@ export function buildDiffDisplayRows(
     if (options.showAll) {
       for (let k = i; k < j; k++) out.push(toLine(rows[k]))
     } else if (expanded.has(i)) {
-      // 展开态仍带「收起」入口；skipped 是收起后会隐藏的真实行数，与折叠态同口径
-      const hidden = i === 0 ? len - context : j === rows.length ? len - context : len - context * 2
-      out.push({ kind: 'fold', key: i, skipped: hidden, expanded: true })
+      // 展开态仍带「收起」入口；skipped 是收起后会隐藏的真实行数（整段）
+      out.push({ kind: 'fold', key: i, skipped: len, expanded: true })
       for (let k = i; k < j; k++) out.push(toLine(rows[k]))
-    } else if (len <= context * 2) {
+    } else if (len <= small) {
       for (let k = i; k < j; k++) out.push(toLine(rows[k]))
-    } else if (i === 0) {
-      // 文件开头：只保留紧贴改动的尾部上下文，省略段在最上方
-      out.push({ kind: 'fold', key: i, skipped: len - context, expanded: false })
-      for (let k = j - context; k < j; k++) out.push(toLine(rows[k]))
-    } else if (j === rows.length) {
-      // 文件结尾：只保留紧贴改动的头部上下文，省略段在最下方
-      for (let k = i; k < i + context; k++) out.push(toLine(rows[k]))
-      out.push({ kind: 'fold', key: i, skipped: len - context, expanded: false })
     } else {
-      for (let k = i; k < i + context; k++) out.push(toLine(rows[k]))
-      out.push({ kind: 'fold', key: i, skipped: len - context * 2, expanded: false })
-      for (let k = j - context; k < j; k++) out.push(toLine(rows[k]))
+      // 整段折起来：不再保留两侧上下文。只藏一部分会让用户以为「折叠没生效」。
+      out.push({ kind: 'fold', key: i, skipped: len, expanded: false })
     }
     i = j
   }
