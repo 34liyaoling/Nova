@@ -54,14 +54,15 @@ import {
  * 来自渲染层，不能用来给自己提权。
  */
 
-/** 文件访问：只读 / 可写（越界仍逐次确认，与档位无关）。 */
+/** 文件访问：只读 / 可写。越界确认归审批强度管（见 {@link ApprovalPolicy}），两维正交。 */
 export type FileAccess = 'readonly' | 'write'
 
 /**
  * 工具审批强度。
  * - strict：所有会改变状态的工具都要人工确认（写文件、删文件、跑命令、MCP 调用）
  * - danger-only：只有删除 / 命令 / MCP 要确认（写文件由本地授权把关）
- * - never：后端不再逐次审批（本地越界确认仍然生效）
+ * - never：完全访问 —— 后端不审批，本地也不再确认越界与「命令无法校验」。
+ *   仅 deny 规则（用户显式拒绝的位置）与只读档的写限制仍然生效。
  */
 export type ApprovalPolicy = 'strict' | 'danger-only' | 'never'
 

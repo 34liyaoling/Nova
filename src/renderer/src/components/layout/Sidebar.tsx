@@ -285,6 +285,11 @@ export function Sidebar() {
             isOpen={settingsOpen}
             onClose={closeSettings}
             initialSection={settingsSection ?? undefined}
+            // 「账号」页的「去充值」：先收设置再开钱包，避免两层弹窗叠在一起。
+            onOpenWallet={() => {
+              closeSettings()
+              setWalletOpen(true)
+            }}
           />
 
           {/* 钱包弹窗：余额 + 流水 + 充值。 */}

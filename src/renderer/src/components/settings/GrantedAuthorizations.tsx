@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, ShieldCheck, Trash2 } from 'lucide-react'
+import { AlertTriangle, Trash2 } from 'lucide-react'
 import { Badge, Button, Spinner, showToast } from '@/components/ui'
+import { SettingsCard } from './SettingsPrimitives'
 import type { Decision, DecisionOpKind } from '@shared/types'
 
 /**
@@ -131,7 +132,7 @@ export function GrantedAuthorizations(): JSX.Element {
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
+      <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
         <Spinner size="sm" />
         正在读取授权记录…
       </div>
@@ -139,21 +140,17 @@ export function GrantedAuthorizations(): JSX.Element {
   }
 
   return (
-    <div className="rounded-lg border border-border p-4">
-      <div className="flex items-start gap-2.5">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-foreground" />
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-foreground">我的授权</div>
-          <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-            你点过的「允许」被记成了下面这些规则。<strong className="font-medium text-foreground">命中规则的动作不再打扰你，没命中的仍按上面「工具审批」的档位处理</strong>
-            —— 这就是「为什么这次没问」和「下次会不会问」的答案。
-          </p>
-
+    <SettingsCard
+      title="我的授权"
+      description="所有「下次不再问」的决定。"
+    >
+      <div>
+        <div className="px-5 pb-3.5 pt-4">
           {error ? (
-            <div className="mt-3 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+            <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
               <div className="min-w-0 flex-1">
-                <p className="text-[12px] text-foreground">{error}</p>
+                <p className="text-[11.5px] text-foreground">{error}</p>
                 <Button size="sm" variant="ghost" className="mt-1" onClick={() => void load()}>
                   重试
                 </Button>
@@ -162,94 +159,92 @@ export function GrantedAuthorizations(): JSX.Element {
           ) : null}
 
           {!error && sorted.length === 0 && trustedServers.length === 0 ? (
-            <p className="mt-3 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-              还没有任何授权记录。你在审批卡上点「允许 / 本轮内允许 / 不再审核」、或在越界与
-              「命令无法校验」确认框里点「允许」之后，对应规则会出现在这里。
+            <p className="rounded-lg bg-muted/50 px-3 py-2 text-[11.5px] text-muted-foreground">
+              还没有任何授权记录。
             </p>
           ) : null}
 
           {sorted.length > 0 ? (
-            <>
-              <p className="mt-2 text-[11px] text-muted-foreground/80">
-                共 {sorted.length} 条：永久 {persistentCount} 条
-                {sessionCount > 0 ? `，本次运行 ${sessionCount} 条` : ''}
-              </p>
-              <ul className="mt-2 space-y-1.5">
-                {sorted.map((d) => {
-                  const subject = subjectOf(d)
-                  const effect = effectOf(d)
-                  const busy = removing === d.id
-                  return (
-                    <li
-                      key={d.id}
-                      className="flex items-start gap-2 rounded-lg border border-border/70 px-3 py-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-[12px] text-foreground">
-                          {subject.title}
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          <Badge variant={effect.variant}>{effect.label}</Badge>
-                          {d.kind === 'path' && d.kinds?.length ? (
-                            d.kinds.map((k) => (
-                              <Badge key={k} variant="default">
-                                {KIND_OP_LABEL[k]}
-                              </Badge>
-                            ))
-                          ) : (
-                            <span className="text-[11px] text-muted-foreground">{subject.hint}</span>
-                          )}
-                          <Badge variant="default">
-                            {d.scope === 'persist' ? '永久' : '本次运行'}
-                          </Badge>
-                          <span className="text-[11px] text-muted-foreground/70">
-                            {formatTime(d.createdAt)}
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void remove(d.id)}
-                        aria-label={`撤销 ${subject.title}`}
-                        className="mt-0.5 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                      >
-                        {busy ? <Spinner size="sm" /> : <Trash2 className="h-3.5 w-3.5" />}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            </>
-          ) : null}
-
-          {trustedServers.length > 0 ? (
-            <div className="mt-3 rounded-lg border border-border/70 p-3">
-              <div className="text-[12px] font-medium text-foreground">已信任的 MCP 服务</div>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                这些服务自己声明「只读」的工具不再逐次询问 —— 依据是<strong className="font-medium text-foreground">服务自报的注解</strong>。
-                取消信任后，它们会全部回到逐次询问。
-              </p>
-              <ul className="mt-2 space-y-1.5">
-                {trustedServers.map((server) => (
-                  <li
-                    key={server}
-                    className="flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground">
-                      {server}
-                    </span>
-                    <Badge variant="default">只读工具免问</Badge>
-                    <Button size="sm" variant="ghost" onClick={() => void untrust(server)}>
-                      取消信任
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground/80">
+              共 {sorted.length} 条：永久 {persistentCount} 条
+              {sessionCount > 0 ? `，本次运行 ${sessionCount} 条` : ''}
+            </p>
           ) : null}
         </div>
+
+        {sorted.length > 0 ? (
+          <ul className="divide-y divide-border/60 border-t border-border/60">
+            {sorted.map((d) => {
+              const subject = subjectOf(d)
+              const effect = effectOf(d)
+              const busy = removing === d.id
+              return (
+                <li key={d.id} className="flex items-start gap-3 px-5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-mono text-[12px] text-foreground">
+                      {subject.title}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <Badge variant={effect.variant}>{effect.label}</Badge>
+                      {d.kind === 'path' && d.kinds?.length ? (
+                        d.kinds.map((k) => (
+                          <Badge key={k} variant="default">
+                            {KIND_OP_LABEL[k]}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">{subject.hint}</span>
+                      )}
+                      <Badge variant="default">
+                        {d.scope === 'persist' ? '永久' : '本次运行'}
+                      </Badge>
+                      <span className="text-[11px] text-muted-foreground/70">
+                        {formatTime(d.createdAt)}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void remove(d.id)}
+                    aria-label={`撤销 ${subject.title}`}
+                    className="mt-0.5 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  >
+                    {busy ? <Spinner size="sm" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        ) : null}
+
+        {trustedServers.length > 0 ? (
+          <div className="border-t border-border/60 px-5 py-3.5">
+            <div className="text-[12px] font-medium text-foreground">已信任的 MCP 服务</div>
+            <p className="mt-1 text-[11px] leading-[1.65] text-muted-foreground">
+              这些服务自己声明「只读」的工具不再逐次询问 —— 依据是
+              <strong className="font-medium text-foreground">服务自报的注解</strong>。
+              取消信任后，它们会全部回到逐次询问。
+            </p>
+            <ul className="mt-2 space-y-1.5">
+              {trustedServers.map((server) => (
+                <li
+                  key={server}
+                  className="flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground">
+                    {server}
+                  </span>
+                  <Badge variant="default">只读工具免问</Badge>
+                  <Button size="sm" variant="ghost" onClick={() => void untrust(server)}>
+                    取消信任
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
-    </div>
+    </SettingsCard>
   )
 }

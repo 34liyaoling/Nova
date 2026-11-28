@@ -32,6 +32,12 @@ export interface ModalProps {
    * <p>不传则保持「按内容自适应、上限视口」的默认行为。</p>
    */
   panelClassName?: string
+  /**
+   * 标题只给屏幕阅读器（`aria-labelledby` 仍然指向它），视觉上不占位。
+   * 用于内容区自己画标题的弹窗 —— 例如设置弹窗整块自绘（左侧导航通栏到底），
+   * 默认那行标题会把通栏布局切掉一截，但不传 title 又会丢掉无障碍名称。
+   */
+  titleHidden?: boolean
 }
 
 export function Modal({
@@ -41,7 +47,8 @@ export function Modal({
   children,
   size = 'md',
   closeOnOverlayClick = true,
-  panelClassName
+  panelClassName,
+  titleHidden = false
 }: ModalProps) {
   const [mounted, setMounted] = useState(isOpen)
   const [leaving, setLeaving] = useState(false)
@@ -133,7 +140,12 @@ export function Modal({
         {title && (
           <h2
             id={titleId}
-            className="mb-4 shrink-0 pr-8 font-serif text-lg font-semibold text-foreground"
+            className={cn(
+              'mb-4 shrink-0 pr-8 font-serif text-lg font-semibold text-foreground',
+              // sr-only 而不是 hidden：hidden 会把它从无障碍树里摘掉，
+              // aria-labelledby 就指向了一个读不到的元素。
+              titleHidden && 'sr-only'
+            )}
           >
             {title}
           </h2>

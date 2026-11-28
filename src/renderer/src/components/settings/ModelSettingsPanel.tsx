@@ -1,11 +1,18 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ChevronDown, RotateCcw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { RotateCcw } from 'lucide-react'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { resetModelParams, updateModelParams } from '@/services/models'
 import { ApiRequestError } from '@/services/api'
-import { Button, Dropdown, Input, SectionLabel, showToast } from '@/components/ui'
+import { Button, Input, showToast } from '@/components/ui'
 import type { DropdownItem } from '@/components/ui'
 import { cn } from '@/utils/cn'
+import {
+  SettingsActionBar,
+  SettingsCard,
+  SettingsPage,
+  SettingsRow,
+  SettingsSelect
+} from './SettingsPrimitives'
 import type { ModelInfo, ModelParams } from '@shared/types'
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -127,39 +134,17 @@ function buildPayload(
   return { ok: true, payload }
 }
 
-/**
- * 一行一个参数：左侧是参数名 + 取值约束说明，右侧是控件。
- * 每行自成一个浅色圆角块，靠色差与间隙成组，不用分隔线。
- */
-function ParamRow({
-  label,
-  hint,
-  children
-}: {
-  label: string
-  hint: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <div className="flex items-center justify-between gap-6 rounded-xl bg-surface-sunken px-4 py-3">
-      <div className="min-w-0">
-        <div className="text-[13px] leading-5 text-foreground">{label}</div>
-        <div className="mt-0.5 text-[12px] leading-4 text-muted-foreground">{hint}</div>
-      </div>
-      <div className="flex shrink-0 items-center gap-3">{children}</div>
-    </div>
-  )
-}
-
-/** 数值输入：白底 + 描边，务必与所在的浅灰行块拉开色差，否则读数读不出来。 */
+/** 数值输入：白底 + 描边，与卡片底色同源；右对齐 + 等宽数字，方便纵向比对。 */
 function NumField({
   value,
   onValueChange,
-  mode
+  mode,
+  ariaLabel
 }: {
   value: string
   onValueChange: (v: string) => void
   mode: 'decimal' | 'numeric'
+  ariaLabel: string
 }) {
   return (
     <Input
@@ -167,7 +152,8 @@ function NumField({
       inputMode={mode}
       autoComplete="off"
       spellCheck={false}
-      className="h-9 w-[168px] rounded-lg bg-card px-3 text-right font-mono text-[13px] tabular-nums focus-visible:ring-foreground/25"
+      aria-label={ariaLabel}
+      className="h-8 w-[108px] rounded-md border-border bg-card px-2.5 text-right font-mono text-[12px] tabular-nums focus-visible:ring-foreground/20"
       placeholder="默认"
       value={value}
       onChange={(e) => onValueChange(e.target.value)}
@@ -175,7 +161,7 @@ function NumField({
   )
 }
 
-/** 档位选择：纯文字按钮，不填色、不加边框，选中靠加粗黑字表达（设置页不用紫）。 */
+/** 档位选择：小胶囊。选中 = 墨色实底，未选 = 悬停才浮出浅灰（设置页不用彩色）。 */
 function PresetButtons({
   options,
   value,
@@ -185,6 +171,7 @@ function PresetButtons({
   value: string
   onPick: (n: number) => void
 }) {
+  if (options.length === 0) return null
   return (
     <div className="flex shrink-0 items-center gap-1">
       {options.map((n) => {
@@ -197,11 +184,11 @@ function PresetButtons({
             aria-label={`设为 ${fmtInt(n)}`}
             onClick={() => onPick(n)}
             className={cn(
-              'rounded-md px-2 py-1 font-mono text-[12px] tabular-nums',
+              'rounded-md px-1.5 py-1 font-mono text-[11px] tabular-nums',
               'transition-colors duration-fast ease-standard',
               active
-                ? 'font-semibold text-foreground'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'bg-foreground text-background'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
             )}
           >
             {fmtCompact(n)}
@@ -219,6 +206,8 @@ function PresetButtons({
 export function ModelSettingsPanel() {
   const models = useWorkspaceStore((s) => s.models)
   const isLoadingModels = useWorkspaceStore((s) => s.isLoadingModels)
+  const modelsError = useWorkspaceStore((s) => s.modelsError)
+  const loadModels = useWorkspaceStore((s) => s.loadModels)
   const currentModelId = useWorkspaceStore((s) => s.selectedModel)
   const replaceModel = useWorkspaceStore((s) => s.replaceModel)
 
@@ -227,6 +216,14 @@ export function ModelSettingsPanel() {
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [resetting, setResetting] = useState(false)
+
+  // 列表为空就补拉一次：模型通常在登录后加载，但那次请求可能失败（断网 / 后端未起），
+  // 打开设置是用户最可能来「找模型」的时刻，这里给一次自愈机会，也算页面的重试兜底。
+  useEffect(() => {
+    if (models.length === 0 && !isLoadingModels && !modelsError) void loadModels()
+    // 只在挂载时判断一次：之后的重试交给页面上的按钮，避免每次重渲染都打后端。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 首次进入优先落在「当前对话所用模型」上，之后保持用户自己的选择。
   useEffect(() => {
@@ -299,12 +296,31 @@ export function ModelSettingsPanel() {
 
   if (models.length === 0) {
     return (
-      <div className="flex min-h-[360px] flex-col items-center justify-center gap-1.5 text-center">
-        <span className="text-[13px] text-foreground">暂无可用模型</span>
-        <span className="text-[12px] text-muted-foreground">
-          {isLoadingModels ? '正在加载…' : '登录后可配置每个模型的参数'}
-        </span>
-      </div>
+      <SettingsPage eyebrow="偏好设置" title="模型与参数" description="按模型保存；留空即回退默认值。">
+        <SettingsCard title="可用模型">
+          <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
+            <span className="text-[13px] font-medium text-foreground">
+              {isLoadingModels ? '正在加载模型…' : modelsError ? '模型列表没能加载' : '当前账号没有可用模型'}
+            </span>
+            <span className="max-w-[42ch] text-[11.5px] leading-relaxed text-muted-foreground">
+              {isLoadingModels
+                ? '稍等片刻。'
+                : modelsError ?? '模型由服务端下发，确认账号已开通权限。'}
+            </span>
+            {!isLoadingModels ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-1"
+                onClick={() => void loadModels()}
+                leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+              >
+                重新加载
+              </Button>
+            ) : null}
+          </div>
+        </SettingsCard>
+      </SettingsPage>
     )
   }
 
@@ -328,139 +344,149 @@ export function ModelSettingsPanel() {
   }))
 
   return (
-    <div className="flex min-w-0 flex-col">
-      <header className="pb-6">
-        <Dropdown
-          align="left"
-          panelClassName="min-w-[220px]"
-          trigger={
-            <span className="inline-flex items-center gap-1.5 text-[18px] font-semibold leading-6 text-foreground">
-              <span className="truncate">{model.display_name ?? model.name}</span>
-              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-            </span>
-          }
-          items={modelItems}
-        />
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
-          <span className="font-mono uppercase tracking-wide">{model.provider}</span>
-          <span aria-hidden="true" className="text-muted-foreground/40">
-            ·
-          </span>
-          <span>
-            上下文窗口{' '}
-            <span className="font-mono tabular-nums text-foreground/70">
-              {fmtInt(model.context_window)}
-            </span>
-          </span>
-          {model.overridden && (
+    <SettingsPage
+      eyebrow="偏好设置"
+      title="模型与参数"
+      description="按模型保存；留空即回退默认值。"
+    >
+      <SettingsCard title="当前模型">
+        <SettingsRow
+          label="使用哪个模型"
+          hint={
             <>
-              <span aria-hidden="true" className="text-muted-foreground/40">
-                ·
-              </span>
-              <span className="font-medium text-foreground">已自定义</span>
+              <span className="font-mono uppercase tracking-wide">{model.provider}</span>
+              {' · '}
+              上下文窗口{' '}
+              <span className="font-mono tabular-nums">{fmtInt(model.context_window)}</span>
+              {' · '}
+              最大输出 <span className="font-mono tabular-nums">{fmtInt(model.max_output_tokens)}</span>
+              {model.overridden ? ' · 参数已自定义' : ''}
             </>
-          )}
+          }
+        >
+          <SettingsSelect
+            value={model.display_name ?? model.name}
+            items={modelItems}
+            className="min-w-[176px]"
+          />
+        </SettingsRow>
+      </SettingsCard>
+
+      <SettingsCard title="采样参数">
+        <SettingsRow
+          label="采样温度"
+          hint={
+            <>
+              0 ~ 2，越大回答越随机。
+              {model.defaults.temperature != null
+                ? ` 默认 ${model.defaults.temperature}。`
+                : ''}
+            </>
+          }
+        >
+          <NumField
+            mode="decimal"
+            ariaLabel="采样温度"
+            value={draft.temperature}
+            onValueChange={setField('temperature')}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="核采样"
+          hint={
+            <>
+              0 ~ 1，越小越聚焦高频词。
+              {model.defaults.top_p != null ? ` 默认 ${model.defaults.top_p}。` : ''}
+            </>
+          }
+        >
+          <NumField
+            mode="decimal"
+            ariaLabel="核采样"
+            value={draft.top_p}
+            onValueChange={setField('top_p')}
+          />
+        </SettingsRow>
+      </SettingsCard>
+
+      <SettingsCard
+        title="上下文容量"
+        description="输入预算与最大输出共用一个窗口。"
+      >
+        <SettingsRow
+          label="输入预算"
+          hint={
+            <>
+              最多可送入的 token 数，上限{' '}
+              <span className="font-mono tabular-nums">{fmtInt(inHintCap)}</span>
+            </>
+          }
+        >
+          <NumField
+            mode="numeric"
+            ariaLabel="输入预算"
+            value={draft.max_context_tokens}
+            onValueChange={setField('max_context_tokens')}
+          />
+          <PresetButtons
+            options={inputPresets}
+            value={draft.max_context_tokens}
+            onPick={(n) => setField('max_context_tokens')(String(n))}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="最大输出"
+          hint={
+            <>
+              单次回答最多生成多少 token，上限{' '}
+              <span className="font-mono tabular-nums">{fmtInt(outHintCap)}</span>
+            </>
+          }
+        >
+          <NumField
+            mode="numeric"
+            ariaLabel="最大输出"
+            value={draft.max_tokens}
+            onValueChange={setField('max_tokens')}
+          />
+          <PresetButtons
+            options={outputPresets}
+            value={draft.max_tokens}
+            onPick={(n) => setField('max_tokens')(String(n))}
+          />
+        </SettingsRow>
+      </SettingsCard>
+
+      {error ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-[12px] leading-5 text-destructive"
+        >
+          {error}
         </div>
-      </header>
+      ) : null}
 
-      <div className="min-w-0 flex-1">
-        <section>
-          <SectionLabel>采样参数</SectionLabel>
-          <div className="mt-3 flex flex-col gap-2">
-            <ParamRow label="采样温度" hint="0 ~ 2，越大回答越随机">
-              <NumField
-                mode="decimal"
-                value={draft.temperature}
-                onValueChange={setField('temperature')}
-              />
-            </ParamRow>
-            <ParamRow label="核采样" hint="0 ~ 1，越小越聚焦高频词">
-              <NumField mode="decimal" value={draft.top_p} onValueChange={setField('top_p')} />
-            </ParamRow>
-          </div>
-        </section>
-
-        <section className="mt-7">
-          <SectionLabel>上下文容量</SectionLabel>
-          <div className="mt-3 flex flex-col gap-2">
-            <ParamRow
-              label="输入预算"
-              hint={
-                <>
-                  上限 <span className="font-mono tabular-nums">{fmtInt(inHintCap)}</span>
-                </>
-              }
-            >
-              <NumField
-                mode="numeric"
-                value={draft.max_context_tokens}
-                onValueChange={setField('max_context_tokens')}
-              />
-              <PresetButtons
-                options={inputPresets}
-                value={draft.max_context_tokens}
-                onPick={(n) => setField('max_context_tokens')(String(n))}
-              />
-            </ParamRow>
-            <ParamRow
-              label="最大输出"
-              hint={
-                <>
-                  上限 <span className="font-mono tabular-nums">{fmtInt(outHintCap)}</span>
-                </>
-              }
-            >
-              <NumField
-                mode="numeric"
-                value={draft.max_tokens}
-                onValueChange={setField('max_tokens')}
-              />
-              <PresetButtons
-                options={outputPresets}
-                value={draft.max_tokens}
-                onPick={(n) => setField('max_tokens')(String(n))}
-              />
-            </ParamRow>
-          </div>
-        </section>
-
-        {error && (
-          <div
-            role="alert"
-            className="mt-4 rounded-xl bg-destructive/10 px-4 py-2.5 text-[12px] leading-5 text-destructive"
-          >
-            {error}
-          </div>
-        )}
-      </div>
-
-      {/* 动作条：不加分隔线，靠上方留白与内容分开 */}
-      <div className="mt-7 flex items-center justify-between gap-4">
-        <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-          清空某项即恢复该项默认 · 仅作用于当前账号
-        </span>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleReset}
-            disabled={!model.overridden || busy}
-            leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
-          >
-            恢复默认
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            className="bg-foreground text-background focus-visible:ring-foreground/30"
-            onClick={handleSave}
-            isLoading={saving}
-            disabled={resetting}
-          >
-            保存
-          </Button>
-        </div>
-      </div>
-    </div>
+      <SettingsActionBar hint="清空某项即恢复该项默认 · 仅作用于当前账号">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={handleReset}
+          disabled={!model.overridden || busy}
+          leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+        >
+          恢复默认
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          className="bg-foreground text-background focus-visible:ring-foreground/30"
+          onClick={handleSave}
+          isLoading={saving}
+          disabled={resetting}
+        >
+          保存
+        </Button>
+      </SettingsActionBar>
+    </SettingsPage>
   )
 }

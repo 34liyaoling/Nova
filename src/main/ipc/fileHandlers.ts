@@ -1199,10 +1199,12 @@ async function grantScopeOf(target: string): Promise<string> {
  * 返回与输入同序、已完成符号链接解析的安全路径，调用方以它为准做实际读写。
  * 越界时按档位处理：
  *  - readonly：范围内读放行；读之外的任何操作、或越界读，一律抛错。
- *  - standard：范围内读写/命令照常；越界（含命令串里的越界路径）**弹一次确认**，
- *              同意后按「目标所在目录 + 操作类型」记住（见 grantScopeOf），拒绝则抛错。
- *  - full：越界处理与 standard 相同；区别只在文案——这是用户主动选的「完全访问」，
- *          对话框会明确说明。保留两档是为了让用户清楚自己处在哪种状态。
+ *  - standard（含 `danger-only`）：范围内读写/命令照常；越界（含命令串里的越界路径）
+ *              **弹一次确认**，同意后按「目标所在目录 + 操作类型」记住（见 grantScopeOf），
+ *              拒绝则抛错。
+ *  - 完全访问（`approvalPolicy = 'never'`）：**本地不再弹任何确认框** —— 越界与
+ *              「命令看不懂」一律放行。这不是遗漏而是档位语义：用户要的就是不再被问
+ *              （详见下方 ② 分支的说明）。deny 规则与只读档仍然生效。
  */
 export async function authorize(
   root: string,
@@ -1250,6 +1252,32 @@ export async function authorize(
     throw new Error(
       `该路径被安全规则拒绝（${hit?.rule.note ?? '敏感位置'}）：${deniedCheck.target}`
     )
+  }
+
+  /**
+   * ② 完全访问（`approvalPolicy = 'never'`）：本地不再产生任何确认。
+   *
+   * <p><b>「全部免确认」按字面实现</b>。旧实现把它解释成"只免后端逐次审批，
+   * 越界仍在本地确认"，于是用户选了完全访问、却被越界框和「命令看不懂」框反复拦住 ——
+   * 档位名称与实际行为对不上，是本轮用户反馈的直接原因。</p>
+   *
+   * <p>这个分支放在 deny 之后、越界判定之前，所以仍有三道闸不受影响：</p>
+   * <ol>
+   *   <li><b>deny 规则</b>（上面已抛）：用户显式写下的禁令，属于"拒绝"而非"授权"，
+   *       不需要任何人点确认就已经生效。业界同口径：Claude Code 的
+   *       {@code bypassPermissions} 下 deny 规则依然拦截。</li>
+   *   <li><b>只读档</b>（上面已拦）：{@code fileAccess = readonly} 时非读操作一律拒，
+   *       那是与审批强度正交的另一维。</li>
+   *   <li><b>规则 ask</b> 也在本分支放行 —— 内建规则里 {@code .env} / {@code id_*} /
+   *       {@code ~/.ssh} 都是 ask，完全访问下若仍逐个弹框，等于档位没生效
+   *       （开发场景里 .env 出现在工作目录里是常态）。</li>
+   * </ol>
+   *
+   * <p>代价必须说清：此档位下 AI 可读写本机任意路径、执行任意命令，没有任何人工闸门。
+   * 用户侧文案（设置面板 + 提权确认框）已同步改成这个口径。</p>
+   */
+  if (getApprovalPolicy() === 'never') {
+    return results.map((r) => r.safePath)
   }
 
   const violations = results
@@ -1498,10 +1526,10 @@ async function confirmEscape(
 ): Promise<ConfirmOutcome> {
   // 用户最怕的是"我明明点过允许，为什么又问我"。所以每一处**只能**问一次，而且
   // 必须说清这一次为什么又出现：是压根没有审批卡，还是执行时发现了卡上没列出的新目标。
+  //
+  // 注：`approval === 'never'`（完全访问）走不到这里 —— `authorize` 在越界判定前就
+  // 直接放行了。参数保留是因为它同时服务于 future 的其它入口，别在调用点传错档位。
   const notes = [
-    approval === 'never'
-      ? '当前审批策略为「全部免确认」。它免掉的是后端逐次审批，越界访问仍会在这里确认。'
-      : null,
     why === 'no-card'
       ? '这个工具不在审批名单里（或当前档位不逐次审批），所以只能在这里确认一次。'
       : null,
@@ -1918,6 +1946,29 @@ async function confirmElevation(
 }
 
 /**
+ * 提权确认框的正文（两处入口共用：切三档 {@link handleSetPermission} 与切两维
+ * {@link handleSetMode} 的 IPC 通道）。
+ *
+ * <p>抽出来是因为这两处文案曾经各写一份、只改一处就漂移。完全访问的代价必须说准：
+ * 那个系统对话框是用户最后一次看到"从此没有任何闸门"的机会。</p>
+ */
+function wideningDetail(
+  wideningAccess: boolean,
+  wideningApproval: boolean,
+  nextPolicy: ApprovalPolicy
+): string {
+  const lines: string[] = []
+  if (wideningAccess) lines.push('· 允许修改工作目录内的文件、执行命令')
+  if (wideningApproval) lines.push('· 敏感工具不再请求后端审批')
+  const tail =
+    nextPolicy === 'never'
+      ? '· 不再确认越界访问：AI 可读写本机任意路径、执行任意命令，没有任何人工闸门。\n' +
+        '安全规则里被设为「拒绝」的位置仍会拒绝；只读档的写限制不受影响。'
+      : '访问工作目录之外时仍会逐次请你确认。'
+  return `${lines.join('\n')}\n\n${tail}`
+}
+
+/**
  * 切换沙箱档位。升级到「完全访问」必须经主进程原生确认弹窗。
  *
  * <p><b>为什么不能只信渲染层</b>：档位状态虽由主进程持有，但入口若无条件执行，
@@ -1944,12 +1995,9 @@ async function handleSetPermission(
   const wideningApproval =
     split.approvalPolicy === 'never' && getApprovalPolicy() !== 'never'
   if (wideningAccess || wideningApproval) {
-    const lines: string[] = []
-    if (wideningAccess) lines.push('· 允许修改工作目录内的文件、执行命令')
-    if (wideningApproval) lines.push('· 敏感工具不再逐次请求后端审批')
     const ok = await confirmElevation(
       event,
-      `${lines.join('\n')}\n\n访问工作目录之外时仍会逐次请你确认。`
+      wideningDetail(wideningAccess, wideningApproval, split.approvalPolicy)
     )
     if (!ok) return { ok: false, permission: getLegacyPermission() }
   }
@@ -4500,12 +4548,13 @@ export function registerFileHandlers(): void {
     const wideningApproval =
       next.approvalPolicy === 'never' && getApprovalPolicy() !== 'never'
     if (wideningAccess || wideningApproval) {
-      const lines: string[] = []
-      if (wideningAccess) lines.push('· 允许修改工作目录内的文件、执行命令')
-      if (wideningApproval) lines.push('· 敏感工具不再逐次请求后端审批')
       const ok = await confirmElevation(
         event,
-        `${lines.join('\n')}\n\n访问工作目录之外时仍会逐次请你确认。`
+        wideningDetail(
+          wideningAccess,
+          wideningApproval,
+          next.approvalPolicy ?? getApprovalPolicy()
+        )
       )
       if (!ok) return { ok: false, status: getPolicyStatus() }
     }

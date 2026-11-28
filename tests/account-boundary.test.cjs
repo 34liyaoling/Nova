@@ -77,8 +77,10 @@ test('reset prevents late workspace success and error from changing account data
   const store = load('src/renderer/src/stores/workspaceStore.ts', {
     zustand: require('zustand'), '@/services/system': { getSystems: () => systems.promise },
     '@/services/models': { getModels: () => models.promise }, '@/services/mcp': {},
-    '@/utils/constants': { DEFAULTS: {}, STORAGE_KEYS: {} },
-    '@/services/api': { describeLoadError: e => e.message }
+    '@/utils/constants': { DEFAULTS: {}, STORAGE_KEYS: {}, CLIENT_TOOLS: [], MEMORY_CLIENT_TOOL_NAMES: [] },
+    '@/services/api': { describeLoadError: e => e.message },
+    // 记忆开关：getClientTools 里读它决定是否下发项目记忆工具（本用例不关心，给默认开）
+    '@/stores/memoryStore': { readMemoryPrefs: () => ({ cloud: true, local: true }) }
   }, { localStorage: { setItem: () => {} } }).useWorkspaceStore
   const a = store.getState().loadSystems(), b = store.getState().loadModels()
   store.getState().reset()

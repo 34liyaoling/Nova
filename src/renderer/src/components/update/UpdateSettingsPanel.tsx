@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Download, RefreshCw } from 'lucide-react'
-import { Button, SectionLabel, Spinner, showToast } from '@/components/ui'
-import { cn } from '@/utils/cn'
+import { Button, Spinner, showToast } from '@/components/ui'
 import { useUpdateStore } from '@/stores/updateStore'
+import {
+  SettingsBlock,
+  SettingsCard,
+  SettingsPage,
+  SettingsRow
+} from '@/components/settings/SettingsPrimitives'
 import type { UpdateStatus } from '@shared/update'
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -194,11 +199,12 @@ function StatusBody({ status, appVersion }: { status: UpdateStatus; appVersion: 
 
     case 'idle':
     default:
+      // 检查入口在上一行（版本行右侧）已经有一个，这里只补一句状态说明，
+      // 不再放第二个「检查更新」按钮 —— 同一块卡片里两个同名按钮会让人犹豫点哪个。
       return (
-        <Button size="sm" variant="outline" onClick={manualCheck} disabled={checking}>
-          {checking ? <Spinner size="sm" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          检查更新
-        </Button>
+        <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+          尚未手动检查。
+        </p>
       )
   }
 }
@@ -220,30 +226,35 @@ export function UpdateSettingsPanel(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const checking = status.phase === 'checking'
-
   return (
-    <div className="space-y-5">
-      <SectionLabel>软件更新</SectionLabel>
-
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="text-[13px] font-medium text-foreground">Nova</div>
-          <div className="text-[12px] text-muted-foreground">
-            当前版本 {appVersion || '…'}
-            {checking && <span className="ml-2">（检查中）</span>}
-          </div>
-        </div>
-        {/* 空闲态的检查按钮放在右上，状态行内不重复给（error 已带重试） */}
-        {(status.phase === 'idle' || status.phase === 'up-to-date') && (
-          <StatusCheckButton />
-        )}
-      </div>
-
-      <div className={cn('rounded-lg border border-border p-4')}>
-        <StatusBody status={status} appVersion={appVersion} />
-      </div>
-    </div>
+    <SettingsPage
+      eyebrow="应用"
+      title="软件更新"
+      description="启动时自动检查；下载后会校验签名。"
+    >
+      <SettingsCard title="版本">
+        <SettingsRow
+          label="Nova 桌面端"
+          hint={
+            <>
+              当前版本{' '}
+              <span className="font-mono tabular-nums text-foreground/80">
+                {appVersion || '…'}
+              </span>
+              {status.phase === 'checking' ? ' · 正在检查' : ''}
+            </>
+          }
+        >
+          {/* 空闲/最新态右上角给检查入口；其余相位的操作都在下面这一行里（避免重复） */}
+          {status.phase === 'idle' || status.phase === 'up-to-date' ? (
+            <StatusCheckButton />
+          ) : null}
+        </SettingsRow>
+        <SettingsBlock>
+          <StatusBody status={status} appVersion={appVersion} />
+        </SettingsBlock>
+      </SettingsCard>
+    </SettingsPage>
   )
 }
 

@@ -14,10 +14,16 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const root = path.resolve(__dirname, '..')
-const source = fs.readFileSync(
-  path.join(root, 'src/renderer/src/components/chat/FileDiffView.tsx'),
-  'utf8'
-)
+/**
+ * 源码文本断言：先把换行统一成 LF 再比。
+ *
+ * 这批用例断言的是「源码里有没有这段结构」，`/\n\s*重命名\n/` 这类写法在
+ * `core.autocrlf=true` 的 Windows 检出上会因行尾是 `\r\n` 而失败 —— 仓库里的内容
+ * 本是 LF，失败纯属检出配置差异，与代码无关。归一化后同一份断言在各平台口径一致。
+ */
+const source = fs
+  .readFileSync(path.join(root, 'src/renderer/src/components/chat/FileDiffView.tsx'), 'utf8')
+  .replace(/\r\n/g, '\n')
 
 test('复制不会带行号/占位符：行号槽不可选，空行不再用 NBSP', () => {
   assert.ok(

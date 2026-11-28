@@ -15,10 +15,16 @@ const { load } = require('./helpers/load-ts.cjs')
 /** 用真实实现，否则「敏感文件仍然要问」这条测不到东西。 */
 const fileRules = load('src/main/sandbox/fileRules.ts', { os: require('node:os'), path })
 
-function harness() {
+/**
+ * @param {object} [opts]
+ * @param {'strict'|'danger-only'|'never'} [opts.approval] 审批强度，默认 danger-only
+ * @param {object} [opts.fileRules] 覆盖文件规则模块（用于构造 deny 场景）
+ */
+function harness(opts = {}) {
   const asked = []
   let approved = true
   let fileAccess = 'write'
+  let approval = opts.approval ?? 'danger-only'
   const grants = []
   const mod = load(
     'src/main/ipc/fileHandlers.ts',
@@ -62,7 +68,7 @@ function harness() {
       // 关键：**没有任何授权** —— 复现用户的环境
       '../sandbox/policy': {
         getFileAccess: () => fileAccess,
-        getApprovalPolicy: () => 'danger-only',
+        getApprovalPolicy: () => approval,
         getLegacyPermission: () => 'standard',
         setLegacyPermission: () => {},
         setMode: () => ({}),
@@ -96,7 +102,7 @@ function harness() {
         registerSandboxConfirmIpc: () => {},
         cancelConfirmsFor: () => {}
       },
-      '../sandbox/fileRules': fileRules,
+      '../sandbox/fileRules': opts.fileRules ?? fileRules,
       '../sandbox/actionProfile': {
         actionKeyOf: () => 'k',
         commandVerbOf: () => null,
@@ -116,7 +122,8 @@ function harness() {
     asked,
     grants,
     setApproved: (v) => { approved = v },
-    setFileAccess: (v) => { fileAccess = v }
+    setFileAccess: (v) => { fileAccess = v },
+    setApproval: (v) => { approval = v }
   }
 }
 
@@ -237,4 +244,77 @@ test('规则命中且被拒绝：抛错，且不写任何授权', async () => {
 
   await assert.rejects(() => h.authorize(root, [{ target: outside, kind: 'read' }], null, null))
   assert.equal(h.grants.length, 0)
+})
+
+// ── 完全访问（approvalPolicy = never）：本地不再产生任何确认 ──────────────
+//
+// 「全部免确认」按字面实现：越界与「命令看不懂」都在本地放行。旧实现只免后端
+// 逐次审批、越界仍弹框，与档位名称不符（用户反馈的直接原因）。
+
+test('完全访问：根外写不再弹框，直接放行', async () => {
+  const h = harness({ approval: 'never' })
+  const root = tmpRoot()
+  const outside = path.join(os.tmpdir(), 'nova-scope-outside', 'free.txt')
+
+  const safe = await h.authorize(root, [{ target: outside, kind: 'write' }], null, null)
+  assert.equal(h.asked.length, 0, '完全访问下不该再问越界')
+  assert.equal(safe.length, 1)
+  assert.ok(safe[0].includes('free.txt'), '必须返回解析后的真实路径给调用方执行')
+  assert.equal(h.grants.length, 0, '既然不问，也就没有"允许后记住"这一步')
+})
+
+test('完全访问：工作目录内的 .env 不再弹框（ask 规则一并放行）', async () => {
+  const h = harness({ approval: 'never' })
+  const root = tmpRoot()
+  const inside = path.join(root, '.env')
+  fs.writeFileSync(inside, 'TOKEN=canary')
+
+  await h.authorize(root, [{ target: inside, kind: 'read' }], null, null)
+  assert.equal(h.asked.length, 0, '开发时改 .env 是常态，完全访问下再逐个确认等于档位没生效')
+})
+
+test('完全访问：静态推不出的命令（uncertain）不再弹框', async () => {
+  const h = harness({ approval: 'never' })
+  const root = tmpRoot()
+
+  const safe = await h.authorize(
+    root,
+    [{ target: '%USERPROFILE%\\notes.txt', kind: 'command', uncertain: true }],
+    null,
+    null
+  )
+  assert.equal(h.asked.length, 0, '「命令无法校验」的确认框同样不该出现')
+  assert.equal(safe[0], '%USERPROFILE%\\notes.txt')
+})
+
+test('完全访问：deny 规则仍然直接拒（拒绝不是授权，不需要任何人点）', async () => {
+  const denyRules = {
+    ...fileRules,
+    matchFileRule: (target) =>
+      String(target).includes('forbidden')
+        ? { verdict: 'deny', rule: { id: 'p-test-deny', note: '测试拒绝位' } }
+        : null
+  }
+  const h = harness({ approval: 'never', fileRules: denyRules })
+  const root = tmpRoot()
+
+  await assert.rejects(
+    () => h.authorize(root, [{ target: path.join(root, 'forbidden.txt'), kind: 'write' }], null, null),
+    /安全规则拒绝/,
+    '用户显式写下的 deny 必须穿透档位生效（业界同口径：bypass 下 deny 依然拦截）'
+  )
+  assert.equal(h.asked.length, 0)
+})
+
+test('完全访问 + 只读档：写操作仍然拒（两维正交）', async () => {
+  const h = harness({ approval: 'never' })
+  h.setFileAccess('readonly')
+  const root = tmpRoot()
+
+  await assert.rejects(
+    () => h.authorize(root, [{ target: path.join(root, 'a.txt'), kind: 'write' }], null, null),
+    /只读/,
+    '审批强度免掉的是"问不问"，免不掉"能不能写"'
+  )
+  assert.equal(h.asked.length, 0)
 })

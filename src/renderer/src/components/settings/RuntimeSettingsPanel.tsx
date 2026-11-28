@@ -1,12 +1,17 @@
 import { useCallback, useEffect } from 'react'
 import { AlertTriangle, FolderOpen, RefreshCw } from 'lucide-react'
-import { Button, SectionLabel, Spinner, showToast } from '@/components/ui'
-import { cn } from '@/utils/cn'
+import { Button, Spinner, showToast } from '@/components/ui'
 import { useRuntimeStore } from '@/stores/runtimeStore'
+import {
+  SettingsCard,
+  SettingsPage,
+  SettingsRow,
+  SettingsStatusTag
+} from './SettingsPrimitives'
 import type { ProbeResult, RuntimeInfo } from '@shared/types'
 
 /**
- * 设置 →「环境配置」：只读状态页，不做"装不装"的选择。
+ * 设置 →「运行环境」：只读状态页，不做"装不装"的选择。
  *
  * <h3>为什么没有"安装"按钮</h3>
  * 产品决策 D9：缺 Python 时由主进程在命令失败那一刻自动补装并重试，用户不需要决策。
@@ -28,13 +33,16 @@ const STATUS_LABEL: Record<RuntimeInfo['status'], string> = {
 }
 
 /** 状态色：私有=主色（自己装的、最可控），系统/内置=中性，缺失/异常=警示。 */
-const STATUS_CLASS: Record<RuntimeInfo['status'], string> = {
-  custom: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-  managed: 'bg-primary/10 text-primary',
-  system: 'bg-muted text-muted-foreground',
-  electron: 'bg-muted text-muted-foreground',
-  missing: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
-  broken: 'bg-destructive/10 text-destructive'
+const STATUS_TONE: Record<
+  RuntimeInfo['status'],
+  'neutral' | 'primary' | 'warn' | 'danger' | 'success'
+> = {
+  custom: 'success',
+  managed: 'primary',
+  system: 'neutral',
+  electron: 'neutral',
+  missing: 'warn',
+  broken: 'danger'
 }
 
 const RUNTIME_ORDER: Array<{ key: keyof ProbeResult['runtimes']; label: string }> = [
@@ -94,26 +102,34 @@ export function RuntimeSettingsPanel(): JSX.Element {
     if (res && !res.ok && res.message) showToast('error', res.message)
   }, [])
 
+  const refreshButton = (
+    <Button size="sm" variant="outline" onClick={() => void refresh(true)} isLoading={loading}>
+      {loading ? null : <RefreshCw className="mr-1 h-3.5 w-3.5" />}
+      重新检测
+    </Button>
+  )
+
   // 只在"从没有过数据"时整屏 loading；有旧数据就照常展示，避免每次打开都闪一下。
   if (!probe && loading) {
     return (
-      <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
-        <Spinner size="sm" />
-        正在检测运行环境…
-      </div>
+      <SettingsPage eyebrow="运行与安全" title="运行环境">
+        <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+          <Spinner size="sm" />
+          正在检测运行环境…
+        </div>
+      </SettingsPage>
     )
   }
 
   if (!probe) {
     return (
-      <div className="space-y-3">
-        <SectionLabel>环境配置</SectionLabel>
-        <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
+      <SettingsPage eyebrow="运行与安全" title="运行环境">
+        <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4">
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-foreground">无法检测运行环境</div>
-              <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+              <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
                 {error ?? '未知错误'}
               </p>
               <Button size="sm" className="mt-2" onClick={() => void refresh(true)}>
@@ -122,100 +138,111 @@ export function RuntimeSettingsPanel(): JSX.Element {
             </div>
           </div>
         </div>
-      </div>
+      </SettingsPage>
     )
   }
 
   return (
-    <div className="space-y-4">
-      <SectionLabel>环境配置</SectionLabel>
-
-      <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12px] text-muted-foreground">
-        {probe.probe.os.label} {probe.probe.os.arch} · Shell: {probe.probe.shell.default}
-        {probe.probe.shell.powershell ? `（PowerShell ${probe.probe.shell.powershell} 可用）` : ''}
-      </div>
-
-      <div className="divide-y divide-border rounded-lg border border-border">
+    <SettingsPage
+      eyebrow="运行与安全"
+      title="运行环境"
+      description="需要时由 Nova 自动准备；这里只展示现状与位置。"
+      actions={refreshButton}
+    >
+      <SettingsCard title="运行时">
+        <SettingsRow
+          label="系统环境"
+          hint={
+            <>
+              {probe.probe.os.label} {probe.probe.os.arch}
+              {' · '}
+              Shell <span className="font-mono">{probe.probe.shell.default}</span>
+              {probe.probe.shell.powershell ? `（PowerShell ${probe.probe.shell.powershell}）` : ''}
+            </>
+          }
+        />
         {RUNTIME_ORDER.map(({ key, label }) => {
           const info = probe.probe.runtimes[key]
           return (
-            <div key={key} className="flex items-start gap-3 px-3 py-2.5">
-              <div className="w-16 shrink-0 text-[13px] font-medium text-foreground">{label}</div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[13px] text-foreground">{info.version ?? '—'}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
-                      STATUS_CLASS[info.status]
-                    )}
-                  >
+            <SettingsRow
+              key={key}
+              label={
+                <span className="flex items-center gap-2">
+                  {label}
+                  <SettingsStatusTag tone={STATUS_TONE[info.status]}>
                     {STATUS_LABEL[info.status]}
-                  </span>
-                </div>
-                {info.path ? (
-                  <div
-                    className="mt-0.5 truncate text-[11px] text-muted-foreground"
-                    title={info.path}
-                  >
-                    {info.path}
-                  </div>
-                ) : null}
-                {info.note ? (
-                  <div className="mt-0.5 text-[11px] text-muted-foreground">{info.note}</div>
-                ) : null}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {/* 任意运行时都可以指定自己的可执行文件；已指定时给出「恢复自动」 */}
-                {info.status === 'custom' ? (
-                  <Button size="sm" variant="ghost" onClick={() => void setOverride(key, null)}>
-                    恢复自动
-                  </Button>
-                ) : (
-                  <Button size="sm" variant="ghost" onClick={() => void pickOverride(key)}>
-                    更改
-                  </Button>
-                )}
-                {/*
-                  system：系统版正在生效，D2 明确"私有版只在系统缺失时启用"，这里不给安装按钮，
-                  否则会出现"点了安装、装完也不生效"的困惑。
-                  managed：给「重新安装」当修复/升级入口。
-                  missing / broken：给「准备内置版」，这是唯一需要真的下载的情况。
-                  custom：用户已指定自己的，不需要再装。
-                */}
-                {key === 'python' && info.status !== 'system' && info.status !== 'custom' ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    isLoading={installing}
-                    onClick={() => void handleReinstall()}
-                  >
-                    {info.status === 'managed' ? '重新安装' : '准备内置版'}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
+                  </SettingsStatusTag>
+                </span>
+              }
+              hint={
+                <>
+                  <span className="font-mono text-foreground/80">{info.version ?? '—'}</span>
+                  {info.path ? (
+                    <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground/80" title={info.path}>
+                      {info.path}
+                    </span>
+                  ) : null}
+                  {info.note ? <span className="mt-0.5 block">{info.note}</span> : null}
+                </>
+              }
+            >
+              {/* 任意运行时都可以指定自己的可执行文件；已指定时给出「恢复自动」 */}
+              {info.status === 'custom' ? (
+                <Button size="sm" variant="ghost" onClick={() => void setOverride(key, null)}>
+                  恢复自动
+                </Button>
+              ) : (
+                <Button size="sm" variant="ghost" onClick={() => void pickOverride(key)}>
+                  更改
+                </Button>
+              )}
+              {/*
+                system：系统版正在生效，D2 明确"私有版只在系统缺失时启用"，这里不给安装按钮，
+                否则会出现"点了安装、装完也不生效"的困惑。
+                managed：给「重新安装」当修复/升级入口。
+                missing / broken：给「准备内置版」，这是唯一需要真的下载的情况。
+                custom：用户已指定自己的，不需要再装。
+              */}
+              {key === 'python' && info.status !== 'system' && info.status !== 'custom' ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  isLoading={installing}
+                  onClick={() => void handleReinstall()}
+                >
+                  {info.status === 'managed' ? '重新安装' : '准备内置版'}
+                </Button>
+              ) : null}
+            </SettingsRow>
           )
         })}
-      </div>
 
-      {/* 安装进行中：只要 store 里还在装就显示，与面板何时打开无关 */}
-      {installing ? (
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12px] text-muted-foreground">
-          <Spinner size="sm" />
-          {progress?.message ?? '正在准备 Python 运行环境…'}
-        </div>
-      ) : null}
+        {/* 安装进行中：只要 store 里还在装就显示，与面板何时打开无关 */}
+        {installing ? (
+          <SettingsRow
+            label={
+              <span className="flex items-center gap-2 text-muted-foreground">
+                <Spinner size="sm" />
+                正在准备 Python 运行环境
+              </span>
+            }
+            hint={progress?.message ?? undefined}
+          />
+        ) : null}
+      </SettingsCard>
 
-      <div className="space-y-2">
-        <SectionLabel>存储位置</SectionLabel>
-        <div className="flex items-center gap-2">
-          <code
-            className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 text-[11px] text-muted-foreground"
-            title={probe.rootPath}
-          >
-            {probe.rootPath}
-          </code>
+      <SettingsCard
+        title="存储位置"
+        description="运行时与私有依赖的存放位置。"
+      >
+        <SettingsRow
+          label="运行时目录"
+          hint={
+            <code className="mt-0.5 block truncate rounded-md bg-muted/70 px-2 py-1 font-mono text-[11px] text-muted-foreground" title={probe.rootPath}>
+              {probe.rootPath}
+            </code>
+          }
+        >
           <Button size="sm" variant="ghost" onClick={() => void pickRootDir()}>
             更改
           </Button>
@@ -228,15 +255,8 @@ export function RuntimeSettingsPanel(): JSX.Element {
             <FolderOpen className="mr-1 h-3.5 w-3.5" />
             打开
           </Button>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => void refresh(true)} isLoading={loading}>
-          <RefreshCw className="mr-1 h-3.5 w-3.5" />
-          重新检测
-        </Button>
-      </div>
-    </div>
+        </SettingsRow>
+      </SettingsCard>
+    </SettingsPage>
   )
 }
