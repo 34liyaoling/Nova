@@ -13,6 +13,11 @@ release3/
 release-*/
 # 打 1.0.11 时 release3 的旧产物被扫描服务占住，改用 release4
 release4/
+# 后续每次发版都可能因产物被占用而换目录（1.0.13 期间用到 release5~release11），
+# 一律按「release + 数字」忽略，避免每次都要补一条
+release[0-9]*/
+# 发版回滚/临时清单产物
+release-rollback/
 
 # Logs
 *.log
