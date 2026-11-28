@@ -7,7 +7,8 @@ import type {
   ModelsResponse,
   ToolDefinition,
 } from '@shared/types'
-import { STORAGE_KEYS, DEFAULTS, CLIENT_TOOLS } from '@/utils/constants'
+import { STORAGE_KEYS, DEFAULTS, CLIENT_TOOLS, MEMORY_CLIENT_TOOL_NAMES } from '@/utils/constants'
+import { readMemoryPrefs } from '@/stores/memoryStore'
 import { getMcpToolDefs } from '@/services/mcp'
 import { describeLoadError } from '@/services/api'
 
@@ -386,8 +387,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   closeMarket: () => set({ marketOpen: false }),
 
-  getClientTools: (): ToolDefinition[] =>
-    // 固定的 6 个前端工具 + 运行期发现的 MCP 工具（未连接 server 时为空）。
-    // MCP 工具由主进程执行，此处只提供 schema；后端按 systems 白名单（含 mcp__*）取交集。
-    [...CLIENT_TOOLS, ...getMcpToolDefs()] as ToolDefinition[],
+  getClientTools: (): ToolDefinition[] => {
+    // 项目记忆工具随「项目记忆」开关走。关掉时连 schema 都不下发——
+    // 注入侧（后端 projectMemory）同样受这个开关控制，两边必须一致，
+    // 否则模型会调用一个"写了但下次读不出来"的工具。
+    const { local } = readMemoryPrefs()
+    const base = local
+      ? CLIENT_TOOLS
+      : CLIENT_TOOLS.filter(
+          (t) => !(MEMORY_CLIENT_TOOL_NAMES as readonly string[]).includes(t.function.name)
+        )
+    return [...base, ...getMcpToolDefs()] as ToolDefinition[]
+  }
 }))

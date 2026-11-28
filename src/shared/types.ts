@@ -428,7 +428,8 @@ export type SandboxFileAccess = 'readonly' | 'write'
  * 审批强度：**后端**行为，决定工具调用是否要人工确认。
  * - strict：写文件也要确认（最啰嗦，适合第一次用）
  * - danger-only：只有删除/命令/MCP 要确认
- * - never：不再逐次审批（本地越界确认仍然生效）
+ * - never：完全访问 —— 后端不审批，客户端也不再确认越界访问与「命令无法校验」。
+ *   仅「安全规则里被设为拒绝的位置」和只读档的写限制仍然生效。
  */
 export type SandboxApprovalPolicy = 'strict' | 'danger-only' | 'never'
 
@@ -647,6 +648,20 @@ export interface SendMessageRequest {
   toolCallId?: string
   tools?: ToolDefinition[]
   projectPath?: string
+  /**
+   * 本地项目记忆（客户端读取 `<项目根>/.nova/memory/project.md` 后上行）。
+   *
+   * <p>服务端只在本轮注入为独立上下文段，不落库——项目记忆的事实源始终在用户机器上。
+   * 无条目时客户端不带该字段。</p>
+   */
+  projectMemory?: string
+  /**
+   * 记忆开关（客户端本地偏好随请求上行）。
+   *
+   * <p>后端据此决定「注入哪些记忆段」与「下发哪些记忆工具」——两者必须同源，
+   * 否则会出现「工具在、注入不在」：模型写了记忆，下一轮却看不到。</p>
+   */
+  memoryOptions?: MemoryOptions
   mode?: string
   model?: string
   /** 旧的三档字段：保留给尚未升级的后端（新后端会优先用下面两维）。 */
@@ -723,6 +738,67 @@ export interface AgentScanResult {
 export interface SkillOpResult {
   ok: boolean
   error?: string
+}
+
+/**
+ * 项目记忆条目：`<项目根>/.nova/memory/project.md` 里的一个 `## 标题` 段落。
+ * 项目记忆存在用户本机、按项目隔离，服务端不存储（与云端用户画像分开）。
+ */
+export interface MemoryEntry {
+  title: string
+  content: string
+}
+
+/** 项目记忆读取结果。raw 为文件原文，供用户在编辑器里对照。 */
+export interface MemoryReadResult {
+  ok: boolean
+  entries: MemoryEntry[]
+  path?: string
+  raw?: string
+  error?: string
+}
+
+/** 项目记忆写入/删除结果：成功后回传最新条目集，省一次读取往返。 */
+export interface MemoryOpResult {
+  ok: boolean
+  entries?: MemoryEntry[]
+  error?: string
+}
+
+/**
+ * 云端记忆条目（服务端 global 层）。
+ *
+ * <p>与本地 `MemoryEntry` 是两种东西：本地项目记忆按项目存在用户机器上，
+ * 云端只存跨项目的用户画像。管理页只列云端，因为本地那份本身就是文件。</p>
+ */
+export interface CloudMemory {
+  id: number
+  scope: string
+  type: string
+  title: string
+  content: string
+  /** extracted=后台自动提取；agent=模型主动写入；user_marked=用户在管理页手写。 */
+  source: string
+  /** true=用户钉住的规矩：不淘汰、不截断、AI 不得覆盖。 */
+  pinned: boolean
+  accessCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 新建云端记忆的请求体。 */
+export interface CloudMemoryCreate {
+  title: string
+  content: string
+  type?: string
+  projectPath?: string
+  pinned?: boolean
+}
+
+/** 记忆开关：随每次发消息上行，后端据此决定注入与工具下发。 */
+export interface MemoryOptions {
+  cloud: boolean
+  local: boolean
 }
 
 export interface ToolResultRequest {

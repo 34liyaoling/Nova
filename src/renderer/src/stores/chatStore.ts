@@ -4,6 +4,7 @@ import { useConversationStore } from '@/stores/conversationStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSkillStore } from '@/stores/skillStore'
 import { useAgentStore } from '@/stores/agentStore'
+import { readMemoryPrefs } from '@/stores/memoryStore'
 import {
   cancelConversation,
   submitToolResult as apiSubmitToolResult,
@@ -1647,12 +1648,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // 读不到就退回 UI 值：不比旧行为更差，且本地 authorize 仍是实际边界。
     }
 
+    // 项目记忆：本地 <项目根>/.nova/memory/project.md 的条目，随请求上行供后端注入。
+    // 读取失败不阻断发送——记忆是增强项，不是消息的前置条件；无条目时不带该字段，
+    // 与「没有本地记忆」的旧行为完全一致。开关关闭时连读都不读（省一次 IPC）。
+    const memoryPrefs = readMemoryPrefs()
+    let projectMemory: string | undefined
+    if (memoryPrefs.local && window.nova?.isElectron) {
+      const mem = await window.nova
+        .readProjectMemory(effectiveProjectPath, id)
+        .catch(() => null)
+      if (mem?.ok && mem.entries.length > 0) {
+        projectMemory = mem.entries.map((e) => `### ${e.title}\n${e.content}`).join('\n\n')
+      }
+    }
+
     const body: SendMessageRequest = {
       content,
       mode: options?.mode,
       model: options?.model,
       tools: options?.tools,
       projectPath: effectiveProjectPath,
+      projectMemory,
+      memoryOptions: memoryPrefs,
       sandboxLevel,
       ...sandboxExtra,
       activeFiles: options?.activeFiles,

@@ -29,7 +29,11 @@ export const STORAGE_KEYS = {
   // 左侧任务栏折叠态（本地偏好，纯界面记忆，不依赖后端）。
   SIDEBAR_COLLAPSED: 'nova_sidebar_collapsed',
   // 右栏用户自定义宽度（px）；缺失时走各视图的自适应默认档。
-  PREVIEW_WIDTH: 'nova_preview_width'
+  PREVIEW_WIDTH: 'nova_preview_width',
+  // 记忆开关（用户级偏好，本地持久化）：随每次请求上行，后端据此决定注入与工具下发。
+  // 云端=用户画像（服务端存储）；本地=项目记忆（.nova/memory/project.md，本机存储）。
+  MEMORY_CLOUD_ENABLED: 'nova_memory_cloud_enabled',
+  MEMORY_LOCAL_ENABLED: 'nova_memory_local_enabled'
 } as const
 
 // Default values
@@ -43,6 +47,9 @@ export const DEFAULTS = {
 
 // 客户端工具定义：由前端持有唯一 schema（执行器即能力），无条件上送给后端。
 // 后端只负责按系统白名单取名字交集，schema/描述一律以此处为准。
+/** 项目记忆的客户端工具名：接收「项目记忆」开关控制（关掉时连 schema 都不下发）。 */
+export const MEMORY_CLIENT_TOOL_NAMES = ['save_project_memory', 'read_project_memory'] as const
+
 export const CLIENT_TOOLS = [
   {
     type: 'function' as const,
@@ -229,6 +236,55 @@ export const CLIENT_TOOLS = [
           }
         },
         required: ['name']
+      }
+    }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'save_project_memory',
+      description:
+        '把一条「项目级」长期记忆写入当前项目的 .nova/memory/project.md，随项目走。\n' +
+        '只记**代码和文件里读不到**的东西：决策的原因、被否决的方案、反复踩过的坑、约定俗成的做法。\n' +
+        '不要记代码里能直接查到的事实（技术栈、目录结构、命令）——打开项目就能看到。\n' +
+        '**「以后都」「默认」才记；「这次帮我」不记。**只记反复出现的模式：用户纠正了第二次、\n' +
+        '或同一约定被重申，才值得沉淀。\n' +
+        '不记：一次性/临时指令、模糊未定的偏好、当前任务状态与产物、本机环境细节（路径、版本号、进程名）、\n' +
+        '敏感信息（密码、Token、客户数据）。\n' +
+        '用户本人的偏好（语言、代码风格、常用工具）跨项目通用，应当用 save_memory。\n' +
+        '标题相同视为同一条记忆并覆盖正文，更新时复用原标题，不要新建近义标题。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: {
+            type: 'string',
+            description: '记忆标题，一句话概括一个记忆点（≤80 字），如「数据库选 MySQL 不用 Postgres」'
+          },
+          content: {
+            type: 'string',
+            description: '记忆正文，写清结论与原因（为什么这么定），不要只写结论'
+          }
+        },
+        required: ['title', 'content']
+      }
+    }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'read_project_memory',
+      description:
+        '读取当前项目的记忆条目。不传 title 时返回条目清单（标题 + 摘要），用于确认「这个项目记过什么」；' +
+        '传了 title 只返回该条正文。清单里有多条相关时，按标题逐个读取正文再作答。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: {
+            type: 'string',
+            description: '可选。指定标题则只返回该条正文；缺省返回全部条目的清单'
+          }
+        },
+        required: []
       }
     }
   }

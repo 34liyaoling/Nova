@@ -24,6 +24,7 @@ import {
 import { cancelConfirmsFor } from './sandbox/confirm'
 import { registerImageHandlers } from './ipc/imageHandlers'
 import { registerSkillHandlers } from './ipc/skillHandlers'
+import { registerMemoryHandlers } from './ipc/memoryHandlers'
 import { registerPluginHandlers } from './ipc/pluginHandlers'
 import { ensureDeviceLayout, binaryCacheRoot } from './paths/novaPaths'
 import { pruneBinaryCache } from './plugins/binaries'
@@ -587,6 +588,7 @@ app.whenReady().then(async () => {
   setMcpTrustSyncer(() => mcpManager.onTrustChanged())
   registerImageHandlers()
   registerSkillHandlers()
+  registerMemoryHandlers()
   registerPluginHandlers()
   registerMcpHandlers()
   registerTokenStoreHandlers()

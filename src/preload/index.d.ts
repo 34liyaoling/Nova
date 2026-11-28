@@ -8,6 +8,9 @@ import {
   SkillInfo,
   SkillOpResult,
   SkillScope,
+  MemoryEntry,
+  MemoryReadResult,
+  MemoryOpResult,
   McpToolInfo,
   McpCallResult,
   McpStatusInfo,
@@ -126,6 +129,24 @@ interface NovaAPI {
     scope: SkillScope,
     projectPath?: string | null
   ): Promise<SkillOpResult>
+  /** 读取本项目全部记忆条目；文件不存在时返回空集。 */
+  readProjectMemory(
+    projectPath?: string | null,
+    conversationId?: number
+  ): Promise<MemoryReadResult>
+  /** 新增或更新一个条目（同标题视为同一条，覆盖正文）。 */
+  saveProjectMemory(
+    title: string,
+    content: string,
+    projectPath?: string | null,
+    conversationId?: number
+  ): Promise<MemoryOpResult>
+  /** 删除一个条目。 */
+  deleteProjectMemory(
+    title: string,
+    projectPath?: string | null,
+    conversationId?: number
+  ): Promise<MemoryOpResult>
   selectFolder(): Promise<{ canceled: boolean; path?: string }>
   /** 选择要附加的文本/代码文件（多选），返回读取后的内容；二进制/超大文件进 skipped。 */
   selectFiles(): Promise<SelectFilesResult>

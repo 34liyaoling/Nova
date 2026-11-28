@@ -37,4 +37,7 @@ export type { CollapseProps } from './Collapse'
 export { SectionLabel } from './SectionLabel'
 export type { SectionLabelProps } from './SectionLabel'
 
+export { Toggle } from './Toggle'
+export type { ToggleProps } from './Toggle'
+
 export { ErrorBoundary } from './ErrorBoundary'

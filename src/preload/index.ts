@@ -9,6 +9,9 @@ import type {
   SkillInfo,
   SkillOpResult,
   SkillScope,
+  MemoryEntry,
+  MemoryReadResult,
+  MemoryOpResult,
   McpToolInfo,
   McpCallResult,
   McpStatusInfo,
@@ -220,6 +223,31 @@ const nova = {
     scope: SkillScope,
     projectPath?: string | null
   ): Promise<SkillOpResult> => ipcRenderer.invoke('skill:delete', name, scope, projectPath),
+
+  // ── 项目记忆（本地 <项目根>/.nova/memory/project.md，按项目隔离、服务端不存储） ──
+  /** 读取本项目全部记忆条目；文件不存在时返回空集。 */
+  readProjectMemory: (
+    projectPath?: string | null,
+    conversationId?: number
+  ): Promise<MemoryReadResult> =>
+    ipcRenderer.invoke('memory:read', projectPath, conversationId),
+
+  /** 新增或更新一个条目（同标题视为同一条，覆盖正文）。 */
+  saveProjectMemory: (
+    title: string,
+    content: string,
+    projectPath?: string | null,
+    conversationId?: number
+  ): Promise<MemoryOpResult> =>
+    ipcRenderer.invoke('memory:save', title, content, projectPath, conversationId),
+
+  /** 删除一个条目。 */
+  deleteProjectMemory: (
+    title: string,
+    projectPath?: string | null,
+    conversationId?: number
+  ): Promise<MemoryOpResult> =>
+    ipcRenderer.invoke('memory:delete', title, projectPath, conversationId),
 
   selectFolder: (): Promise<{ canceled: boolean; path?: string }> =>
     ipcRenderer.invoke('dialog:select-folder'),

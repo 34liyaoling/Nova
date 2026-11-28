@@ -12,6 +12,13 @@ import { useAuthStore } from '@/stores/authStore'
 // Tool execution
 // ---------------------------------------------------------------------------
 
+/** 项目记忆目录模式的单行摘要：压平换行后截断，避免一条记忆把回填内容撑满。 */
+function briefMemory(content: string): string {
+  const flat = content.replace(/\s+/g, ' ').trim()
+  if (!flat) return '（无正文）'
+  return flat.length <= 80 ? flat : `${flat.slice(0, 80)}…`
+}
+
 /**
  * Execute a tool call locally.
  *
@@ -121,6 +128,41 @@ export async function executeTool(
             // 主进程才能把 ~/.nova/plugins/<userId>/<deviceId>/skills 纳入扫描。
             useAuthStore.getState().user?.userId ?? null
           )
+        case 'save_project_memory': {
+          // 项目记忆落在当前项目根下，路径由主进程按 conversationId 解析，渲染层不传路径——
+          // 避免模型给出的路径与真实沙箱根不一致。
+          const saved = await window.nova.saveProjectMemory(
+            (args?.title as string) ?? '',
+            (args?.content as string) ?? '',
+            undefined,
+            conversationId
+          )
+          return saved.ok
+            ? {
+                success: true,
+                data: `已写入项目记忆「${String(args?.title ?? '')}」，当前共 ${saved.entries?.length ?? 0} 条。`
+              }
+            : { success: false, error: saved.error ?? '写入项目记忆失败' }
+        }
+        case 'read_project_memory': {
+          const read = await window.nova.readProjectMemory(undefined, conversationId)
+          if (!read.ok) return { success: false, error: read.error ?? '读取项目记忆失败' }
+          const wantTitle = typeof args?.title === 'string' ? args.title.trim() : ''
+          if (wantTitle) {
+            const hit = read.entries.find((e) => e.title === wantTitle)
+            return hit
+              ? { success: true, data: `## ${hit.title}\n\n${hit.content}` }
+              : { success: false, error: `未找到项目记忆：${wantTitle}` }
+          }
+          if (read.entries.length === 0) {
+            return { success: true, data: '当前项目还没有任何记忆条目。' }
+          }
+          const lines = read.entries.map((e) => `- ${e.title} — ${briefMemory(e.content)}`)
+          return {
+            success: true,
+            data: `【项目记忆目录：共 ${read.entries.length} 条】需要正文时用 title 指定。\n${lines.join('\n')}`
+          }
+        }
         default:
           return { success: false, error: `Unknown tool: ${toolName}` }
       }
