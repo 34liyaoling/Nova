@@ -9,7 +9,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 服务器 | `112.124.32.185`（阿里云杭州 · nginx 1.18 · Ubuntu） |
+| 服务器 | `101.201.113.4`（阿里云北京 · nginx 1.24 · Ubuntu 24.04，2026-11-30 由杭州 112.124.111.154 迁入） |
 | 更新源 | `https://dl.thenova.fun/updates/win/stable/` |
 | 更新源目录 | `/var/www/nova-updates/updates/win/stable/` |
 | 官网目录 | `/opt/nova/website/dist/`（nginx root） |

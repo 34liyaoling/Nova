@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.14",
+  "latestVersion": "1.0.16",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.14",
-    "title": "1.0.14 版本发布",
-    "body": "修复中断后刷新内容与「已中断」标记丢失；放宽长任务预算上限；完全访问下不再逐次弹授权",
-    "url": "https://www.thenova.fun/release-notes/1.0.14"
+    "id": "rel-1.0.16",
+    "title": "1.0.16 版本发布",
+    "body": "记忆系统闭环修复：补齐记忆写入与读取执行通道，项目记忆改为按需加载目录",
+    "url": "https://www.thenova.fun/release-notes/1.0.16"
   }
 }

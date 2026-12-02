@@ -10,7 +10,7 @@
 //
 // 环境变量：
 //   NOVA_SSH_KEY   私钥路径，默认 C:/Users/LiKang/Downloads/_Nova.pem
-//   NOVA_SSH_HOST  目标主机，默认 root@112.124.32.185
+//   NOVA_SSH_HOST  目标主机，默认 root@101.201.113.4
 //   NOVA_UPDATE_KEY 更新签名私钥路径，默认 scripts/.update-keys/private.pem
 //
 // 设计要点（见 docs 里 update 系统设计 §5.1 的发布顺序）：
@@ -34,7 +34,7 @@ const OUT_DIR = process.env.NOVA_OUT_DIR
   ? join(root, process.env.NOVA_OUT_DIR)
   : join(root, 'release3')
 const SSH_KEY = process.env.NOVA_SSH_KEY ?? 'C:/Users/LiKang/Downloads/_Nova.pem'
-const SSH_HOST = process.env.NOVA_SSH_HOST ?? 'root@112.124.32.185'
+const SSH_HOST = process.env.NOVA_SSH_HOST ?? 'root@101.201.113.4'
 const UPDATE_BASE = 'https://dl.thenova.fun/updates/win/stable'
 const REMOTE_UPDATE_DIR = '/var/www/nova-updates/updates/win/stable'
 const REMOTE_SITE_DIR = '/opt/nova/website/dist'
