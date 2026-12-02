@@ -8,7 +8,6 @@ import { IconWallet } from '@/components/icons/NovaIcons'
 import { cn } from '@/utils/cn'
 import { formatDuration } from '@/utils/runDuration'
 import { StepTimeline, buildStreamingSteps, LIVE_RUN_KEY } from './StepTimeline'
-import { ContextCompactionNotice } from './ContextCompactionNotice'
 
 export interface StreamingMessageProps {
   /** Conversation id, used for context (approval handled in ChatView). */
@@ -92,7 +91,6 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
   const errorStatus = run.errorStatus
   const errorCode = run.errorCode
   const runStartedAt = run.runStartedAt
-  const compactions = run.compactions
   const compactionPending = run.compactionPending
   const continueLastTurn = useChatStore((s) => s.continueLastTurn)
   const startNewConversation = useConversationStore((s) => s.startNewConversation)
@@ -308,11 +306,9 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
           </div>
         ) : null}
 
-        {/* 本回合内发生的上下文压缩：插在步骤之前，模拟「历史在这里被折叠」的位置感。
-            不弹窗、不阻塞，点开才看细节。 */}
-        {compactions.map((notice) => (
-          <ContextCompactionNotice key={notice.id} notice={notice} />
-        ))}
+        {/* 压缩提示不在这里渲染：它按「摘要覆盖到的那条消息」插在历史流中
+            （见 MessageList + conversationStore.compactionAnchor），这样同一条提示
+            在刷新后、下一轮发送后都还在原位，而不会随流式气泡一起被重置。 */}
 
         <StepTimeline
           steps={steps}

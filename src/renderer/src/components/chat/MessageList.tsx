@@ -16,6 +16,7 @@ import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
+import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { MessageNavigator, type NavigatorItem } from './MessageNavigator'
 import { FileChangeCard } from './FileChangeCard'
 import { splitRuns } from './StepTimeline'
@@ -31,6 +32,9 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const hasOlder = useConversationStore((s) => s.hasOlder)
   const olderError = useConversationStore((s) => s.olderError)
   const loadOlderMessages = useConversationStore((s) => s.loadOlderMessages)
+  // 压缩锚：刷新后由会话详情带回，流式期间由 compaction 事件当场写入。
+  // 提示固定插在「被摘要覆盖的最后一条消息」之后，而不是跟着流式气泡漂到末尾。
+  const compactionAnchor = useConversationStore((s) => s.compactionAnchor)
 
   const run = useRun(conversationId)
   const isStreaming = run.isStreaming
@@ -507,14 +511,29 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
           style={{ maxWidth: 'var(--nova-content-max, 48rem)' }}
         >
           {itemsWithTurn.map(({ item, turnNo, userMessageId, isLastOfTurn }) => {
+            // 提示插在锚点消息之后。锚可能落在尚未加载的历史页里（分页裁剪），
+            // 那种情况下先不显示 —— 往上翻到那条消息时它会自然出现。
+            const endId =
+              item.kind === 'user'
+                ? item.message.id
+                : item.messages[item.messages.length - 1]?.id
+            const compactionNotice =
+              compactionAnchor && endId === compactionAnchor.boundaryMessageId ? (
+                <ContextCompactionNotice
+                  foldedRounds={compactionAnchor.foldedRounds}
+                  at={Date.parse(compactionAnchor.at) || Date.now()}
+                />
+              ) : null
             if (item.kind === 'user') {
               return (
-                <MessageBubble
-                  key={item.message.id}
-                  message={item.message}
-                  conversationId={conversationId}
-                  highlighted={highlightUser?.id === item.message.id}
-                />
+                <Fragment key={item.message.id}>
+                  <MessageBubble
+                    message={item.message}
+                    conversationId={conversationId}
+                    highlighted={highlightUser?.id === item.message.id}
+                  />
+                  {compactionNotice}
+                </Fragment>
               )
             }
             // 该轮的文件变更卡：紧跟在这轮最后一个 run 气泡下方。
@@ -548,6 +567,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
                     }
                   />
                 ) : null}
+                {compactionNotice}
               </Fragment>
             )
           })}

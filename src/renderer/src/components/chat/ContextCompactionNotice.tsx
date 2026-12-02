@@ -1,6 +1,5 @@
 import { useState, type FC } from 'react'
 import { Archive, ChevronDown } from 'lucide-react'
-import type { CompactionNotice } from '@/stores/chatStore'
 import { cn } from '@/utils/cn'
 
 /**
@@ -38,14 +37,30 @@ const formatClock = (at: number): string => {
  *    否则用户会误以为消息被删了；
  *  - 全程不占主色、不使用强调色，避免与真正的错误/审批争夺注意力。
  */
-export const ContextCompactionNotice: FC<{ notice: CompactionNotice }> = ({
-  notice,
+export interface ContextCompactionNoticeProps {
+  /** 摘要覆盖范围内的用户轮数。 */
+  foldedRounds: number
+  /**
+   * 现场压缩时的估算释放量；从库里回放的锚没有这个值（当时未落库），
+   * 传 undefined 时只显示折叠轮数，不显示一行假的「0 tokens」。
+   */
+  reclaimedTokens?: number
+  /** 发生时间（时间戳）。 */
+  at: number
+}
+
+export const ContextCompactionNotice: FC<ContextCompactionNoticeProps> = ({
+  foldedRounds,
+  reclaimedTokens,
+  at,
 }) => {
   const [open, setOpen] = useState(false)
 
   const summary = [
-    notice.foldedRounds > 0 ? `折叠 ${notice.foldedRounds} 轮早期对话` : '已折叠早期对话',
-    notice.reclaimedTokens > 0 ? `释放 ${formatTokens(notice.reclaimedTokens)} tokens` : '',
+    foldedRounds > 0 ? `折叠 ${foldedRounds} 轮早期对话` : '已折叠早期对话',
+    reclaimedTokens && reclaimedTokens > 0
+      ? `释放 ${formatTokens(reclaimedTokens)} tokens`
+      : '',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -85,11 +100,17 @@ export const ContextCompactionNotice: FC<{ notice: CompactionNotice }> = ({
           </p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
             <dt>折叠轮次</dt>
-            <dd className="text-foreground/80">{notice.foldedRounds} 轮</dd>
-            <dt>估算释放</dt>
-            <dd className="text-foreground/80">{formatTokens(notice.reclaimedTokens)} tokens</dd>
+            <dd className="text-foreground/80">{foldedRounds} 轮</dd>
+            {reclaimedTokens && reclaimedTokens > 0 ? (
+              <>
+                <dt>估算释放</dt>
+                <dd className="text-foreground/80">
+                  {formatTokens(reclaimedTokens)} tokens
+                </dd>
+              </>
+            ) : null}
             <dt>发生时间</dt>
-            <dd className="text-foreground/80">{formatClock(notice.at)}</dd>
+            <dd className="text-foreground/80">{formatClock(at)}</dd>
           </dl>
         </div>
       ) : null}

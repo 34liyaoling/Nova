@@ -241,12 +241,9 @@ export interface ConversationRun {
   /** 本轮任务开始时间戳，用于「用时 X 秒」计时；非流式时为 null。 */
   runStartedAt: number | null
   /**
-   * 本回合内已发生的上下文压缩（按发生顺序），渲染成对话流里的折叠提示。
-   *
-   * 只保留元信息（回收 token、折叠轮数），不保留摘要正文：锚对用户没有可读价值，
-   * 而完整装配视图在服务端，前端只负责说明「刚刚发生了什么」。
+   * 压缩提示的落点已移到 `conversationStore.compactionAnchor`：它跟着会话走，
+   * 刷新/下一轮发送都不会重置。这里只留「正在压缩」的瞬时状态。
    */
-  compactions: CompactionNotice[]
   /** 正在压缩（已收到 compaction_start、尚未收到 compaction）：用于替换「思考中…」文案。 */
   compactionPending: boolean
   /** 本轮耗时（毫秒），待会话刷新拿到消息 id 后写入存储再清空。 */
@@ -266,18 +263,6 @@ export interface ConversationRun {
   abortController: AbortController | null
 }
 
-/** 一次上下文压缩的可展示信息（一条折叠提示）。 */
-export interface CompactionNotice {
-  /** 渲染键：本回合内自增序号，保证同一回合多次压缩可区分。 */
-  id: number
-  /** 压缩回收的估算 token 数。 */
-  reclaimedTokens: number
-  /** 本次折叠的对话轮数。 */
-  foldedRounds: number
-  /** 前端收到结果的时间戳，用于展开后的「刚刚 / HH:mm」。 */
-  at: number
-}
-
 /** 无运行态时的占位对象。必须是模块级常量：每次新建对象会让 selector 永远「变了」。 */
 export const EMPTY_RUN: ConversationRun = {
   isStreaming: false,
@@ -291,7 +276,6 @@ export const EMPTY_RUN: ConversationRun = {
   runStartedAt: null,
   pendingRunDurationMs: null,
   doneMessageId: null,
-  compactions: [],
   compactionPending: false,
   pendingApproval: null,
   approvalExpired: false,
@@ -929,18 +913,22 @@ function createStreamCallbacks(
     },
 
     onCompaction: (event: SSEEvent) => {
-      patch((run) => {
-        // 收状态放在最前面：无论压缩成功与否，界面都不能停在「正在整理上下文」。
-        if (!event.compacted) {
-          return { compactionPending: false }
-        }
-        const notice: CompactionNotice = {
-          id: run.compactions.length + 1,
-          reclaimedTokens: event.reclaimedTokens ?? 0,
-          foldedRounds: event.foldedRounds ?? 0,
-          at: Date.now(),
-        }
-        return { compactionPending: false, compactions: [...run.compactions, notice] }
+      patch(() => ({ compactionPending: false }))
+      if (!event.compacted) return
+      // 提示的位置与生命周期都交给会话级的 compactionAnchor：
+      // boundary 由后端一并下发（-1 表示未给出，退回「本次最后一条消息」的近似值）。
+      const boundary = event.boundaryAfter
+      const conversation = useConversationStore.getState().currentConversation
+      const fallbackBoundary = conversation?.messages.at(-1)?.id
+      const boundaryMessageId =
+        boundary != null && boundary > 0 ? boundary : fallbackBoundary
+      if (boundaryMessageId == null) return
+      const prev = useConversationStore.getState().compactionAnchor
+      useConversationStore.getState().setCompactionAnchor({
+        boundaryMessageId,
+        at: new Date().toISOString(),
+        // 折叠轮数按累计记（与服务端从会话路径数出来的口径一致）
+        foldedRounds: (prev?.foldedRounds ?? 0) + (event.foldedRounds ?? 0),
       })
     },
 
@@ -1591,7 +1579,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
         runStartedAt: Date.now(),
         pendingRunDurationMs: null,
         doneMessageId: null,
-        compactions: [],
         compactionPending: false,
       })
     )
@@ -1649,6 +1636,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     // 项目记忆：本地 <项目根>/.nova/memory/project.md 的条目，随请求上行供后端注入。
+    // 只上行「目录」（标题 + 80 字摘要）——正文不进常驻上下文，由模型按需调用
+    // read_project_memory(title) 读本地文件。这是渐进式披露：省 token、避免无关记忆稀释注意力。
     // 读取失败不阻断发送——记忆是增强项，不是消息的前置条件；无条目时不带该字段，
     // 与「没有本地记忆」的旧行为完全一致。开关关闭时连读都不读（省一次 IPC）。
     const memoryPrefs = readMemoryPrefs()
@@ -1658,7 +1647,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
         .readProjectMemory(effectiveProjectPath, id)
         .catch(() => null)
       if (mem?.ok && mem.entries.length > 0) {
-        projectMemory = mem.entries.map((e) => `### ${e.title}\n${e.content}`).join('\n\n')
+        projectMemory = mem.entries
+          .map((e) => {
+            const flat = e.content.replace(/\s+/g, ' ').trim()
+            const brief = !flat
+              ? '（无正文）'
+              : flat.length <= 80
+                ? flat
+                : `${flat.slice(0, 80)}…`
+            return `- ${e.title} — ${brief}`
+          })
+          .join('\n')
       }
     }
 

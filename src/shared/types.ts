@@ -190,6 +190,23 @@ export interface ConversationDetail {
   totalElements: number
   hasOlder: boolean
   hasNewer: boolean
+  /**
+   * 上下文压缩锚：null 或缺省表示该会话从未压缩（或锚已因回退/分支切换失效）。
+   *
+   * <p>压缩提示原先只活在流式回合的内存态里，刷新即丢。服务端把库里已有的
+   * 压缩锚（boundary + summaryUpdatedAt）一并返回，前端据此在同一位置重建提示。</p>
+   */
+  compaction?: CompactionAnchor | null
+}
+
+/** 会话压缩锚（随会话详情下发）。 */
+export interface CompactionAnchor {
+  /** 摘要覆盖到的最后一条消息 id —— 提示插在这条消息之后。 */
+  boundaryMessageId: number
+  /** 压缩发生时间（摘要最后更新时间，ISO 字符串）。 */
+  at: string
+  /** 锚覆盖范围内的用户轮数；历史锚无法还原当时的 token 释放量。 */
+  foldedRounds: number
 }
 
 // ==================== SSE Event Types ====================
@@ -286,6 +303,8 @@ export interface SSEEvent {
   reclaimedTokens?: number
   /** 本次折叠的对话轮数，让用户知道折叠了多长的历史。 */
   foldedRounds?: number
+  /** 压缩后摘要覆盖到的最后一条消息 id；-1 表示后端未给出（前端退回渲染在末尾）。 */
+  boundaryAfter?: number
   /** 未压缩原因（below-high-water / backoff / no-shrink / …），仅用于日志与排查。 */
   reason?: string
 }

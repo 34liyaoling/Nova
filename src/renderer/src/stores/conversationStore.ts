@@ -15,6 +15,7 @@ import {
 import type {
   Conversation,
   ConversationDetail,
+  CompactionAnchor,
   CreateConversationRequest,
   Checkpoint,
   RollbackResponse,
@@ -45,6 +46,15 @@ export interface ConversationState {
   detailError: string | null
   /** 最近一次尝试打开的会话 id，详情加载失败后供「重试」重新选择。 */
   lastDetailId: number | null
+
+  /**
+   * 当前会话的上下文压缩锚（提示「上下文已压缩」插在 boundary 消息之后）。
+   *
+   * <p>三个来源，按优先级覆盖：会话详情（刷新后唯一来源）→ 本次流式的 compaction 事件
+   * （现场就有精确边界，不必等刷新）→ 切会话/新建时清空。</p>
+   */
+  compactionAnchor: CompactionAnchor | null
+  setCompactionAnchor: (anchor: CompactionAnchor | null) => void
 
   // ── Pagination for older messages ────────────────────────────────────
   isLoadingOlder: boolean
@@ -258,6 +268,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   fileChangesByTurn: {},
   fileChangesLegacyTurns: {},
   durationEpoch: 0,
+  compactionAnchor: null,
+
+  setCompactionAnchor: (anchor) => set({ compactionAnchor: anchor }),
 
   reset: () => {
     // 作废所有在途的会话详情/分页/刷新响应
@@ -282,6 +295,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       fileChanges: null,
       fileChangesByTurn: {},
       fileChangesLegacyTurns: {},
+      compactionAnchor: null,
     })
   },
 
@@ -349,6 +363,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       olderError: null,
       checkpointsError: null,
       lastDetailId: null,
+      // 新会话没有压缩锚：不清掉会把上一个会话的提示带进空态
+      compactionAnchor: null,
     })
   },
 
@@ -396,6 +412,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         isLoadingDetail: false,
         detailError: null,
         hasOlder: detail.hasOlder,
+        // 压缩锚随详情下发：刷新/重进会话后靠它把「上下文已压缩」提示放回原位。
+        compactionAnchor: detail.compaction ?? null,
         // 切换会话：文件变更汇总重置（各会话的追踪在主进程按会话 + 消息隔离）
         fileChanges: null,
         fileChangesByTurn: {},
@@ -847,6 +865,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       set({
         currentConversation: detail,
         hasOlder: detail.hasOlder,
+        // 后台刚压缩完时这里能补上锚；详情里没有锚则不覆盖 —— 可能是本次流式
+        // 事件先给了更精确的边界，而详情读在事务提交之前。
+        ...(detail.compaction ? { compactionAnchor: detail.compaction } : {}),
       })
     } catch {
       // Silently fail — the UI still has the streamed content
@@ -899,7 +920,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 return !!tail && tail.role !== 'user'
               })()
         if (landed) {
-          set({ currentConversation: detail, hasOlder: detail.hasOlder })
+          set({
+            currentConversation: detail,
+            hasOlder: detail.hasOlder,
+            ...(detail.compaction ? { compactionAnchor: detail.compaction } : {}),
+          })
           return true
         }
       } catch {
