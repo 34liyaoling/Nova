@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.16",
+  "latestVersion": "1.0.17",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.16",
-    "title": "1.0.16 版本发布",
-    "body": "记忆系统闭环修复：补齐记忆写入与读取执行通道，项目记忆改为按需加载目录",
-    "url": "https://www.thenova.fun/release-notes/1.0.16"
+    "id": "rel-1.0.17",
+    "title": "1.0.17 版本发布",
+    "body": "图片改为缩略图并可点击看大图；修复已有会话误触更换文件夹、压缩提示刷新后消失、插件安装状态丢失。",
+    "url": "https://www.thenova.fun/release-notes/1.0.17"
   }
 }
