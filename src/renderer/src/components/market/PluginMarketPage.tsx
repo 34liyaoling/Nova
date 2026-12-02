@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, Globe, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { Spinner, Tabs, showToast } from '@/components/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { usePluginInstallStore } from '@/stores/pluginInstallStore'
 import { describeLoadError } from '@/services/api'
 import { loadMcpTools } from '@/services/mcp'
 import {
@@ -62,7 +63,12 @@ export function PluginMarketPage(): JSX.Element {
     Array<{ pluginId: string; name: string; type?: PluginType; displayName?: string }>
   >([])
   const [cleanupBusy, setCleanupBusy] = useState(false)
-  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
+  // 安装中状态放在全局 store：切到别的页面再回来仍显示「正在安装」
+  // （刷新导致的整页重载由主进程任务表兜底，见下方 effect）。
+  const busyIds = usePluginInstallStore((s) => s.busy)
+  const beginInstall = usePluginInstallStore((s) => s.begin)
+  const endInstall = usePluginInstallStore((s) => s.end)
+  const syncRunningInstalls = usePluginInstallStore((s) => s.syncRunning)
   const [marketPanelOpen, setMarketPanelOpen] = useState(false)
   const [sources, setSources] = useState<MarketSourceItem[]>([])
   const [sourceUrl, setSourceUrl] = useState('')
@@ -154,6 +160,86 @@ export function PluginMarketPage(): JSX.Element {
     return () => {
       alive = false
     }
+  }, [user?.userId])
+
+  // ── 安装任务恢复与对账（刷新 / 切页回来） ──────────────────────────────
+  //
+  // 安装拆成「主进程落盘 → 渲染层写账号库」两段，刷新会打断第二段：文件装好了、
+  // DB 却没有记录，界面看着像从没点过。主进程登记了任务，这里在挂载时问一次：
+  //  · running → 恢复「正在安装」并每 1.5s 轮询到结束；
+  //  · done    → 结束忙碌态，并检查账号库有没有漏写，漏了就补一条（接口幂等）。
+  // 已处理过的任务按键去重，避免切回页面时反复补写/弹提示。
+  const handledTasksRef = useRef<Set<string>>(new Set())
+  const catalogRef = useRef<PluginCatalogItem[]>([])
+  catalogRef.current = catalog
+
+  useEffect(() => {
+    const userId = user?.userId
+    const bridge = window.nova?.plugins
+    if (!userId || !bridge?.getInstallState) return
+    let alive = true
+    let timer: number | null = null
+
+    const adoptFinished = async (pluginId: string): Promise<void> => {
+      endInstall(pluginId)
+      try {
+        const rows = await getInstalledPlugins()
+        const inDb = rows.some((r) => r.pluginId === pluginId && r.status === 'installed')
+        // 正常路径（切页期间装完）：渲染层的写库那一段也跑完了，列表刷新自会看到它。
+        if (inDb) return
+        // 刷新打断的路径：本机文件已落盘、账号库没记录 —— 补写一条（接口幂等）。
+        await installPlugin(pluginId)
+        const fresh = await getInstalledPlugins()
+        if (!alive) return
+        const active = fresh.filter((r) => r.status === 'installed')
+        setInstalled(new Set(active.map((r) => r.pluginId)))
+        setInstalledVersions(new Map(active.map((r) => [r.pluginId, r.version])))
+        const item = catalogRef.current.find((c) => c.id === pluginId)
+        if (item) {
+          // 安装是在页面外完成的：把对应的加载器（技能/MCP/专家）重新扫一遍
+          await useSkillStore
+            .getState()
+            .scan(useWorkspaceStore.getState().projectPath, userId)
+          if (item.type === 'mcp') await loadMcpTools()
+          if (item.type === 'agent' && marketAgentEnabled) {
+            await useAgentStore.getState().scan(userId)
+          }
+        }
+      } catch (e) {
+        console.warn('[market] 安装任务对账失败:', e)
+      }
+    }
+
+    const tick = async (): Promise<void> => {
+      const state = await bridge.getInstallState(userId)
+      if (!alive || !state?.ok) return
+      const tasks = state.tasks ?? []
+      syncRunningInstalls(
+        tasks.filter((t) => t.status === 'running').map((t) => t.pluginId)
+      )
+      for (const task of tasks) {
+        if (task.status === 'running') continue
+        const key = `${task.pluginId}:${task.status}:${task.finishedAt ?? 0}`
+        if (handledTasksRef.current.has(key)) continue
+        handledTasksRef.current.add(key)
+        if (task.status === 'done') {
+          void adoptFinished(task.pluginId)
+        } else {
+          endInstall(task.pluginId)
+        }
+      }
+      if (alive && tasks.some((t) => t.status === 'running')) {
+        timer = window.setTimeout(() => void tick(), 1500)
+      }
+    }
+
+    void tick()
+    return () => {
+      alive = false
+      if (timer != null) window.clearTimeout(timer)
+    }
+    // 只跟着账号走：目录/路径变化不该重跑这套任务恢复逻辑
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.userId])
 
   // 第三方市场源（按账号）：登录后加载；登出清空。
@@ -254,7 +340,7 @@ export function PluginMarketPage(): JSX.Element {
       return
     }
 
-    setBusyIds((prev) => new Set(prev).add(item.id))
+    beginInstall(item.id)
     try {
       if (added) {
         // 先落库（权威状态），再清本机文件/配置；本机清理失败只提示，不回滚状态。
@@ -291,11 +377,7 @@ export function PluginMarketPage(): JSX.Element {
         describeLoadError(e, added ? '移除失败，请稍后重试' : '添加失败，请稍后重试')
       )
     } finally {
-      setBusyIds((prev) => {
-        const next = new Set(prev)
-        next.delete(item.id)
-        return next
-      })
+      endInstall(item.id)
     }
   }
 
@@ -304,17 +386,13 @@ export function PluginMarketPage(): JSX.Element {
     const item = pendingMcp
     if (!item) return
     setPendingMcp(null)
-    setBusyIds((prev) => new Set(prev).add(item.id))
+    beginInstall(item.id)
     try {
       await installCatalogItem(item)
     } catch (e) {
       showToast('error', describeLoadError(e, '添加失败，请稍后重试'))
     } finally {
-      setBusyIds((prev) => {
-        const next = new Set(prev)
-        next.delete(item.id)
-        return next
-      })
+      endInstall(item.id)
     }
   }
 

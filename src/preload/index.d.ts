@@ -386,6 +386,23 @@ interface PluginsApi {
     userId: number
     installed: string[]
   }): Promise<{ ok: boolean; removed?: string[]; error?: string }>
+  /**
+   * 主进程里登记的安装任务（running/done/error）。
+   *
+   * <p>页面刷新或切页回来时用它恢复「正在安装」状态，并判断是否需要把
+   * 被中断的安装关系（本机已落盘、DB 未写）补回去。</p>
+   */
+  getInstallState(userId: number): Promise<{
+    ok: boolean
+    tasks?: Array<{
+      pluginId: string
+      startedAt: number
+      status: 'running' | 'done' | 'error'
+      error?: string
+      finishedAt?: number
+    }>
+    error?: string
+  }>
   /** 卸载并清理加载路径 / MCP 配置。 */
   uninstall(payload: {
     userId: number

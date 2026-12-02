@@ -706,6 +706,18 @@ const nova = {
       installed: string[]
     }): Promise<{ ok: boolean; removed?: string[]; error?: string }> =>
       ipcRenderer.invoke('plugins:reconcile-local', payload),
+    /** 主进程登记的安装任务：刷新/切页后恢复「正在安装」并触发对账。 */
+    getInstallState: (userId: number): Promise<{
+      ok: boolean
+      tasks?: Array<{
+        pluginId: string
+        startedAt: number
+        status: 'running' | 'done' | 'error'
+        error?: string
+        finishedAt?: number
+      }>
+      error?: string
+    }> => ipcRenderer.invoke('plugins:install-state', { userId }),
     /** 卸载：删隔离目录，技能/专家连带删加载路径，MCP 删除配置并重载。 */
     uninstall: (payload: {
       userId: number

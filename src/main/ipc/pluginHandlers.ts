@@ -30,6 +30,41 @@ interface PluginDirResult {
   error?: string
 }
 
+/**
+ * 安装任务登记表（主进程内存，按 userId 隔离）。
+ *
+ * <p><b>为什么要在主进程记</b>：安装是「主进程下载落盘 → 渲染层写账号库」两段，
+ * 而渲染层的「正在安装」只是组件里的临时 state：切页面就没了，刷新更是连后半段
+ * （写 DB）都不会执行。登记在这里以后，页面重新挂载可以问一句「这个插件还在装吗」，
+ * 完成的则按本机索引把漏写的安装关系补回去。</p>
+ *
+ * <p>只保留 5 分钟：足够覆盖刷新/切页回来的时间窗，又不会把过期结果当成事实。</p>
+ */
+interface InstallTask {
+  pluginId: string
+  userId: number
+  startedAt: number
+  status: 'running' | 'done' | 'error'
+  error?: string
+  finishedAt?: number
+}
+
+const installTasks = new Map<string, InstallTask>()
+const TASK_KEEP_MS = 5 * 60_000
+
+const taskKey = (userId: number, pluginId: string): string => `${userId}:${pluginId}`
+
+/** 清掉过期终态（running 永不回收：它要么被完成，要么卡在下载里等主进程退出）。 */
+function pruneInstallTasks(): void {
+  const now = Date.now()
+  installTasks.forEach((task, key) => {
+    if (task.status !== 'running' && task.finishedAt && now - task.finishedAt > TASK_KEEP_MS) {
+      installTasks.delete(key)
+    }
+  })
+}
+
+
 /** 严格校验 userId 并组装租户上下文（设备标识统一由 deviceId 模块给出）。 */
 function tenantOf(userId: unknown): TenantContext {
   if (typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) {
@@ -193,7 +228,7 @@ export function registerPluginHandlers(): void {
   // 入参是一个对象而不是长参数列表，后续加字段（进度回调、镜像源）不必改通道。
   ipcMain.handle(
     'plugins:install',
-    (
+    async (
       _event,
       payload: {
         userId?: unknown
@@ -210,15 +245,65 @@ export function registerPluginHandlers(): void {
         !payload.manifest ||
         typeof payload.manifest !== 'object'
       ) {
-        return Promise.resolve({ ok: false, error: '安装参数非法' })
+        return { ok: false, error: '安装参数非法' }
       }
-      return installPlugin(
-        payload.userId,
-        payload.pluginId,
+      const userId = payload.userId
+      const pluginId = payload.pluginId
+      pruneInstallTasks()
+      const key = taskKey(userId, pluginId)
+      if (installTasks.get(key)?.status === 'running') {
+        // 重复点击 / 刷新后重试：同一插件不并行装两遍（会抢同一目录与配置）。
+        return { ok: false, error: '该插件正在安装中，请稍候' }
+      }
+      installTasks.set(key, {
+        pluginId,
+        userId,
+        startedAt: Date.now(),
+        status: 'running'
+      })
+      const result = await installPlugin(
+        userId,
+        pluginId,
         typeof payload.version === 'string' ? payload.version : '0.0.0',
         payload.name,
         payload.manifest as PluginManifest
       )
+      const task = installTasks.get(key)
+      if (task) {
+        task.status = result.ok ? 'done' : 'error'
+        task.finishedAt = Date.now()
+        if (!result.ok) task.error = result.error
+      }
+      return result
+    }
+  )
+
+  /**
+   * 安装任务状态：渲染层在页面挂载（含刷新后、切页回来）时查询。
+   * running → 继续显示「正在安装」并后续轮询；done/error → 结束忙碌态并对账。
+   */
+  ipcMain.handle(
+    'plugins:install-state',
+    (
+      _event,
+      payload: { userId?: unknown }
+    ): { ok: boolean; tasks?: Array<Omit<InstallTask, 'userId'>>; error?: string } => {
+      try {
+        const t = tenantOf(payload?.userId)
+        pruneInstallTasks()
+        const tasks = Array.from(installTasks.values())
+          .filter((task) => task.userId === t.userId)
+          .map(({ pluginId, startedAt, status, error, finishedAt }) => ({
+            pluginId,
+            startedAt,
+            status,
+            ...(error ? { error } : {}),
+            ...(finishedAt ? { finishedAt } : {})
+          }))
+        return { ok: true, tasks }
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      }
     }
   )
 
