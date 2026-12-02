@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
 import { AlertTriangle, Check, ChevronRight, Copy, Cpu, Sparkles, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
-import { Collapse, showToast, Tooltip } from '@/components/ui'
+import { Collapse, Modal, showToast, Tooltip } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message, SubAgentRun } from '@shared/types'
 import { useChatStore } from '@/stores/chatStore'
@@ -102,6 +102,9 @@ const UserMessage: FC<{
   )
   const [copied, setCopied] = useState(false)
   const [confirmTarget, setConfirmTarget] = useState<RollbackTarget | null>(null)
+  /** 点击缩略图后的大图预览（data URL）；null 表示关闭。 */
+  const [previewImage, setPreviewImage] = useState<string | null>(null)
+  const imageCount = message.images?.length ?? 0
 
   // 回退点只能是用户轮：按这条消息的 id 反查它的 user_message 档。
   // 历史会话可能没有检查点，此时按钮置灰而不是点了才报错。
@@ -144,17 +147,47 @@ const UserMessage: FC<{
         className="group flex flex-col items-end gap-1 fade-in"
       >
         {/* 随消息发送的图片。src 是后端内联的 data URL —— 渲染层 CSP 必须放行 img-src data:，
-            否则会被拦成空白（这条曾踩过）。限高避免大图把整屏撑满。 */}
-        {message.images && message.images.length > 0 && (
-          <div className="flex max-w-[80%] flex-wrap justify-end gap-2">
-            {message.images.map((img, i) => (
-              <img
+            否则会被拦成空白（这条曾踩过）。
+            展示策略（对齐主流聊天产品的附件区做法）：单图限高 144px，多图收成 3 列方形
+            缩略图网格 —— 同一条消息里贴 5 张图也只占两行高度，不再把整屏撑满；
+            点任意一张打开大图预览，看细节不必依赖缩略图。 */}
+        {imageCount > 0 && (
+          <div
+            className={cn(
+              'max-w-[80%]',
+              imageCount === 1 ? 'flex justify-end' : 'grid grid-cols-3 justify-end gap-1.5'
+            )}
+          >
+            {message.images!.map((img, i) => (
+              <button
                 key={`${message.id}-img-${i}`}
-                src={img.dataUrl}
-                alt={`附图 ${i + 1}`}
-                title={img.width && img.height ? `${img.width}×${img.height}` : undefined}
-                className="max-h-64 rounded-xl border border-border object-contain"
-              />
+                type="button"
+                onClick={() => setPreviewImage(img.dataUrl)}
+                className={cn(
+                  'group/img relative cursor-zoom-in overflow-hidden rounded-xl border border-border bg-card',
+                  'transition-[border-color,box-shadow] duration-fast ease-standard',
+                  'hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+                  // 单图按比例限高；多图固定方格 —— 列的 1fr 会把按钮拉宽，
+                  // 尺寸写在按钮上再让 img 填满，才能保证每格都是正方形。
+                  imageCount === 1 ? 'max-w-[260px]' : 'h-[88px] w-[88px]'
+                )}
+                title={
+                  img.width && img.height
+                    ? `${img.width}×${img.height}（点击查看大图）`
+                    : '点击查看大图'
+                }
+                aria-label={`查看附图 ${i + 1} 大图`}
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={`附图 ${i + 1}`}
+                  loading="lazy"
+                  className={cn(
+                    'object-cover',
+                    imageCount === 1 ? 'max-h-40 w-auto' : 'h-full w-full'
+                  )}
+                />
+              </button>
             ))}
           </div>
         )}
@@ -194,6 +227,25 @@ const UserMessage: FC<{
         target={confirmTarget}
         onClose={() => setConfirmTarget(null)}
       />
+
+      {/* 大图预览：缩略图负责扫一眼，这里才是看细节的地方。复用 Modal 拿 Esc /
+          焦点归还 / 遮罩点击关闭，面板本身透明，让图片贴着视口最大化。 */}
+      <Modal
+        isOpen={previewImage !== null}
+        onClose={() => setPreviewImage(null)}
+        title="附图预览"
+        titleHidden
+        size="2xl"
+        panelClassName="w-auto max-w-[min(94vw,1100px)] border-0 bg-transparent p-0 shadow-none"
+      >
+        {previewImage && (
+          <img
+            src={previewImage}
+            alt="附图大图"
+            className="max-h-[82vh] w-auto max-w-full rounded-lg object-contain"
+          />
+        )}
+      </Modal>
     </>
   )
 }
