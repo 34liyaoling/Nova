@@ -558,6 +558,12 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
     void setProjectPath('', { syncToMain: true })
   }, [setProjectPath])
 
+  // 进入会话后不再允许改文件夹：切换会 startNewConversation 把当前对话清空，
+  // 而会话在库里已经绑定当时的 project_path（历史消息的文件引用也基于它）。
+  // 空态首条发送的等待期同样锁住 —— 那时会话正在创建，切目录会撞上同一块状态。
+  // 想换目录 = 新建任务，这是唯一入口（见 ConversationList / 新建任务）。
+  const folderSwitchLocked = conversationId > 0 || pendingFirstSend
+
   // ── Attachments（文本/代码文件）────────────────────────────────────────
   // 打开系统选文件框，主进程读取内容后回传；去重合并、按上限截断，跳过项给出提示。
   const handleAddAttachments = useCallback(async () => {
@@ -1030,8 +1036,18 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
           <button
             type="button"
             onClick={handleSelectFolder}
-            className="flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-            title={`当前项目文件夹：${projectPath || '未选择'}`}
+            disabled={folderSwitchLocked}
+            className={cn(
+              'flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors',
+              folderSwitchLocked
+                ? 'cursor-not-allowed opacity-60'
+                : 'cursor-pointer hover:border-primary/40 hover:text-foreground'
+            )}
+            title={
+              folderSwitchLocked
+                ? `当前会话已绑定文件夹：${projectPath || '未选择'}（如需更换请新建任务）`
+                : `当前项目文件夹：${projectPath || '未选择'}`
+            }
           >
             <FolderOpen className="h-3 w-3 shrink-0" />
             <span className="truncate">
