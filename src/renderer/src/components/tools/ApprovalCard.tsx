@@ -12,6 +12,7 @@ import { DANGEROUS_TOOLS } from '@/utils/constants'
 import { isSafeCommandVerb, RULE_IMMUNE_TOOLS } from '@shared/types'
 import type { ActionProfile } from '@shared/types'
 import { getToolLabel } from './ToolCallCard'
+import { formatToolArguments } from './toolArgs'
 import { cn } from '@/utils/cn'
 
 export interface ApprovalCardProps {
@@ -19,68 +20,8 @@ export interface ApprovalCardProps {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Helpers: 工具名 → 中文动作 / 参数中文标签
+// Helpers
 // ──────────────────────────────────────────────────────────────────────────
-
-const TOOL_ACTION_MAP: Record<string, string> = {
-  delete_file: '删除文件',
-  run_command: '执行命令',
-  write_file: '写入文件',
-  edit_file: '编辑文件',
-  create_file: '创建文件',
-  read_file: '读取文件',
-  list_directory: '浏览目录',
-  run_skill: '执行技能',
-}
-
-const ARG_KEY_LABELS: Record<string, string> = {
-  path: '路径',
-  command: '命令',
-  content: '内容',
-  oldText: '原文本',
-  newText: '新文本',
-  cwd: '工作目录',
-  name: '技能名',
-  file: '附加文件',
-  tool: '子工具',
-  arguments: '参数',
-}
-
-interface FormattedArg {
-  key: string
-  value: string
-}
-
-/** 参数可能是 JSON 字符串或已解析对象，统一成可展示的键值对。 */
-function formatArguments(raw?: string | Record<string, unknown>): FormattedArg[] {
-  if (!raw) return []
-
-  let obj: Record<string, unknown>
-  if (typeof raw === 'object') {
-    obj = raw
-  } else {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      return [{ key: '参数', value: raw }]
-    }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return [{ key: '参数', value: String(parsed) }]
-    }
-    obj = parsed as Record<string, unknown>
-  }
-
-  return Object.entries(obj).map(([key, val]) => ({
-    key: ARG_KEY_LABELS[key] ?? key,
-    value:
-      typeof val === 'string'
-        ? val
-        : typeof val === 'object' && val !== null
-          ? JSON.stringify(val)
-          : String(val),
-  }))
-}
 
 /** 倒计时文案：分钟级用 mm:ss，最后一分钟更直观。 */
 function formatRemaining(sec: number): string {
@@ -393,7 +334,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   }, [remainingSec, submitting, pendingApproval?.toolCallId, conversationId, submitApproval])
 
   const toolName = pendingApproval?.toolName
-  const action = toolName ? (TOOL_ACTION_MAP[toolName] ?? getToolLabel(toolName)) : '执行操作'
+  const action = toolName ? getToolLabel(toolName) : '执行操作'
 
   /**
    * 动作画像：**渲染前**先算出来，卡面才能写结论而不是原文。
@@ -450,8 +391,8 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
       : false
 
   const args = useMemo(
-    () => formatArguments(pendingApproval?.arguments),
-    [pendingApproval?.arguments]
+    () => formatToolArguments(pendingApproval?.arguments, toolName),
+    [pendingApproval?.arguments, toolName]
   )
 
   const decide = useCallback(
@@ -732,7 +673,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
           <dl className="max-h-[220px] space-y-2 overflow-auto px-3 py-2.5 font-mono text-xs">
             {args.map((arg) => (
               <div key={arg.key} className="flex gap-2">
-                <dt className="shrink-0 text-muted-foreground">{arg.key}</dt>
+                <dt className="shrink-0 text-muted-foreground">{arg.label}</dt>
                 <dd className="min-w-0 whitespace-pre-wrap break-all text-foreground">
                   {arg.value}
                 </dd>

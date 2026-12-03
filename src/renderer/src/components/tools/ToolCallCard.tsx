@@ -9,6 +9,8 @@ import {
 } from '@/components/icons/NovaIcons'
 import type { SSEEvent } from '@shared/types'
 import { COMMAND_DENIED_PREFIX } from '@shared/types'
+import { TOOL_LABELS } from '@shared/toolContract'
+import { formatToolArguments, isLongTextArg } from './toolArgs'
 
 // ──────────────────────────────────────────────────────────────────────────
 // Types
@@ -31,25 +33,10 @@ export interface ToolCallCardProps {
 // Tool-name → icon / label mapping
 // ──────────────────────────────────────────────────────────────────────────
 
-const TOOL_LABEL_MAP: Record<string, string> = {
-  read_file: '读取文件',
-  write_file: '写入文件',
-  edit_file: '编辑文件',
-  run_command: '执行命令',
-  get_task_output: '查询任务输出',
-  kill_task: '终止后台任务',
-  list_directory: '列出目录',
-  delete_file: '删除文件',
-  search_files: '搜索文件',
-  create_file: '创建文件',
-  run_skill: '执行技能',
-  web_search: '搜索网页'
-}
-
 /** 工具名 → 中文动作短语。右栏检视器复用同一份，两处标签不会分叉。 */
 export function getToolLabel(toolName?: string): string {
   if (!toolName) return '工具调用'
-  const mapped = TOOL_LABEL_MAP[toolName]
+  const mapped = TOOL_LABELS[toolName]
   if (mapped) return mapped
   // MCP 只读直出工具：mcp_ro__<server>__<tool> → 「MCP · 检索 · <tool>」。
   if (toolName.startsWith('mcp_ro__')) {
@@ -87,55 +74,8 @@ export const STATUS_DOT: Record<ToolCallStatus, string> = {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Argument formatter
+// Argument formatter（与审批卡共用 components/tools/toolArgs.ts）
 // ──────────────────────────────────────────────────────────────────────────
-
-export interface FormattedArg {
-  key: string
-  value: string
-}
-
-const ARG_KEY_LABELS: Record<string, string> = {
-  path: '路径',
-  command: '命令',
-  content: '内容',
-  oldText: '原文本',
-  newText: '新文本',
-  cwd: '工作目录',
-  query: '关键词',
-  tool: '子工具',
-  arguments: '参数'
-}
-
-/** 工具参数 → 可渲染的键值对（含中文键名）。 */
-export function formatArguments(raw?: string | Record<string, unknown>): FormattedArg[] {
-  if (!raw) return []
-  let obj: Record<string, unknown>
-  if (typeof raw === 'object') {
-    obj = raw
-  } else {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      return [{ key: '参数', value: raw }]
-    }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return [{ key: '参数', value: String(parsed) }]
-    }
-    obj = parsed as Record<string, unknown>
-  }
-
-  return Object.entries(obj).map(([key, val]) => ({
-    key: ARG_KEY_LABELS[key] ?? key,
-    value:
-      typeof val === 'string'
-        ? val
-        : typeof val === 'object' && val !== null
-          ? JSON.stringify(val)
-          : String(val)
-  }))
-}
 
 /**
  * Build a compact "action + summary" line for the collapsed card header.
@@ -316,7 +256,10 @@ export function ToolCallCard({
 
   const Icon = toolActionIcon(event.toolName)
   const label = getToolLabel(event.toolName)
-  const args = useMemo(() => formatArguments(event.arguments), [event.arguments])
+  const args = useMemo(
+    () => formatToolArguments(event.arguments, event.toolName),
+    [event.arguments, event.toolName]
+  )
   const summary = useMemo(
     () => buildSummary(
       typeof event.arguments === 'object'
@@ -416,12 +359,12 @@ export function ToolCallCard({
               {args.map((arg) => (
                 <div key={arg.key} className="flex gap-2 py-0.5 text-xs">
                   <dt className="shrink-0 font-medium text-muted-foreground">
-                    {arg.key}
+                    {arg.label}
                   </dt>
                   <dd
                     className={cn(
                       'min-w-0 break-all text-foreground',
-                      /^(content|oldText|newText)$/.test(arg.key)
+                      isLongTextArg(arg.key)
                         ? 'max-h-24 overflow-hidden whitespace-pre-wrap font-mono leading-relaxed'
                         : 'truncate font-mono'
                     )}

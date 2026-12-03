@@ -5,6 +5,7 @@
 // 生产默认走 HTTPS，避免明文 http 回退；如需自定义后端，在 .env.production 里设
 // VITE_BACKEND_URL=https://<域名或IP>:<端口> 并重新打包即可。
 import { DEFAULT_BACKEND_ORIGIN } from '@shared/backend'
+import { DANGEROUS_TOOL_NAMES } from '@shared/toolContract'
 
 const BACKEND_HOST = (import.meta.env.VITE_BACKEND_URL as string | undefined) || DEFAULT_BACKEND_ORIGIN
 export const API_BASE_URL = import.meta.env.DEV ? '/api' : `${BACKEND_HOST.replace(/\/$/, '')}/api`
@@ -287,6 +288,110 @@ export const CLIENT_TOOLS = [
         required: []
       }
     }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'ask_user',
+      description:
+        '向用户提出选择题以澄清需求。当任务存在多个都说得通的方向、且选哪个取决于用户偏好时，' +
+        '必须先问再动手，不要自行假设。凡是能从代码、文件或上下文查到的事实，一律不要问。' +
+        '一次最多 4 题，题目之间必须互不依赖（用户逐页作答，后面的题不能依赖前面的答案）。' +
+        '不要自己生成「其他 / Other」类选项，界面已固定提供。' +
+        'kind=blocking 表示不给答案就无法开始（如改哪个目录、是否覆盖已有文件）；' +
+        'kind=preference 表示几条路都走得通（如重试策略、命名风格）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          questions: {
+            type: 'array',
+            maxItems: 4,
+            description: '要问用户的问题，1-4 条',
+            items: {
+              type: 'object',
+              properties: {
+                header: {
+                  type: 'string',
+                  description: '卡片短标题，不超过 12 个字'
+                },
+                question: {
+                  type: 'string',
+                  description: '问题本身，一句话说清要用户决定什么'
+                },
+                kind: {
+                  type: 'string',
+                  enum: ['blocking', 'preference'],
+                  description:
+                    'blocking：不给答案就无法开始；preference：几条路都通，用户不答可自行选最保守方案'
+                },
+                multiSelect: {
+                  type: 'boolean',
+                  description: '是否允许多选，缺省单选'
+                },
+                options: {
+                  type: 'array',
+                  minItems: 2,
+                  maxItems: 4,
+                  description: '选项，2-4 个。把推荐项放在第一个，并在 label 末尾加「（推荐）」',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string', description: '选项名，不超过 12 个字' },
+                      description: { type: 'string', description: '一句取舍说明，帮助用户判断' }
+                    },
+                    required: ['label']
+                  }
+                }
+              },
+              required: ['header', 'question', 'options']
+            }
+          }
+        },
+        required: ['questions']
+      }
+    }
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'update_plan',
+      description:
+        '维护当前任务的执行计划。仅在任务需要 3 个以上独立步骤时使用，单步任务与日常对话不要建计划。' +
+        '开始前先列计划，做完一步立刻更新，不要在结尾一次性标记完成。' +
+        '没有实际验证通过就不要标 completed，宁可留在 in_progress。' +
+        '全量覆盖：每次传完整清单，不传的步骤视为删除。同时只能有一条 in_progress。' +
+        '大任务（涉及多文件、含删改操作、预计 5 步以上）在首次列完计划后，' +
+        '必须先调用 ask_user 让用户确认计划，再动手。',
+      parameters: {
+        type: 'object',
+        properties: {
+          steps: {
+            type: 'array',
+            maxItems: 12,
+            description: '完整步骤清单，按执行顺序排列',
+            items: {
+              type: 'object',
+              properties: {
+                title: {
+                  type: 'string',
+                  description: '步骤标题，动词开头，一句话'
+                },
+                activeForm: {
+                  type: 'string',
+                  description: '同一句话的现在进行时形式，如「正在重构错误处理」，用于进度显示'
+                },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'completed']
+                }
+              },
+              required: ['title', 'status']
+            }
+          }
+        },
+        required: ['steps']
+      }
+    }
   }
 ]
 
@@ -297,8 +402,10 @@ export const CLIENT_TOOLS = [
  * 判定（见 `UnifiedStreamService.toolRequiresApproval`）。`danger-only` 策略下
  * write_file / edit_file 其实**不**弹审批卡，但它们写盘仍有风险，所以在这里保留红色
  * 强调。别拿这张表当安全判断，它只决定视觉。</p>
+ *
+ * <p>名单来自工具契约（@shared/toolContract.json），不再手写第二份。</p>
  */
-export const DANGEROUS_TOOLS = ['delete_file', 'run_command', 'write_file', 'edit_file']
+export const DANGEROUS_TOOLS = DANGEROUS_TOOL_NAMES
 
 // Routes
 export const ROUTES = {

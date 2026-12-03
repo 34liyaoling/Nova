@@ -1,0 +1,239 @@
+{
+  "$comment": "工具清单的唯一事实源。新增/下线工具只改这里，前端映射与后端白名单通过 scripts/check-tool-contract.mjs 校验，禁止各处手写。",
+  "version": 1,
+  "aliases": {
+    "$comment": "后端能力分级接受的等价工具名（外部 MCP 或历史叫法）。本产品不实现，仅用于让后端的写/执行/联网判定认得它们。",
+    "names": ["shell_exec", "bash", "execute_command", "web_fetch", "fetch_url"]
+  },
+  "tools": [
+    {
+      "name": "read_file",
+      "owner": "client",
+      "executable": true,
+      "label": "读取文件",
+      "icon": "read_file",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "path",
+      "argLabels": { "path": "路径", "offset": "起始行", "limit": "行数" }
+    },
+    {
+      "name": "write_file",
+      "owner": "client",
+      "executable": true,
+      "label": "写入文件",
+      "icon": "write_file",
+      "pool": "local",
+      "risk": "high",
+      "summaryArg": "path",
+      "argLabels": { "path": "路径", "content": "内容" }
+    },
+    {
+      "name": "edit_file",
+      "owner": "client",
+      "executable": true,
+      "label": "编辑文件",
+      "icon": "edit_file",
+      "pool": "local",
+      "risk": "high",
+      "summaryArg": "path",
+      "argLabels": { "path": "路径", "oldText": "原文本", "newText": "新文本" }
+    },
+    {
+      "name": "list_directory",
+      "owner": "client",
+      "executable": true,
+      "label": "列出目录",
+      "icon": "list_directory",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "path",
+      "argLabels": { "path": "路径", "dirPath": "目录", "filePath": "文件" }
+    },
+    {
+      "name": "run_command",
+      "owner": "client",
+      "executable": true,
+      "label": "执行命令",
+      "icon": "run_command",
+      "pool": "process",
+      "risk": "high",
+      "summaryArg": "command",
+      "argLabels": { "command": "命令", "cwd": "工作目录", "timeoutMs": "超时", "background": "后台运行" }
+    },
+    {
+      "name": "get_task_output",
+      "owner": "client",
+      "executable": true,
+      "label": "查询任务输出",
+      "icon": "get_task_output",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "taskId",
+      "argLabels": { "taskId": "任务", "waitMs": "等待", "cursor": "游标" }
+    },
+    {
+      "name": "kill_task",
+      "owner": "client",
+      "executable": true,
+      "label": "终止后台任务",
+      "icon": "kill_task",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "taskId",
+      "argLabels": { "taskId": "任务" }
+    },
+    {
+      "name": "run_skill",
+      "owner": "client",
+      "executable": true,
+      "label": "执行技能",
+      "icon": "run_skill",
+      "pool": "process",
+      "risk": "low",
+      "summaryArg": "name",
+      "argLabels": { "name": "技能名", "file": "附加文件" }
+    },
+    {
+      "name": "save_project_memory",
+      "owner": "client",
+      "executable": true,
+      "label": "保存项目记忆",
+      "icon": "save_project_memory",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "title",
+      "argLabels": { "title": "标题", "content": "内容" }
+    },
+    {
+      "name": "read_project_memory",
+      "owner": "client",
+      "executable": true,
+      "label": "读取项目记忆",
+      "icon": "read_project_memory",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "title",
+      "argLabels": { "title": "标题" }
+    },
+    {
+      "name": "ask_user",
+      "owner": "client",
+      "executable": true,
+      "label": "向你提问",
+      "icon": "ask_user",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "questions",
+      "argLabels": { "questions": "问题" },
+      "note": "交互型工具：不碰文件与进程，pool 必须为 local，否则空等会白占 process 名额。"
+    },
+    {
+      "name": "update_plan",
+      "owner": "client",
+      "executable": true,
+      "label": "更新任务计划",
+      "icon": "update_plan",
+      "pool": "local",
+      "risk": "low",
+      "summaryArg": "steps",
+      "argLabels": { "steps": "步骤" },
+      "note": "交互型工具：只改本地会话状态，不落工具卡（由计划页签单独渲染）。"
+    },
+    {
+      "name": "delete_file",
+      "owner": "client",
+      "executable": false,
+      "label": "删除文件",
+      "icon": "delete_file",
+      "pool": "local",
+      "risk": "high",
+      "note": "后端审批规则与子代理白名单已引用，但前端从未实现执行分支。"
+    },
+    {
+      "name": "create_file",
+      "owner": "client",
+      "executable": false,
+      "label": "创建文件",
+      "icon": "create_file",
+      "pool": "local",
+      "risk": "high",
+      "note": "同上，仅有 UI 标签与图标，无执行分支。"
+    },
+    {
+      "name": "apply_patch",
+      "owner": "client",
+      "executable": false,
+      "label": "应用补丁",
+      "icon": "edit_file",
+      "pool": "local",
+      "risk": "high",
+      "note": "仅出现在后端子代理写能力分级中，前端无实现。"
+    },
+    {
+      "name": "move_file",
+      "owner": "client",
+      "executable": false,
+      "label": "移动文件",
+      "icon": "edit_file",
+      "pool": "local",
+      "risk": "high",
+      "note": "仅出现在后端子代理写能力分级中，前端无实现。"
+    },
+    {
+      "name": "rename_file",
+      "owner": "client",
+      "executable": false,
+      "label": "重命名文件",
+      "icon": "edit_file",
+      "pool": "local",
+      "risk": "high",
+      "note": "仅出现在后端子代理写能力分级中，前端无实现。"
+    },
+    {
+      "name": "save_memory",
+      "owner": "server",
+      "executable": false,
+      "label": "保存记忆",
+      "icon": "save_memory",
+      "pool": "none",
+      "risk": "low"
+    },
+    {
+      "name": "read_memory",
+      "owner": "server",
+      "executable": false,
+      "label": "读取记忆",
+      "icon": "read_memory",
+      "pool": "none",
+      "risk": "low"
+    },
+    {
+      "name": "read_artifact",
+      "owner": "server",
+      "executable": false,
+      "label": "读取产物",
+      "icon": "read_artifact",
+      "pool": "none",
+      "risk": "low"
+    },
+    {
+      "name": "read_tool_result",
+      "owner": "server",
+      "executable": false,
+      "label": "读取工具结果",
+      "icon": "read_tool_result",
+      "pool": "none",
+      "risk": "low"
+    },
+    {
+      "name": "web_search",
+      "owner": "server",
+      "executable": false,
+      "label": "搜索网页",
+      "icon": "web_search",
+      "pool": "none",
+      "risk": "low"
+    }
+  ]
+}

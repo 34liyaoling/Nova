@@ -19,6 +19,129 @@ function briefMemory(content: string): string {
   return flat.length <= 80 ? flat : `${flat.slice(0, 80)}…`
 }
 
+// ---------------------------------------------------------------------------
+// 交互型工具：ask_user / update_plan
+// ---------------------------------------------------------------------------
+//
+// 这两个工具不碰文件系统、不拉子进程，只把模型的意图交给界面并等结果。
+//
+// ask_user 的关键在于它返回一个**未决 Promise**：工具调用链上恰好没有超时
+// （executeTool 的 await 链天然允许工具「活得比回合久」，后端也是挂着流上下文
+// 等客户端 POST 结果），所以「等用户回答」不需要任何新协议。唯一的时限来自
+// 后端 `agent.tool-wait.ask-user-seconds`——默认档只有 30 秒，必须单独配。
+
+/** 一次提问最多几题（与工具 schema 的 maxItems 一致）。 */
+const MAX_ASK_QUESTIONS = 4
+
+export type PlanStepStatus = 'pending' | 'in_progress' | 'completed'
+
+export interface PlanStep {
+  title: string
+  /** 现在进行时的同一句话，进度条上显示「正在重构错误处理」。 */
+  activeForm?: string
+  status: PlanStepStatus
+}
+
+/** 待用户回答的提问；界面据此渲染浮层。 */
+export interface PendingAsk {
+  id: number
+  conversationId?: number
+  questions: Record<string, unknown>[]
+}
+
+/** 用户的回答：键是题目的 header（或序号），值是选中的 label 或自由文本。 */
+export type AskUserAnswer = Record<string, string | string[]>
+
+const askUserWaiters = new Map<number, (answer: AskUserAnswer | null) => void>()
+let askUserSeq = 0
+/** 界面注册的提问监听；为 null 表示当前环境不支持（web 模式 / 旧版本）。 */
+let askUserListener: ((req: PendingAsk) => void) | null = null
+/** 界面注册的计划监听。 */
+let planListener: ((steps: PlanStep[], conversationId?: number) => void) | null = null
+
+/** 由 chatStore 注册；切走会话或卸载时传 null 注销。 */
+export function setAskUserListener(cb: ((req: PendingAsk) => void) | null): void {
+  askUserListener = cb
+}
+
+/** 由 chatStore 注册计划监听。 */
+export function setPlanListener(
+  cb: ((steps: PlanStep[], conversationId?: number) => void) | null
+): void {
+  planListener = cb
+}
+
+/**
+ * 用户作答后由界面调用。
+ *
+ * <p>返回 false 表示这次提问已经不存在（被取消、回合已收尾、会话已切换）。调用方
+ * 必须提示「本轮已结束，你的选择没有生效」，不能静默丢弃——用户辛苦选完却石沉大
+ * 海，比直接不让他选更糟。</p>
+ */
+export function answerAskUser(id: number, answer: AskUserAnswer): boolean {
+  const resolve = askUserWaiters.get(id)
+  if (!resolve) return false
+  askUserWaiters.delete(id)
+  resolve(answer)
+  return true
+}
+
+/** 用户主动跳过 / 关闭浮层：按「未回答」处理，让模型走最保守方案。 */
+export function dismissAskUser(id: number): boolean {
+  const resolve = askUserWaiters.get(id)
+  if (!resolve) return false
+  askUserWaiters.delete(id)
+  resolve(null)
+  return true
+}
+
+/** 把模型给的步骤收敛成可信形状：非法项丢弃，超量截断。 */
+function normalizePlanSteps(raw: unknown): PlanStep[] {
+  if (!Array.isArray(raw)) return []
+  const out: PlanStep[] = []
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    const title = typeof r.title === 'string' ? r.title.trim() : ''
+    if (!title) continue
+    const status: PlanStepStatus =
+      r.status === 'completed' || r.status === 'in_progress' ? r.status : 'pending'
+    const activeForm = typeof r.activeForm === 'string' ? r.activeForm.trim() : ''
+    out.push({ title, status, ...(activeForm ? { activeForm } : {}) })
+  }
+  return out
+}
+
+/**
+ * 计划校验：不通过就把错误当工具结果回注，让模型自己改。
+ *
+ * <p>这比在提示词里叮嘱一百遍有效——模型对「工具报错」的敏感度远高于对系统提示的
+ * 敏感度（Claude Code 的做法）。</p>
+ */
+function validatePlanSteps(steps: PlanStep[]): string | null {
+  if (steps.length === 0) return '计划至少要有一个步骤'
+  const running = steps.filter((s) => s.status === 'in_progress').length
+  if (running > 1) {
+    return `同时只能有一个步骤处于 in_progress，当前有 ${running} 个；请把其余的改为 pending 或 completed 后重新提交完整清单`
+  }
+  return null
+}
+
+/** 回答 → 回注给模型的文本。 */
+function formatAskUserAnswer(
+  questions: Record<string, unknown>[],
+  answer: AskUserAnswer
+): string {
+  const lines: string[] = ['用户已回答：']
+  questions.forEach((q, i) => {
+    const key = typeof q.header === 'string' && q.header ? q.header : `问题${i + 1}`
+    const picked = answer[key] ?? answer[String(i + 1)] ?? answer[String(i)]
+    const text = Array.isArray(picked) ? picked.join('、') : picked
+    lines.push(`- ${key}：${text ?? '（未选择）'}`)
+  })
+  return lines.join('\n')
+}
+
 /**
  * Execute a tool call locally.
  *
@@ -163,8 +286,59 @@ export async function executeTool(
             data: `【项目记忆目录：共 ${read.entries.length} 条】需要正文时用 title 指定。\n${lines.join('\n')}`
           }
         }
+        case 'ask_user': {
+          // 交互型工具：不碰文件、不拉进程，只把问题交给界面并挂起等回答。
+          const questions = Array.isArray(args?.questions)
+            ? (args.questions as Record<string, unknown>[]).slice(0, MAX_ASK_QUESTIONS)
+            : []
+          if (questions.length === 0) {
+            return {
+              success: false,
+              error: 'ask_user 未提供任何问题，请重新调用并给出 questions 数组'
+            }
+          }
+          if (!askUserListener) {
+            // 界面没有注册监听（web 模式 / 旧客户端）：不能挂起，否则回合永远等不到结果。
+            return {
+              success: false,
+              error:
+                '当前界面不支持向用户提问。请自行选择最保守的方案继续，并在最终回复中明确说明你的假设。'
+            }
+          }
+          const askId = ++askUserSeq
+          const answer = await new Promise<AskUserAnswer | null>((resolve) => {
+            askUserWaiters.set(askId, resolve)
+            // 用户点停止：按「未回答」结束，不提交结果（提交也只会撞 400）。
+            signal?.addEventListener(
+              'abort',
+              () => {
+                if (askUserWaiters.delete(askId)) resolve(null)
+              },
+              { once: true }
+            )
+            askUserListener?.({ id: askId, conversationId, questions })
+          })
+          if (!answer) {
+            return { success: false, error: '用户已取消本轮任务，提问未获回答' }
+          }
+          return { success: true, data: formatAskUserAnswer(questions, answer) }
+        }
+        case 'update_plan': {
+          const steps = normalizePlanSteps(args?.steps)
+          const invalid = validatePlanSteps(steps)
+          if (invalid) return { success: false, error: invalid }
+          planListener?.(steps, conversationId)
+          const done = steps.filter((s) => s.status === 'completed').length
+          return { success: true, data: `计划已更新：共 ${steps.length} 步，已完成 ${done} 步。` }
+        }
         default:
-          return { success: false, error: `Unknown tool: ${toolName}` }
+          // 走到这里只可能是「后端下发了前端不认识的工具」——新后端 + 旧客户端，
+          // 或工具刚下线但历史消息里仍有调用。给可操作提示，而不是 Unknown tool：
+          // 模型读到这句会停止无谓重试，用户也知道该升级。
+          return {
+            success: false,
+            error: `当前客户端不支持工具 ${toolName}（可能版本较旧或该工具已下线），请升级客户端后重试`
+          }
       }
     } finally {
       admission.release()
@@ -246,7 +420,11 @@ export async function executeAndSubmitTool(
   toolName: string,
   argumentsRaw: unknown,
   conversationId: number | undefined,
-  submit: (success: boolean, data: unknown) => Promise<void>,
+  submit: (
+    success: boolean,
+    data: unknown,
+    images?: import('@shared/types').ToolResultImage[]
+  ) => Promise<void>,
   signal?: AbortSignal
 ): Promise<ToolRunOutcome> {
   // 检查点二：事件可能在 SSE 断前的飞行途中到达，执行前再拦一道。
@@ -275,6 +453,7 @@ export async function executeAndSubmitTool(
   }
 
   const data = buildToolResultData(success, result, caughtError)
-  await submit(success, data)
+  // 图片只在成功时回传：失败结果的 data 是错误文案，图片没有意义
+  await submit(success, data, success ? result?.images : undefined)
   return { success, data, result }
 }

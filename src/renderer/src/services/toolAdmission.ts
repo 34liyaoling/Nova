@@ -16,20 +16,16 @@ export const MAX_INFLIGHT_PROCESS = 6
 /** local 池的单会话并发上限。 */
 export const MAX_LOCAL_PER_CONVERSATION = 8
 
+import { LOCAL_TOOL_NAMES } from '@shared/toolContract'
+
 /**
  * 走 local 池的内置工具：纯本机文件操作，不拉起子进程。
  *
- * <p>`get_task_output` / `kill_task` 只是读日志文件、给已有进程发信号，不再新建
+ * <p>名单来自工具契约（@shared/toolContract.json 的 pool 字段），不再手写。
+ * `get_task_output` / `kill_task` 只是读日志文件、给已有进程发信号，不再新建
  * 子进程，因此归 local 池——否则一次 600 秒的轮询会长期占住 process 名额。</p>
  */
-const LOCAL_TOOLS = new Set([
-  'read_file',
-  'write_file',
-  'edit_file',
-  'list_directory',
-  'get_task_output',
-  'kill_task'
-])
+const LOCAL_TOOLS = new Set(LOCAL_TOOL_NAMES)
 
 /**
  * 工具 → 资源类别。

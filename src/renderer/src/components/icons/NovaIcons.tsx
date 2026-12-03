@@ -87,25 +87,7 @@ export const IconToolEdit: NovaIcon = (props) => (
   </Base>
 )
 
-/** 创建文件：文档 + 加号。 */
-export const IconToolCreate: NovaIcon = (props) => (
-  <Base {...props}>
-    <path d={FILE_OUTLINE} />
-    <path d={FILE_FOLD} />
-    <path d="M8 8.3v5M5.5 10.8h5" />
-  </Base>
-)
-
-/** 删除文件：文档 + 叉。用叉而不是减号 —— 减号在文档里会被读成一行文字。 */
-export const IconToolDelete: NovaIcon = (props) => (
-  <Base {...props}>
-    <path d={FILE_OUTLINE} />
-    <path d={FILE_FOLD} />
-    <path d="M6.1 8.9l3.8 3.8M9.9 8.9l-3.8 3.8" />
-  </Base>
-)
-
-/** 搜索文件：文档 + 放大镜。 */
+/** 搜索文件：文档 + 放大镜。用于服务端 web_search，前端不再有本地搜索工具。 */
 export const IconToolSearch: NovaIcon = (props) => (
   <Base {...props}>
     <path d={FILE_OUTLINE} />
@@ -133,6 +115,15 @@ export const IconToolListDirectory: NovaIcon = (props) => (
   </Base>
 )
 
+/** 向用户提问：圆圈内问号。与「兜底螺帽」刻意区分，提问是主动交互不是工具调用。 */
+export const IconToolAsk: NovaIcon = (props) => (
+  <Base {...props}>
+    <circle cx="8" cy="8" r="5.6" />
+    <path d="M6.35 6.55a1.75 1.75 0 1 1 2.4 1.65c-.45.19-.65.55-.65 1.05v.35" />
+    <path d="M8.1 11.7v.01" />
+  </Base>
+)
+
 /** 未知工具的兜底：螺帽。比问号更贴「工具」，也比齿轮在 14px 下更立得住。 */
 export const IconToolGeneric: NovaIcon = (props) => (
   <Base {...props}>
@@ -153,12 +144,15 @@ const TOOL_ACTION_ICON: Record<string, NovaIcon> = {
   read_file: IconToolRead,
   write_file: IconToolWrite,
   edit_file: IconToolEdit,
-  create_file: IconToolCreate,
-  delete_file: IconToolDelete,
   run_command: IconToolCommand,
   list_directory: IconToolListDirectory,
-  search_files: IconToolSearch,
+  get_task_output: IconToolListDirectory,
+  kill_task: IconToolCommand,
   run_skill: IconSkill,
+  save_project_memory: IconToolWrite,
+  read_project_memory: IconToolRead,
+  ask_user: IconToolAsk,
+  update_plan: IconToolListDirectory,
   web_search: IconToolSearch,
 }
 

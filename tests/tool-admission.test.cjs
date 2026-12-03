@@ -3,16 +3,31 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { load } = require('./helpers/load-ts.cjs')
 
+// 工具分类名单来自工具契约（toolAdmission 从 @shared/toolContract 派生），
+// 简易加载器需要显式提供这两层依赖。JSON 用 { default } 包装：helper 未开
+// esModuleInterop，编译产物按 `require(...).default` 取值。
+const contractJson = require('../src/shared/toolContract.json')
+const contract = load('src/shared/toolContract.ts', {
+  './toolContract.json': { default: contractJson }
+})
+
 const {
   classifyTool,
   tryAcquire,
   __resetForTest,
   MAX_INFLIGHT_PROCESS,
   MAX_LOCAL_PER_CONVERSATION
-} = load('src/renderer/src/services/toolAdmission.ts', {})
+} = load('src/renderer/src/services/toolAdmission.ts', { '@shared/toolContract': contract })
 
-test('工具分类：文件操作走 local，MCP / run_command / 未归类工具走 process', () => {
-  for (const name of ['read_file', 'write_file', 'edit_file', 'list_directory']) {
+test('工具分类：文件操作与项目记忆走 local，MCP / run_command / 未归类工具走 process', () => {
+  for (const name of [
+    'read_file',
+    'write_file',
+    'edit_file',
+    'list_directory',
+    'save_project_memory',
+    'read_project_memory'
+  ]) {
     assert.equal(classifyTool(name), 'local', `${name} 应走 local 池`)
   }
   for (const name of ['run_command', 'mcp__screenshot', 'mcp_ro__read', 'run_skill', 'brand_new_tool']) {
