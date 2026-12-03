@@ -5,7 +5,7 @@ import { useMemoryStore } from '@/stores/memoryStore'
 import { STORAGE_KEYS } from '@/utils/constants'
 import { listCloudMemories, pinCloudMemory, replaceAllCloudMemories } from '@/services/memory'
 import { SettingsBlock, SettingsCard, SettingsPage, SettingsRow } from './SettingsPrimitives'
-import type { CloudMemory, MemoryEntry } from '@shared/types'
+import type { CloudMemory } from '@shared/types'
 
 /**
  * 设置 →「记忆」。
@@ -90,8 +90,6 @@ export function MemorySettingsPanel(): JSX.Element {
   const projectPath = useMemo(currentProjectPath, [])
 
   const [memories, setMemories] = useState<CloudMemory[]>([])
-  const [localEntries, setLocalEntries] = useState<MemoryEntry[]>([])
-  const [localPath, setLocalPath] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
@@ -105,15 +103,9 @@ export function MemorySettingsPanel(): JSX.Element {
     setLoading(true)
     setError(null)
     try {
-      const [cloud, local] = await Promise.all([
-        cloudEnabled ? listCloudMemories(projectPath).catch(() => []) : Promise.resolve([]),
-        window.nova?.isElectron && localEnabled
-          ? window.nova.readProjectMemory(projectPath).catch(() => null)
-          : Promise.resolve(null)
-      ])
+      // 只读云端记忆：项目记忆不再在设置页展示（用户要求），它的开关在页首那一行。
+      const cloud = cloudEnabled ? await listCloudMemories(projectPath).catch(() => []) : []
       setMemories(Array.isArray(cloud) ? cloud : [])
-      setLocalEntries(local?.ok && Array.isArray(local.entries) ? local.entries : [])
-      setLocalPath(local?.path ?? null)
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取记忆失败')
     } finally {
@@ -294,46 +286,6 @@ export function MemorySettingsPanel(): JSX.Element {
         )}
       </SettingsCard>
 
-      {/* ── 项目记忆（本地文件） ─────────────────────────────────────── */}
-      <SettingsCard
-        title="项目记忆"
-        description={
-          localEnabled
-            ? '存在项目目录里，可以直接用编辑器修改；该目录默认不进 git。'
-            : '已关闭，不再读取也不再注入。'
-        }
-      >
-        {localEnabled && localPath ? (
-          <SettingsBlock className="py-3">
-            <code className="block truncate rounded-md bg-muted/70 px-2 py-1 font-mono text-[11px] text-muted-foreground">
-              {localPath}
-            </code>
-          </SettingsBlock>
-        ) : null}
-
-        {!localEnabled ? (
-          <Inline>已关闭。</Inline>
-        ) : !projectPath ? (
-          <Inline>先选择一个项目文件夹，才会生成项目记忆。</Inline>
-        ) : localEntries.length === 0 ? (
-          <Inline>这个项目还没有记忆条目。</Inline>
-        ) : (
-          <div className="max-h-[240px] overflow-y-auto rounded-xl border border-border/60 bg-muted/30">
-            <div className="space-y-3 p-4">
-              {localEntries.map((entry) => (
-                <article key={entry.title}>
-                  <div className="text-[13px] font-medium leading-[1.75] text-foreground">
-                    {entry.title}
-                  </div>
-                  <p className="mt-0.5 whitespace-pre-wrap text-[13px] leading-[1.75] text-foreground">
-                    {entry.content || '（无正文）'}
-                  </p>
-                </article>
-              ))}
-            </div>
-          </div>
-        )}
-      </SettingsCard>
     </SettingsPage>
   )
 }

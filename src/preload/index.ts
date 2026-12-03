@@ -17,6 +17,7 @@ import type {
   McpStatusInfo,
   SelectFilesResult,
   SelectImagesResult,
+  CachedConversationImages,
   RuntimeProbeResult,
   RuntimePrefsView,
   ConfigurableRuntime,
@@ -183,6 +184,13 @@ const nova = {
   ): Promise<ToolExecutionResult> =>
     ipcRenderer.invoke('tool:list-directory', path, conversationId),
 
+  /** 在会话工作目录里按文件名搜索（只返回相对路径，不读正文）。 */
+  searchFiles: (
+    conversationId: number,
+    query: string
+  ): Promise<{ ok: boolean; files?: string[]; error?: string }> =>
+    ipcRenderer.invoke('files:search', conversationId, query),
+
 
   // ── Agent Skills（本地技能，绕过项目沙箱；技能目录可能在 home 下） ──────
   /** 扫描全局 + 局部技能目录，返回合并去重后的技能元数据。 */
@@ -258,6 +266,18 @@ const nova = {
   // 选择要随消息发送的图片：主进程只读**原始字节**，压缩由渲染层 canvas 完成
   //（Chromium canvas 能输出 webp，主进程 nativeImage 不能）。
   selectImages: (): Promise<SelectImagesResult> => ipcRenderer.invoke('dialog:select-images'),
+
+  // 把本轮图片写一份到本机会话目录（~/.nova/images/<conversationId>/），返回同序路径；
+  // 后续轮次只发路径占位，模型按需 read_file 读取。失败项为 null，不阻断发送。
+  /** 读取本机图片副本（只允许 ~/.nova/images 下的路径），用于服务端取不到图时回退。 */
+  readLocalImage: (path: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }> =>
+    ipcRenderer.invoke('images:read-local', { path }),
+
+  cacheConversationImages: (payload: {
+    conversationId: number
+    images: Array<{ mime: string; dataBase64: string }>
+  }): Promise<CachedConversationImages> =>
+    ipcRenderer.invoke('images:cache-local', payload),
 
   setProjectPath: (
     path: string | null

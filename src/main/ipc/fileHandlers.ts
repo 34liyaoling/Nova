@@ -20,7 +20,7 @@ import {
   type WriteStream
 } from 'fs'
 import { dialog, ipcMain, BrowserWindow, app, shell } from 'electron'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { homedir, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import {
@@ -56,6 +56,7 @@ import {
 import { RULE_IMMUNE_TOOLS, isSafeCommandVerb } from '../../shared/types'
 import type {
   ToolExecutionResult,
+  ToolResultImage,
   FileChangeSummary,
   AttachmentFile,
   SelectFilesResult,
@@ -300,13 +301,19 @@ function assertCommandSafe(command: string): void {
  * Wrap a handler in a try/catch so it never throws to the IPC caller.
  * Always returns a ToolExecutionResult, measuring the elapsed time.
  */
+/** 工具实现可以只返回文本，也可以额外带回图片（read_file 读图片时）。 */
+type SafeExecOutput = string | { data: string; images?: ToolResultImage[] }
+
 async function safeExecute(
-  fn: () => Promise<string>
+  fn: () => Promise<SafeExecOutput>
 ): Promise<ToolExecutionResult> {
   const start = Date.now()
   try {
-    const data = await fn()
-    return { success: true, data, durationMs: Date.now() - start }
+    const result = await fn()
+    const durationMs = Date.now() - start
+    return typeof result === 'string'
+      ? { success: true, data: result, durationMs }
+      : { success: true, data: result.data, images: result.images, durationMs }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err)
     return { success: false, error: message, durationMs: Date.now() - start }
@@ -414,6 +421,8 @@ export const IPC_CHANNELS = {
   FINALIZE_FILE_TURN: 'tracking:finalize-turn',
   /** 删除会话时连带清掉该会话的追踪文件。 */
   DROP_FILE_TRACKING: 'tracking:drop',
+  /** 在会话工作目录里按文件名搜索（右栏搜索框用；只列路径，不读内容）。 */
+  SEARCH_FILES: 'files:search',
   /** 取消某会话全部在跑的 run_command（kill 进程树），返回击杀数量。 */
   CANCEL_RUNNING_COMMANDS: 'tool:cancel-running-commands',
   /** 增量读取后台任务输出（waitMs 到期返回快照，不算失败）。 */
@@ -1206,6 +1215,16 @@ async function grantScopeOf(target: string): Promise<string> {
  *              「命令看不懂」一律放行。这不是遗漏而是档位语义：用户要的就是不再被问
  *              （详见下方 ② 分支的说明）。deny 规则与只读档仍然生效。
  */
+/** 搜索遍历的硬上限：条目数 / 结果数 / 目录深度。 */
+const SEARCH_MAX_ENTRIES = 20000
+const SEARCH_MAX_RESULTS = 300
+const SEARCH_MAX_DEPTH = 8
+/** 搜索时跳过的目录（依赖、产物、版本库、缓存）。 */
+const SEARCH_IGNORE_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'coverage', 'target', 'vendor',
+  '__pycache__', 'venv', 'tmp', 'temp', 'logs'
+])
+
 export async function authorize(
   root: string,
   checks: ScopeCheck[],
@@ -2076,6 +2095,22 @@ async function handleGetAutoWorkspace(): Promise<{
 
 /** 单次 read_file 返回的字符上限：留在后端单条 5 万字符硬限之内，避免被二次「头+尾」裁剪。 */
 const MAX_READ_CHARS = 40_000
+/**
+ * read_file 读图片时单张允许交给模型的字节上限。
+ *
+ * <p>对话图片压缩后本就不超过 1.5MB；这里留 5MB 只为拦住「用户直接让 AI 读一张
+ * 几十 MB 的原图」——base64 后还要再胖 1/3，整条请求会被网关拒掉。</p>
+ */
+const MAX_TOOL_IMAGE_BYTES = 5 * 1024 * 1024
+
+/** read_file 认得的图片类型（与对话图片白名单一致：png/jpeg/webp）。 */
+const TOOL_IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp'
+}
+
 /** 单次 read_file 返回的行数上限（超长行的兜底）。 */
 const MAX_READ_LINES = 2_000
 
@@ -2158,6 +2193,25 @@ async function handleReadFile(
 
     // 按字节读再解码：GBK 工程直接按 UTF-8 解会整篇变成替换符
     const buf = await readFile(safePath)
+
+    // 图片：不转文本、不做 OCR，直接把字节交给模型看（与 Claude Code 的 Read 工具一致）。
+    // 图片经 ToolExecutionResult.images 回传，后端在 tool 消息之后补一条 user 消息。
+    const imageMime = TOOL_IMAGE_MIME[extname(safePath).toLowerCase()]
+    if (imageMime) {
+      if (buf.length > MAX_TOOL_IMAGE_BYTES) {
+        throw new Error(
+          `图片过大（${Math.round(buf.length / 1024 / 1024)}MB），超过 ${Math.round(
+            MAX_TOOL_IMAGE_BYTES / 1024 / 1024
+          )}MB 上限，无法交给模型查看；请先压缩后再读。`
+        )
+      }
+      return {
+        success: true,
+        data: `[已读取图片 ${basename(safePath)}（${Math.round(buf.length / 1024)}KB），图片内容随后交给模型查看]`,
+        images: [{ mime: imageMime, dataBase64: buf.toString('base64') }]
+      }
+    }
+
     // 二进制按文本读只会得到满屏乱码，明确拒绝比丢一堆 `�` 给模型更有用
     if (isLikelyBinary(buf)) {
       throw new Error(
@@ -4081,6 +4135,67 @@ async function handleFinalizeFileTurn(
   return { ok: true }
 }
 
+
+/**
+ * 在会话工作目录里按**文件名**搜索（右栏搜索框）。
+ *
+ * <p>只返回相对路径，不读正文：列出文件名比读内容敏感度低一档，正文由点击后的
+ * read_file 走既有授权。遍历本身有硬上限（条目数 / 深度 / 结果数），避免在大仓库里
+ * 把主进程卡住；常见目录（node_modules、.git、dist…）直接跳过。</p>
+ *
+ * <p>准入用 {@link authorizeReadPathForConversation}：它在范围内静默放行、越界只在
+ * 「完全访问」下放行，**不会弹确认框** —— 搜索是键入即触发的高频动作，弹框等于不可用。</p>
+ */
+async function handleSearchFiles(
+  _event: Electron.IpcMainInvokeEvent,
+  conversationId: number,
+  query: string
+): Promise<{ ok: boolean; files?: string[]; error?: string }> {
+  const q = typeof query === 'string' ? query.trim().toLowerCase() : ''
+  if (!q) return { ok: true, files: [] }
+  const auth = await authorizeReadPathForConversation(conversationId, '.')
+  if (!auth.ok) return { ok: false, error: auth.error }
+  const root = auth.root
+
+  const files: string[] = []
+  let visited = 0
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }]
+  while (stack.length > 0 && visited < SEARCH_MAX_ENTRIES && files.length < SEARCH_MAX_RESULTS) {
+    const current = stack.pop()!
+    let entries
+    try {
+      entries = await readdir(current.dir, { withFileTypes: true, encoding: 'utf8' as const })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (++visited > SEARCH_MAX_ENTRIES) break
+      const name = entry.name
+      if (entry.isDirectory()) {
+        if (current.depth + 1 > SEARCH_MAX_DEPTH) continue
+        if (name.startsWith('.') || SEARCH_IGNORE_DIRS.has(name.toLowerCase())) continue
+        stack.push({ dir: join(current.dir, name), depth: current.depth + 1 })
+        continue
+      }
+      const rel = relative(root, join(current.dir, name))
+      if (!rel.toLowerCase().includes(q)) continue
+      files.push(rel)
+      if (files.length >= SEARCH_MAX_RESULTS) break
+    }
+  }
+
+  // 排序：文件名以关键词开头的优先，其次关键词在文件名中间，最后才是只在目录名里命中；
+  // 同档次按路径长度升序 —— 越短越可能是用户要找的那个。
+  const rank = (p: string): number => {
+    const base = p.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+    if (base.startsWith(q)) return 0
+    if (base.includes(q)) return 1
+    return 2
+  }
+  files.sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b))
+  return { ok: true, files }
+}
+
 /**
  * 把某一轮的记录表转成对外结构。
  *
@@ -4340,6 +4455,7 @@ export function sandboxBaseDir(): string {
 export function registerFileHandlers(): void {
   // 启动先扫一遍上次会话遗留的任务日志（崩溃/断电残留），只删超过 24 小时的。
   pruneStaleTaskLogs()
+  ipcMain.handle(IPC_CHANNELS.SEARCH_FILES, handleSearchFiles)
   ipcMain.handle(IPC_CHANNELS.READ_FILE, handleReadFile)
   ipcMain.handle(IPC_CHANNELS.WRITE_FILE, handleWriteFile)
   ipcMain.handle(IPC_CHANNELS.EDIT_FILE, handleEditFile)

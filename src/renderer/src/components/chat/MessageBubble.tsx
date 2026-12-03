@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
-import { AlertTriangle, Check, ChevronRight, Copy, Cpu, Sparkles, Undo2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, Copy, Cpu, ImageOff, Sparkles, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse, Modal, showToast, Tooltip } from '@/components/ui'
 import { cn } from '@/utils/cn'
-import type { Message, SubAgentRun } from '@shared/types'
+import type { Message, MessageImage, SubAgentRun } from '@shared/types'
 import { useChatStore } from '@/stores/chatStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { findRollbackTargetByMessage, type RollbackTarget } from '@/utils/rollback'
@@ -91,6 +91,99 @@ const ActionButton: FC<{
   </button>
 )
 
+/**
+ * 用户消息里的单张附图缩略图。
+ *
+ * <p>三级取图，依次降级（对应「OSS 到期也要能看」的兜底）：
+ * 服务端内联的 data URL → 本机副本（发送时落过盘）→ 「图片已过期」占位。
+ * 绝不把破图图标直接甩给用户。</p>
+ */
+const UserImageThumb: FC<{
+  image: MessageImage
+  index: number
+  single: boolean
+  onOpen: (dataUrl: string) => void
+}> = ({ image, index, single, onOpen }) => {
+  const [src, setSrc] = useState<string | null>(image.dataUrl || null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    setFailed(false)
+    if (image.dataUrl) {
+      setSrc(image.dataUrl)
+      return () => {
+        alive = false
+      }
+    }
+    setSrc(null)
+    const localPath = image.localPath
+    if (!localPath || !window.nova?.readLocalImage) {
+      setFailed(true)
+      return () => {
+        alive = false
+      }
+    }
+    void window.nova
+      .readLocalImage(localPath)
+      .then((res) => {
+        if (!alive) return
+        if (res.ok && res.dataUrl) setSrc(res.dataUrl)
+        else setFailed(true)
+      })
+      .catch(() => {
+        if (alive) setFailed(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [image.dataUrl, image.localPath])
+
+  const box = single ? 'max-w-[260px]' : 'h-[88px] w-[88px]'
+
+  if (failed || !src) {
+    return (
+      <div
+        className={cn(
+          box,
+          'flex flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border bg-surface-sunken px-2 text-center'
+        )}
+        title={image.localPath ? `原图未保留在本机：${image.localPath}` : '原图未保留在本机'}
+      >
+        <ImageOff className="h-4 w-4 text-muted-foreground" />
+        <span className="text-[10px] leading-tight text-muted-foreground">图片已过期</span>
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(src)}
+      className={cn(
+        'group/img relative cursor-zoom-in overflow-hidden rounded-xl border border-border bg-card',
+        'transition-[border-color,box-shadow] duration-fast ease-standard',
+        'hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+        single ? 'max-w-[260px]' : 'h-[88px] w-[88px]'
+      )}
+      title={
+        image.width && image.height
+          ? `${image.width}×${image.height}（点击查看大图）`
+          : '点击查看大图'
+      }
+      aria-label={`查看附图 ${index + 1} 大图`}
+    >
+      <img
+        src={src}
+        alt={`附图 ${index + 1}`}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className={cn('object-cover', single ? 'max-h-40 w-auto' : 'h-full w-full')}
+      />
+    </button>
+  )
+}
+
 const UserMessage: FC<{
   message: Message
   highlighted?: boolean
@@ -159,35 +252,13 @@ const UserMessage: FC<{
             )}
           >
             {message.images!.map((img, i) => (
-              <button
+              <UserImageThumb
                 key={`${message.id}-img-${i}`}
-                type="button"
-                onClick={() => setPreviewImage(img.dataUrl)}
-                className={cn(
-                  'group/img relative cursor-zoom-in overflow-hidden rounded-xl border border-border bg-card',
-                  'transition-[border-color,box-shadow] duration-fast ease-standard',
-                  'hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
-                  // 单图按比例限高；多图固定方格 —— 列的 1fr 会把按钮拉宽，
-                  // 尺寸写在按钮上再让 img 填满，才能保证每格都是正方形。
-                  imageCount === 1 ? 'max-w-[260px]' : 'h-[88px] w-[88px]'
-                )}
-                title={
-                  img.width && img.height
-                    ? `${img.width}×${img.height}（点击查看大图）`
-                    : '点击查看大图'
-                }
-                aria-label={`查看附图 ${i + 1} 大图`}
-              >
-                <img
-                  src={img.dataUrl}
-                  alt={`附图 ${i + 1}`}
-                  loading="lazy"
-                  className={cn(
-                    'object-cover',
-                    imageCount === 1 ? 'max-h-40 w-auto' : 'h-full w-full'
-                  )}
-                />
-              </button>
+                image={img}
+                index={i}
+                single={imageCount === 1}
+                onOpen={setPreviewImage}
+              />
             ))}
           </div>
         )}
@@ -303,46 +374,12 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
       ? inspectedStep.index
       : null
 
-  // ── 右栏产物卡片 → 正文定位 ─────────────────────────────────────────────
-  // 本回合的定位目标（同样只认属于本回合的请求）。命中时：先确保过程步骤展开
-  // （折叠时锚点根本不渲染），再把该步滚到视野中间并短暂高亮。
-  const stepFocus = useChatStore((s) => s.stepFocus)
-  const focusIndex =
-    stepFocus && runKey != null && stepFocus.runKey === runKey
-      ? stepFocus.index
-      : null
   const runRef = useRef<HTMLDivElement | null>(null)
-  const [highlightIndex, setHighlightIndex] = useState<number | null>(null)
 
   // 完成态折叠：过程步骤（思考 / 工具 / 子代理）收起，只留最终正文；流式期间始终展开全过程。
   const processSteps = useMemo(() => steps.filter((s) => s.kind !== 'text'), [steps])
   const collapsible = processSteps.length > 0
   const collapsed = !isStreaming && collapsible && !expanded
-
-  useEffect(() => {
-    if (focusIndex == null || !stepFocus) return
-    // 折叠时目标步骤不在 DOM 里：先展开，本次到此为止 —— collapsed 变化会让本效应
-    // 再跑一遍，那时锚点已渲染出来，才真正滚动。
-    if (collapsed) {
-      setExpanded(true)
-      return
-    }
-    const el = runRef.current?.querySelector<HTMLElement>(
-      `[data-step-key="${stepFocus.runKey}:${focusIndex}"]`
-    )
-    if (!el) return
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setHighlightIndex(focusIndex)
-    // stepFocus 进依赖（而非只看 focusIndex）：连点同一张卡片要能重放定位与高亮。
-  }, [stepFocus, focusIndex, collapsed])
-
-  // 高亮自动退场。依赖 stepFocus 而非 highlightIndex：重复定位同一步时后者不变，
-  // 挂在这里才能把上一轮的定时器清掉、重新计时（否则第二次高亮会提前消失）。
-  useEffect(() => {
-    if (highlightIndex == null) return
-    const id = window.setTimeout(() => setHighlightIndex(null), 1600)
-    return () => window.clearTimeout(id)
-  }, [highlightIndex, stepFocus])
 
   // 折叠后时间线只渲染正文，但序号必须保留全量序号 —— 否则右栏会检视到另一步。
   const visible = useMemo(() => {
@@ -518,7 +555,6 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
           stepIndices={visible.map((p) => p.index)}
           runKey={runKey}
           selectedIndex={selectedIndex}
-          highlightedIndex={highlightIndex}
           onInspectStep={inspectStep}
           isStreaming={isStreaming}
           // 回放子代理：没有骨架时是空对象，行为与改动前完全一致

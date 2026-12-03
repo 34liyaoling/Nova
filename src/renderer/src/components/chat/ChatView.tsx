@@ -1,13 +1,14 @@
 import { type FC, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { RefreshCw, History } from 'lucide-react'
+import { RefreshCw, History, ListChecks } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
-import { useRun } from '@/stores/chatStore'
+import { useChatStore, useRun } from '@/stores/chatStore'
 import { Spinner } from '@/components/ui'
 import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
 import { SandboxConfirmDialog } from '@/components/sandbox/SandboxConfirmDialog'
 import { ApprovalCard } from '@/components/tools/ApprovalCard'
+import { AskUserCard } from '@/components/tools/AskUserCard'
 import { EmptyState } from './EmptyState'
 import { TurnHistoryPanel } from '@/components/workspace/TurnHistoryPanel'
 
@@ -47,6 +48,13 @@ export const ChatView: FC = () => {
   // 当前会话的运行态：用来区分「空会话」与「空会话但第一轮正在跑」。
   const run = useRun(conversationId)
   const isLive = run.status !== 'idle'
+  // 有卡片时铺遮罩、拦住输入框：用户必须先处理卡片，不能绕过它继续发消息。
+  const overlayOpen = run.pendingAsk !== null || run.pendingApproval !== null
+  const openPlan = useChatStore((s) => s.openPlan)
+  // 计划入口只用三个数：总数、完成数、正在进行的那一句「正在…」。
+  const planCount = run.plan?.length ?? 0
+  const planDone = run.plan?.filter((s) => s.status === 'completed').length ?? 0
+  const planRunning = run.plan?.find((s) => s.status === 'in_progress')
   const stats = useMemo(() => {
     const list = messages ?? []
     let tools = 0
@@ -161,6 +169,27 @@ export const ChatView: FC = () => {
             ) : null}
           </span>
         ) : null}
+        {/* 计划入口：常驻一行，点开切到右栏「计划」页签。
+            必须有这个入口——右栏可能正停在产物或变更页，只靠页签徽标用户看不到进度。 */}
+        {planCount > 0 ? (
+          <button
+            type="button"
+            onClick={openPlan}
+            aria-label={`查看任务计划，已完成 ${planDone} / ${planCount} 步`}
+            title={planRunning ? planRunning.activeForm ?? planRunning.title : '查看任务计划'}
+            className="flex h-7 max-w-[18rem] shrink-0 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+          >
+            <ListChecks className="h-3.5 w-3.5 shrink-0" />
+            <span className="shrink-0">
+              {planDone}/{planCount}
+            </span>
+            {planRunning ? (
+              <span className="hidden min-w-0 truncate font-sans text-[11px] lg:inline">
+                {planRunning.activeForm ?? planRunning.title}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
         <button
           type="button"
           aria-label="历史与回退"
@@ -196,19 +225,24 @@ export const ChatView: FC = () => {
         <MessageList conversationId={conversationId} />
       </div>
       {/*
-        审批 / 越界确认做成**浮层**，从输入框上沿向上展开：
-        - 它们都是"必须马上处理"的东西，放消息流里会随滚动跑出视口；
-        - 浮层不占正文高度，出现/消失不会把对话顶来颠去；
-        - 外层 pointer-events-none 只让卡片本身吃点击，其余区域仍可操作正文。
-        顺序：越界确认在上、工具授权在下（先解决路径边界，再谈动作本身）。
+        浮层**覆盖在输入框上**，不是贴在它上沿之上：
+        - 提问/审批期间用户必须先处理卡片，不能让他在输入框里绕过它继续发消息
+          （回合正挂着等结果，此时再发一条只会让状态错乱）；
+        - 卡片从底部升起（motion-rise-in），高于输入框时自然向上盖住消息区底部；
+        - 卡片存在时铺一层半透明遮罩，明确「这里暂时不可用」，同时拦住点击。
+        顺序：越界确认 → 提问 → 工具授权（先解决路径边界，再问要什么，最后谈准不准动手）。
       */}
       <div className="relative shrink-0">
-        {/* 锚点 bottom-full（卡片底边 = 输入框上沿）+ mb-2.5 留出空隙。
-            **不能压在输入框上**：审批期间用户通常还想看着草稿、或点「停止」中断，
-            遮住输入框等于在这几十秒里把控制权收走。卡片靠阴影浮起来，不靠遮挡。 */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-2 px-6">
-          <div className="motion-pop-in pointer-events-auto mx-auto max-h-[min(72vh,560px)] w-full max-w-[var(--nova-content-max,860px)] space-y-2 overflow-y-auto overscroll-contain rounded-xl">
+        {overlayOpen ? (
+          <div
+            aria-hidden
+            className="absolute inset-0 z-30 bg-background/60 backdrop-blur-[1px]"
+          />
+        ) : null}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex items-end px-6 pb-2">
+          <div className="motion-rise-in pointer-events-auto mx-auto max-h-[min(70vh,520px)] w-full max-w-[var(--nova-content-max,860px)] space-y-2 overflow-y-auto overscroll-contain">
             <SandboxConfirmDialog />
+            <AskUserCard conversationId={conversationId} />
             <ApprovalCard conversationId={conversationId} />
           </div>
         </div>

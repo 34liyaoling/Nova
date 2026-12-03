@@ -16,6 +16,7 @@ import {
   McpStatusInfo,
   SelectFilesResult,
   SelectImagesResult,
+  CachedConversationImages,
   RuntimeProbeResult,
   RuntimePrefsView,
   ConfigurableRuntime,
@@ -98,6 +99,11 @@ interface NovaAPI {
    */
   cancelRunningCommands(conversationId: number): Promise<{ killed: number }>
   listDirectory(path: string, conversationId?: number): Promise<ToolExecutionResult>
+  /** 在会话工作目录里按文件名搜索；只返回相对路径。 */
+  searchFiles(
+    conversationId: number,
+    query: string
+  ): Promise<{ ok: boolean; files?: string[]; error?: string }>
 
   /** 扫描全局 + 局部技能目录（合并去重，局部覆盖全局）。 */
   scanSkills(projectPath?: string | null, userId?: number | null): Promise<SkillInfo[]>
@@ -151,6 +157,13 @@ interface NovaAPI {
   /** 选择要附加的文本/代码文件（多选），返回读取后的内容；二进制/超大文件进 skipped。 */
   selectFiles(): Promise<SelectFilesResult>
   selectImages(): Promise<SelectImagesResult>
+  /** 把本轮图片写一份到本机会话目录，返回同序路径；失败项为 null，不阻断发送。 */
+  /** 读取本机图片副本（只允许 ~/.nova/images 下的路径）。 */
+  readLocalImage(path: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }>
+  cacheConversationImages(payload: {
+    conversationId: number
+    images: Array<{ mime: string; dataBase64: string }>
+  }): Promise<CachedConversationImages>
   setProjectPath(
     path: string | null
   ): Promise<{ ok: boolean; projectPath: string | null; error?: string }>

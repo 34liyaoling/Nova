@@ -266,23 +266,23 @@ export function ConversationList() {
                 >
                   <ChevronRight
                     className={cn(
-                      'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard',
+                      'h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-fast ease-standard',
                       isCollapsed ? 'rotate-0' : 'rotate-90'
                     )}
                   />
-                  <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                  <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
                   <span
                     title={groupPath ?? group.label}
                     className={cn(
+                      // 目录名是这一列的骨架，颜色要压过下面的会话标题：
+                      // 太浅时整列读起来像一片禁用项，扫不到「我这些活分在哪些目录里」。
                       'truncate text-xs font-medium',
-                      group.isCurrent
-                        ? 'text-primary'
-                        : 'text-muted-foreground/90'
+                      group.isCurrent ? 'text-primary' : 'text-foreground/90'
                     )}
                   >
                     {group.label}
                   </span>
-                  <span className="ml-auto text-[10px] tabular-nums text-muted-foreground/50">
+                  <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">
                     {group.items.length}
                   </span>
                   {group.isCurrent && (

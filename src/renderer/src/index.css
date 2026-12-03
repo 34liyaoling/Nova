@@ -190,6 +190,13 @@
   to   { opacity: 1; transform: scale(1); }
 }
 
+/* 从底部浮起：输入框上方的浮层用。纯缩放会让它看起来是「原地变大」，
+   加一点向上位移才像「从这块地方长出来」。 */
+@keyframes novaRiseIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
 @keyframes novaShimmer {
   from { background-position: 200% 0; }
   to   { background-position: -200% 0; }
@@ -311,6 +318,11 @@
   /* 弹层 / 内容切换的轻量出现 */
   .motion-pop-in {
     animation: novaPopIn var(--motion-fast) var(--motion-decelerate) both;
+  }
+
+  /* 输入框上方浮层的进场：从底部升起，而不是原地放大。 */
+  .motion-rise-in {
+    animation: novaRiseIn var(--motion-base) var(--motion-decelerate) both;
   }
 
   /* 退出：列表项被删除、弹层关闭时用。与 .motion-pop-in 成对 */

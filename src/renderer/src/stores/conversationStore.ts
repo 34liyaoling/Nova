@@ -421,6 +421,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       })
       // 任务计费随会话异步补齐：失败静默，不影响对话主流程。
       void get().loadUsage(id)
+      // 计划随详情回填：刷新/重进会话后，右栏的「计划」入口与进度面板都还在。
+      // 过期过滤（默认 24h）在服务端做，这里只管搬进运行态。
+      // 动态导入必须分两步拿（见本文件下方的告警注释），直接 then 取属性会被构建期内联坏。
+      if (detail.plan && detail.plan.length > 0) {
+        const { useChatStore } = await import('@/stores/chatStore')
+        useChatStore.getState().hydratePlan(id, detail.plan)
+      }
       // 子代理骨架同理：历史会话的子代理卡片靠它回放。
       void get().loadSubAgentRuns(id)
       // 恢复该会话的工作目录：历史会话在 DB 里记着它当时选定的 project_path。

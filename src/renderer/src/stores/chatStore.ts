@@ -10,7 +10,16 @@ import {
   submitToolResult as apiSubmitToolResult,
   submitApproval as apiSubmitApproval,
 } from '@/services/conversation'
-import { executeAndSubmitTool } from '@/services/tools'
+import {
+  executeAndSubmitTool,
+  setAskUserListener,
+  setPlanListener,
+  answerAskUser,
+  dismissAskUser,
+  type AskUserAnswer,
+  type PendingAsk,
+  type PlanStep
+} from '@/services/tools'
 import { STORAGE_KEYS } from '@/utils/constants'
 import { toImagePayload } from '@/utils/image'
 import { getClientEnv } from '@/services/runtimeEnv'
@@ -19,6 +28,7 @@ import type {
   SSEEvent,
   SendMessageRequest,
   ToolResultRequest,
+  ToolResultImage,
   ApprovalRequest,
   ToolDefinition,
   ActiveFile,
@@ -33,6 +43,13 @@ export type StreamingStatus =
   | 'streaming'
   | 'awaiting_tool'
   | 'awaiting_approval'
+  /**
+   * 等用户回答提问（`ask_user` 挂起）。
+   *
+   * <p>必须与 `awaiting_tool` 分开：那个是「工具在跑」，这个是「在等人」。混用会让
+   * 用户在切走会话后回来看到「运行中」，以为卡住并点停止 —— 把自己的问题掐掉。</p>
+   */
+  | 'awaiting_answer'
   /**
    * 取消收尾中：已通知主进程杀本地工具、正在等后端确认。中间态而非直接
    * 跳 cancelled —— 停止按钮在此期间显示「正在取消…」且再点一次可强制
@@ -187,30 +204,31 @@ export interface InspectedStep extends InspectedStepData {
 /**
  * 右栏当前展示的内容类型。
  *
- * - `inspector`：步骤检视器 —— 跟随主叙事区里被点中的那一步；没有选中时回落为
- *   整段对话的产物汇总（原来的行为）。
- * - `diff`：任务结束后的文件变更 —— 「n 个文件已更改」卡片点开的 diff 视图。
+ * - `hub`：**总览** —— 右栏的首页。四张域卡片（计划 / 变更 / 产物 / 子代理）各带实时数字，
+ *   顶部一行搜索可直达任意产物、文件或步骤。所有下钻都从这里出发，返回也回到这里。
+ *   存在理由：产物/变更/计划/子代理四个域各自都能长到几十条，直接铺平了看就是一堵墙，
+ *   用户「知道有这个东西但找不到它在哪」。渐进披露（概览 → 域列表 → 单条详情）是
+ *   业界一致的解法，窄栏里唯一可行的层级也就两级。
+ * - `inspector`：步骤检视器 —— 跟随主叙事区里被点中的那一步；没有选中时是产物域列表。
+ * - `diff`：任务结束后的文件变更 —— 「n 个文件已更改」卡片点开的 diff 视图（变更域）。
+ * - `plan`：任务计划（计划域）。
  *
- * 两者互斥：点步骤会切回 inspector，点变更卡片会切到 diff。
+ * 四者互斥：点步骤切到 inspector，点变更卡片切到 diff，点计划切到 plan。
  */
-export type PreviewView = 'inspector' | 'diff'
+export type PreviewView = 'hub' | 'inspector' | 'diff' | 'plan' | 'file'
 
 /**
- * 主叙事区的「定位到某一步」请求 —— 点右栏产物汇总里的卡片时下发。
+ * 右栏正在预览的文件（搜索命中的文件点开）。
  *
- * 刻意与 {@link InspectedStep} 分开：那是「右栏正在看哪一步」，这是「正文该滚到哪一步」。
- * 点卡片只定位正文，右栏不会被顶走（仍停在产物汇总），所以两者互不驱动。
- *
- * `nonce` 每次请求自增：连点同一张卡片时内容不变，订阅方单看 runKey/index 分辨不出
- * 「又点了一次」，定位与高亮也就不会重放。
+ * <p>与「步骤检视器」分开：检视器看的是某个工具调用的参数与结果（会话内的事件），
+ * 这里看的是磁盘上此刻的内容（与哪一轮无关）。两者可以同时存在，视图类型决定看哪个。</p>
  */
-export interface StepFocusRequest {
-  /** 目标步骤所属回合的稳定键，与 InspectedStep.runKey 同一套取值。 */
-  runKey: string
-  /** 步骤在该回合**完整步骤序列**中的序号，与时间线渲染的序号同一套。 */
-  index: number
-  /** 请求序号，单调自增。 */
-  nonce: number
+export interface PreviewFile {
+  /** 相对会话根目录的路径。 */
+  path: string
+  content: string
+  /** 内容被截断时提示（超大文件只取前若干行）。 */
+  truncated?: boolean
 }
 
 /**
@@ -259,6 +277,15 @@ export interface ConversationRun {
   pendingApproval: SSEEvent | null
   /** 审批超时被后端自动拒绝（agent_approval_expired）：原位提示，不再静默消失。 */
   approvalExpired: boolean
+  /** 待用户回答的提问（`ask_user` 挂起）。非空时界面渲染底部浮层。 */
+  pendingAsk: PendingAsk | null
+  /**
+   * 当前任务的执行计划（`update_plan` 写入）。
+   *
+   * <p>全完成时界面收起页签徽标，但**不清空**——用户回看时还要知道这个任务原本拆了
+   * 哪几步。真正清空只发生在开始新一轮任务时。</p>
+   */
+  plan: PlanStep[] | null
   /** Abort controller for cancellation */
   abortController: AbortController | null
 }
@@ -279,6 +306,8 @@ export const EMPTY_RUN: ConversationRun = {
   compactionPending: false,
   pendingApproval: null,
   approvalExpired: false,
+  pendingAsk: null,
+  plan: null,
   abortController: null,
 }
 
@@ -416,8 +445,10 @@ export interface ChatState {
   runs: Record<number, ConversationRun>
 
   // ── Right-pane step inspector (G8) —— 属于「当前正在看的会话」的视图态 ──
-  /** 右栏检视器跟随的步骤；null = 未选中，右栏回落为产物汇总。 */
+  /** 右栏检视器跟随的步骤；null = 未选中，右栏停在总览。 */
   inspectedStep: InspectedStep | null
+  /** 右栏正在预览的文件；仅 previewView==='file' 时展示。 */
+  previewFile: PreviewFile | null
   /** 右栏是否展开。点击步骤时会自动展开，避免「点了没反应」。 */
   previewOpen: boolean
   /** 右栏当前展示哪一类内容（步骤检视器 / 文件变更 diff）。 */
@@ -427,8 +458,6 @@ export interface ChatState {
   /** 是否正在拖拽右栏分隔条（拖动中禁用宽度过渡与文本选择）。 */
   previewResizing: boolean
 
-  /** 主叙事区待处理的定位请求；null = 无。见 {@link StepFocusRequest}。 */
-  stepFocus: StepFocusRequest | null
 
   // ── 输入框草稿（发送失败回填用）──────────────────────────────────────
   /** 待回填的输入框草稿；回填成功后清空，见 takeComposerDraft。 */
@@ -488,7 +517,9 @@ export interface ChatState {
     conversationId: number,
     toolCallId: string,
     success: boolean,
-    data?: unknown
+    data?: unknown,
+    /** 工具读到的图片（read_file）：后端转成 tool 之后的一条 user 消息。 */
+    images?: ToolResultImage[]
   ) => Promise<void>
 
   submitApproval: (
@@ -505,6 +536,17 @@ export interface ChatState {
     /** true = 审批卡倒计时归零触发的自动拒绝（此时 approved 必须为 false）。 */
     expired?: boolean
   ) => Promise<boolean>
+
+  /**
+   * 回答一次提问（`ask_user` 挂起中）。
+   *
+   * <p>返回 false = 这次提问已经不在了（回合已收尾 / 已取消）。界面必须提示「你的选择
+   * 没有生效」，不能静默丢弃。</p>
+   */
+  answerAsk: (conversationId: number, askId: number, answer: AskUserAnswer) => boolean
+
+  /** 跳过提问：按「未回答」结束，模型自行选最保守方案并标注假设。 */
+  dismissAsk: (conversationId: number, askId: number) => boolean
 
   /** 重置某个会话的运行态（切分支 / 重发前用）。 */
   resetRun: (conversationId: number) => void
@@ -529,12 +571,41 @@ export interface ChatState {
   clearInspectedStep: () => void
 
   /**
-   * 选中右栏检视器跟随的步骤（null = 回到产物汇总）。
+   * 选中右栏检视器跟随的步骤（null = 回到总览）。
    * 顺带展开右栏：用户点了步骤却看不到变化，是最坏的一种反馈。
    */
   inspectStep: (step: InspectedStep | null) => void
 
   setPreviewOpen: (open: boolean) => void
+
+  /**
+   * 切到「计划」页签并展开右栏。
+   *
+   * <p>计划与变更/文件预览共用同一块右栏空间（切换占用，不新增宽度）：右栏在窄窗口
+   * 下本来就是挤出来的，再塞一个常驻面板会把对话压扁。</p>
+   */
+  openPlan: () => void
+
+  /**
+   * 回到右栏总览（首页）。
+   *
+   * <p>所有下钻层级的统一返回点：从中断的半成品、某一步详情、diff、计划返回时都走这里，
+   * 于是「返回」这个动作在整块右栏里只有一个语义，用户不用记「我刚才是从哪进来的」。
+   * 检视器选中项一并清掉，避免再进产物域时跳回旧步骤。</p>
+   */
+  openHub: () => void
+
+  /** 在右栏预览一个文件（内容由调用方读好后传入）。 */
+  openFilePreview: (file: PreviewFile) => void
+
+  /**
+   * 用会话详情回填计划（刷新 / 重进会话后右栏仍能看到进度）。
+   *
+   * <p>计划本来只在 update_plan 的实时回调里写入内存，一旦刷新就没了 —— 而模型侧读的
+   * 是库里的 plan_json，于是「模型记得、界面不显示」。这条通道把两边对齐；
+   * 过期过滤（默认 24h）在后端做，这里只搬。</p>
+   */
+  hydratePlan: (conversationId: number, steps: PlanStep[] | null) => void
   togglePreview: () => void
 
   /**
@@ -574,18 +645,8 @@ export interface ChatState {
   /** 右栏 diff 当前展示的轮次标识（与卡片比较，判断高亮）；null = 未指定。 */
   diffTurnKey: string | null
 
-  /**
-   * 退出文件变更 diff 视图，回到步骤检视器/产物汇总（diff 标题栏返回按钮）。
-   * 只切 previewView，不动 inspectedStep 与 previewOpen —— 从哪一层进来就回哪一层：
-   * 从产物汇总进来（inspectedStep=null）回产物汇总，从某一步检视器进来则回到那一步。
-   */
+  /** 退出文件变更 diff 视图，回到总览（diff 标题栏返回按钮）。只切视图态，不碰面板开合。 */
   closeDiff: () => void
-
-  /**
-   * 把主叙事区定位到某一步（右栏产物汇总卡片点击）。
-   * 只驱动正文滚动与短暂高亮，不动右栏选中项。
-   */
-  focusStepAt: (runKey: string, index: number) => void
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -953,14 +1014,15 @@ function createStreamCallbacks(
           event.toolName,
           event.arguments,
           conversationId,
-          (success, data) => {
+          (success, data, images) => {
             // 登出/重置后工具才执行完：结果不得再回写（也不向后端补提交）
             if (!live()) return Promise.resolve()
             return get().submitToolResult(
               conversationId,
               event.toolCallId as string,
               success,
-              data
+              data,
+              images
             )
           },
           // 本回合取消信号：用户点停止时，未启动的工具不启动、执行结果不提交
@@ -1405,8 +1467,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // ── Initial state ─────────────────────────────────────────────────────
   runs: {},
   inspectedStep: null,
+  previewFile: null,
   previewOpen: true,
-  previewView: 'inspector',
+  // 默认落在总览：右栏打开时先给人一张「这里有什么」的地图，而不是一长串产物。
+  previewView: 'hub',
   // 右栏 diff 指定展示的轮次变更；null = 跟随当前轮的 fileChanges
   diffSummary: null,
   // 右栏 diff 展示的轮次标识：卡片高亮按它比较（对象引用每次刷新都会变）
@@ -1415,7 +1479,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
   previewResizing: false,
   // 展开态是本机临时 UI 状态：不落盘，刷新后按用户拖动的宽度显示。
   previewExpanded: false,
-  stepFocus: null,
   composerDraft: null,
   composerReset: null,
   pendingFirstConversationId: null,
@@ -1661,6 +1724,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     }
 
+    // 2c. 图片落本机：历史轮不再重发图片字节，模型按 read_file 读这里的路径。
+    //     失败不阻断发送 —— 那条图只是后续读不到，占位会降级成「原图未保留在本机」。
+    let localImagePaths: Array<string | null> = []
+    if (options?.images?.length && window.nova?.cacheConversationImages) {
+      try {
+        const cached = await window.nova.cacheConversationImages({
+          conversationId: id,
+          images: options.images.map((img) => ({ mime: img.mime, dataBase64: img.dataBase64 })),
+        })
+        if (cached.ok) localImagePaths = cached.paths
+      } catch (e) {
+        console.warn('[chat] 图片落本机失败（不影响发送）:', e)
+      }
+    }
+
     const body: SendMessageRequest = {
       content,
       mode: options?.mode,
@@ -1674,7 +1752,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       activeFiles: options?.activeFiles,
       // 上行只带纯负载：previewUrl / size 这类本地字段不能跟着走
       //（previewUrl 与 dataBase64 体积相当，带上会把请求体白翻一倍）
-      images: options?.images?.map(toImagePayload),
+      images: options?.images?.map((img, index) => {
+        const payload = toImagePayload(img)
+        const localPath = localImagePaths[index]
+        return localPath ? { ...payload, localPath } : payload
+      }),
       skills: useSkillStore.getState().enabledSkills(),
       // 市场专家定义在用户本地（服务端读不到），由客户端扫描后随请求上送；
       // 无专家或总开关关闭时不带该字段，保持与旧行为完全一致。
@@ -1899,7 +1981,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // ──────────────────────────────────────────────────────────────────────
   // submitToolResult
   // ──────────────────────────────────────────────────────────────────────
-  submitToolResult: async (conversationId, toolCallId, success, data) => {
+  submitToolResult: async (conversationId, toolCallId, success, data, images) => {
     const req: ToolResultRequest = {
       toolCallId,
       success,
@@ -1907,6 +1989,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     if (success) {
       req.data = data
+      if (images && images.length > 0) req.images = images
     } else {
       // On failure, `data` carries the error message
       req.error = {
@@ -1966,6 +2049,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
         pendingApproval: null,
         // 倒计时归零上报的是「超时」，卡片要留在原位显示「已超时自动拒绝」。
         approvalExpired: expired,
+        ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+      })
+    })
+    return true
+  },
+
+  // ──────────────────────────────────────────────────────────────────────
+  // ask_user / update_plan
+  // ──────────────────────────────────────────────────────────────────────
+  answerAsk: (conversationId, askId, answer) => {
+    // 先把答案交给挂起的 Promise，再收浮层：顺序反了会出现「卡片没了但工具还在等」。
+    const ok = answerAskUser(askId, answer)
+    if (!ok) return false
+    set((state) => {
+      const run = state.runs[conversationId] ?? EMPTY_RUN
+      return withRun(state, conversationId, {
+        pendingAsk: null,
+        ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+      })
+    })
+    return true
+  },
+
+  dismissAsk: (conversationId, askId) => {
+    const ok = dismissAskUser(askId)
+    if (!ok) return false
+    set((state) => {
+      const run = state.runs[conversationId] ?? EMPTY_RUN
+      return withRun(state, conversationId, {
+        pendingAsk: null,
         ...(run.isStreaming ? { status: 'streaming' as const } : {}),
       })
     })
@@ -2036,20 +2149,31 @@ export const useChatStore = create<ChatState>((set, get) => ({
    * 待处理的定位请求同理：它的 runKey 属于上一个会话，留着只会误触发一次滚动。
    */
   clearInspectedStep: () =>
-    set((state) =>
-      state.previewView === 'diff'
-        ? {
-            inspectedStep: null,
-            previewView: 'inspector',
-            previewOpen: false,
-            previewExpanded: false,
-            stepFocus: null,
-            // diff 指定的轮次属于上一个会话，一并归位，否则切过去仍指向旧数据
-            diffSummary: null,
-            diffTurnKey: null,
-          }
-        : { inspectedStep: null, stepFocus: null, diffSummary: null, diffTurnKey: null }
-    ),
+    set((state) => {
+      if (state.previewView === 'diff') {
+        return {
+          inspectedStep: null,
+          previewView: 'hub',
+          previewOpen: false,
+          previewExpanded: false,
+          // diff 指定的轮次属于上一个会话，一并归位，否则切过去仍指向旧数据
+          diffSummary: null,
+          diffTurnKey: null,
+        }
+      }
+      if (state.previewView === 'file') {
+        // 文件预览是上一个会话目录里的磁盘内容：留着就会停在别人的文件上。
+        // 面板本身不收起（用户可能马上又要点一个），只是退回总览。
+        return {
+          inspectedStep: null,
+          previewView: 'hub',
+          previewFile: null,
+          diffSummary: null,
+          diffTurnKey: null,
+        }
+      }
+      return { inspectedStep: null, diffSummary: null, diffTurnKey: null }
+    }),
 
   // ──────────────────────────────────────────────────────────────────────
   // inspectStep / setPreviewOpen / togglePreview —— 右栏步骤检视器
@@ -2057,8 +2181,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   inspectStep: (step) =>
     set({
       inspectedStep: step,
-      // 点步骤即离开 diff 视图：右栏一次只讲一件事。
-      previewView: 'inspector',
+      // 没有选中项 = 关掉检视器。产物聚合列表已移除，检视器之上就是总览，
+      // 所以这里直接回 hub，而不是留在 inspector 里渲染一份「空列表」。
+      previewView: step ? 'inspector' : 'hub',
       ...(step ? { previewOpen: true } : {}),
     }),
 
@@ -2066,6 +2191,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // 否则下次点开右栏会立刻铺满整个主区域。
   setPreviewOpen: (open) =>
     set(open ? { previewOpen: true } : { previewOpen: false, previewExpanded: false }),
+
+  openPlan: () =>
+    set({
+      previewView: 'plan',
+      previewOpen: true,
+      // 计划与「正在看哪一步」是两件事，进来就把检视器清掉，避免返回时跳回旧步骤。
+      inspectedStep: null,
+    }),
+
+  openHub: () =>
+    set({
+      previewView: 'hub',
+      previewOpen: true,
+      inspectedStep: null,
+    }),
+
+  openFilePreview: (file) =>
+    set({
+      previewFile: file,
+      previewView: 'file',
+      previewOpen: true,
+      inspectedStep: null,
+    }),
+
+  hydratePlan: (conversationId, steps) =>
+    set((state) =>
+      withRun(state, conversationId, {
+        plan: steps && steps.length > 0 ? steps : null,
+      })
+    ),
 
   togglePreview: () =>
     set((state) =>
@@ -2089,18 +2244,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPreviewResizing: (resizing) => set({ previewResizing: resizing }),
 
   // ──────────────────────────────────────────────────────────────────────
-  // focusStepAt —— 产物卡片 → 正文定位
-  // ──────────────────────────────────────────────────────────────────────
-  focusStepAt: (runKey, index) =>
-    set((state) => ({
-      stepFocus: {
-        runKey,
-        index,
-        nonce: (state.stepFocus?.nonce ?? 0) + 1,
-      },
-    })),
-
-  // ──────────────────────────────────────────────────────────────────────
   // openDiff —— 右栏文件变更 diff 视图（收起只折叠面板，视图态保留，
   // 再展开仍是同一份文件变更；切会话时由 clearInspectedStep 归位）
   // ──────────────────────────────────────────────────────────────────────
@@ -2112,10 +2255,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       diffTurnKey: turnKey ?? null,
     }),
 
-  // closeDiff —— 只切视图态：inspectedStep / previewOpen 保持不变，
-  // 实现「从产物汇总或某一步检视器进 diff，返回时各归其位」。
+  // closeDiff —— 返回总览：变更与产物现在是平级的两域，从变更退出来回到它们共同的上一层，
+  // 而不是掉进产物列表（用户下一次想看的未必是产物）。
   // 轮次标识一并清空：否则关掉再打开别的卡片时，上一轮的高亮可能还留着。
-  closeDiff: () => set({ previewView: 'inspector', diffTurnKey: null }),
+  closeDiff: () => set({ previewView: 'hub', diffTurnKey: null }),
 }))
 
 /**
@@ -2125,3 +2268,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
 export function useRun(conversationId: number): ConversationRun {
   return useChatStore((s) => s.runs[conversationId] ?? EMPTY_RUN)
 }
+
+// ---------------------------------------------------------------------------
+// 交互型工具接线（ask_user / update_plan）
+// ---------------------------------------------------------------------------
+//
+// 放在 store 创建之后：监听器内部要 useChatStore.setState，模块初始化期 store 还没
+// 定义完。这两个监听是全应用级的、不随组件挂载卸载 —— 否则用户切个页，一次正在
+// 等待的提问就丢了，而工具那头还在挂起。
+
+setAskUserListener((req) => {
+  const { conversationId } = req
+  if (typeof conversationId !== 'number') return
+  useChatStore.setState((state) =>
+    withRun(state, conversationId, { pendingAsk: req, status: 'awaiting_answer' })
+  )
+})
+
+setPlanListener((steps, conversationId) => {
+  if (typeof conversationId !== 'number') return
+  useChatStore.setState((state) => withRun(state, conversationId, { plan: steps }))
+})

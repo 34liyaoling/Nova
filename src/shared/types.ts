@@ -79,10 +79,15 @@ export interface CreateConversationRequest {
 /** 消息附图。后端用内联 data URL 下发（前端 <img> 无法带 Authorization 头，故不走独立图片接口）。 */
 export interface MessageImage {
   mime: string
-  /** `data:<mime>;base64,...` */
+  /**
+   * `data:<mime>;base64,...`；可能为空字符串 —— 服务端取不到字节时只下发 localPath，
+   * 前端据此回退读本机副本，再失败显示「图片已过期」占位。
+   */
   dataUrl: string
   width?: number
   height?: number
+  /** 图片在用户本机的缓存路径（发送时落盘产生）。 */
+  localPath?: string
 }
 
 export interface Message {
@@ -197,6 +202,23 @@ export interface ConversationDetail {
    * 压缩锚（boundary + summaryUpdatedAt）一并返回，前端据此在同一位置重建提示。</p>
    */
   compaction?: CompactionAnchor | null
+  /**
+   * 当前任务计划；null / 缺省 = 该会话没有计划，或计划已超过展示窗口（服务端默认 24 小时）。
+   *
+   * <p>过期过滤放在服务端，前端只做「有就画」：否则每条客户端都要各自实现一遍过期规则。
+   * 下发它是因为计划若只活在前端内存，刷新或重进会话就没了，而模型侧一直在读库，
+   * 会出现「模型记得做到第几步、界面却什么都不显示」。</p>
+   */
+  plan?: ConversationPlanStep[] | null
+  /** 计划最后写入时间（与 plan 同时下发）。 */
+  planUpdatedAt?: string | null
+}
+
+/** 会话计划的一步：与渲染层的 PlanStep 同形。 */
+export interface ConversationPlanStep {
+  title: string
+  activeForm?: string
+  status: 'pending' | 'in_progress' | 'completed'
 }
 
 /** 会话压缩锚（随会话详情下发）。 */
@@ -365,6 +387,20 @@ export interface ImagePayload {
   dataBase64: string
   width: number
   height: number
+  /**
+   * 图片在发送端本机的缓存路径（发送时由主进程落盘后填入）。
+   *
+   * <p>历史轮次不再重发图片字节，装配时只把这个路径作为占位交给模型，
+   * 模型需要时用 read_file 读取（对齐 Claude Code 的 image-in-cache 做法）。</p>
+   */
+  localPath?: string
+}
+
+/** 本轮图片落盘到本机会话目录的结果：与入参同序，失败项为 null。 */
+export interface CachedConversationImages {
+  ok: boolean
+  paths: Array<string | null>
+  error?: string
 }
 
 /** 渲染层持有的图片：上行负载 + 本地预览与体积（后两者不发送）。 */
@@ -820,10 +856,24 @@ export interface MemoryOptions {
   local: boolean
 }
 
+/** 工具结果附带的图片（read_file 读图片文件时产生）。 */
+export interface ToolResultImage {
+  mime: string
+  /** 纯 base64 或 data URL。 */
+  dataBase64: string
+  width?: number
+  height?: number
+}
+
 export interface ToolResultRequest {
   toolCallId: string
   success: boolean
   data?: unknown
+  /**
+   * 工具结果里的图片：后端会在 tool 消息之后追加一条 user 消息转交给模型
+   * （OpenAI 兼容协议下 tool 消息只能放文本）。
+   */
+  images?: ToolResultImage[]
   durationMs?: number
   error?: {
     code?: string
@@ -1197,6 +1247,8 @@ export interface ToolExecutionResult {
   data?: string
   error?: string
   durationMs?: number
+  /** 工具读到的图片（read_file 读 png/jpg/webp 时）：随结果回传后端，由模型直接查看。 */
+  images?: ToolResultImage[]
 }
 
 // ==================== 运行时探测 ====================

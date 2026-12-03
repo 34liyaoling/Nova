@@ -277,15 +277,6 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId])
 
-  // 右栏产物卡片的定位请求：读者此刻明确要看某一步，自动贴底必须让位 ——
-  // 否则流式内容一增长就会把刚滚过去的视口重新拽回底部。
-  const stepFocus = useChatStore((s) => s.stepFocus)
-  useEffect(() => {
-    if (!stepFocus) return
-    isNearBottomRef.current = false
-    setIsNearBottom(false)
-  }, [stepFocus])
-
   // 星标轨跳转命中高亮的用户消息。用 {id, nonce} 而非裸 id：连点同一颗星时 id 不变，
   // 状态没变化就不会重跑计时器，高亮会「不刷新」。nonce 保证每次点击都是新对象。
   const [highlightUser, setHighlightUser] = useState<{

@@ -14,7 +14,7 @@ export interface FileDiffViewProps {
  * 文件变更 diff 视图（右栏正文）。
  *
  * 取代原来的浮层式 <FileDiffPanel>：变更不再以覆盖层压在对话上，而是作为右侧
- * 展示栏的一种内容形态展开 —— 与「步骤检视器 / 产物汇总」同级，由 chatStore 的
+ * 展示栏的一种内容形态展开 —— 与「步骤检视器 / 文件预览」同级，由 chatStore 的
  * `previewView` 切换。观感对齐 Trae / WorkBuddy 的源码管理面板：
  *
  *   ┌───────────────┐

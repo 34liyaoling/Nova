@@ -3,6 +3,9 @@ import {
   Bot,
   Brain,
   ChevronLeft,
+  FileCode,
+  LayoutGrid,
+  ListChecks,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -21,7 +24,6 @@ import {
 } from '@/stores/chatStore'
 import { usePreviewPaneWidth } from '@/hooks/usePreviewPaneWidth'
 import { buildAgentMapFromRuns, buildToolCallIndex } from '@/utils/subAgentRuns'
-import { FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import {
   toolActionIcon,
   IconArtifact,
@@ -29,15 +31,20 @@ import {
   IconStatusSuccess,
 } from '@/components/icons/NovaIcons'
 import {
-  formatArguments,
   getToolLabel,
   STATUS_DOT,
   STATUS_VERB,
 } from '@/components/tools/ToolCallCard'
+import { formatToolArguments } from '@/components/tools/toolArgs'
 import { Spinner } from '@/components/ui'
 import { AgentCard } from '@/components/chat/AgentCard'
 import { COMMAND_DENIED_PREFIX } from '@shared/types'
 import { FileDiffView } from '@/components/chat/FileDiffView'
+import { PlanPanel } from '@/components/plan/PlanPanel'
+import { PreviewHub } from '@/components/preview/PreviewHub'
+import { AllChangesList } from '@/components/preview/AllChangesList'
+import { FilePreview } from '@/components/preview/FilePreview'
+import { deriveArtifacts } from '@/components/preview/artifacts'
 import MarkdownRenderer from '@/components/chat/MarkdownRenderer'
 import {
   buildRunSteps,
@@ -45,7 +52,6 @@ import {
   splitRuns,
   toInspectedStep,
   LIVE_RUN_KEY,
-  type TimelineStepData,
 } from '@/components/chat/StepTimeline'
 import type { Message } from '@shared/types'
 
@@ -53,222 +59,17 @@ import type { Message } from '@shared/types'
 // 右栏 = 所点步骤的放大镜
 //
 // 这里不再是「时间线 / 产物 / 统计」三个各管一摊的 Tab，而是跟随主叙事区里
-// 被点中的那一步：显示它的参数与结果。没有选中时回落为整段对话的产物汇总。
+// 被点中的那一步：显示它的参数与结果。没有选中时右栏停在「总览」（hub），
+// 不再有一层「产物聚合列表」——那一层只是把正文里的工具卡又抄了一遍。
 //
 // 选中项存的是「回合键 + 步骤序号」，每帧按与主时间线**同一套**规则重解析，
 // 所以正在思考的那一步会继续长，正在跑的工具会把结果补进右栏。回合已经不在
 // 消息流里时（回溯掉了、被新回合取代了），退回点击时存下的快照。
 // ──────────────────────────────────────────────────────────────────────────
 
-/** Names whose arguments usually reference a command. */
-const CMD_TOOLS = new Set(['run_command', 'list_directory'])
-
 /** 稳定的空数组：选择器里不能用 `?? []` —— 新引用会让订阅每帧都「变了」。 */
 const EMPTY_MESSAGES: Message[] = []
 
-function extractArg(raw: string | undefined, keys: string[]): string | undefined {
-  if (!raw) return undefined
-  try {
-    const obj = JSON.parse(raw)
-    for (const k of keys) {
-      const v = obj?.[k]
-      if (typeof v === 'string') return v
-    }
-    return undefined
-  } catch {
-    return undefined
-  }
-}
-
-// ──────────────────────────────────────────────────────────────────────────
-// Fallback body — 产物汇总（无选中时）
-// ──────────────────────────────────────────────────────────────────────────
-
-interface DerivedArtifact {
-  label: string
-  path?: string
-  command?: string
-  result?: string
-  /**
-   * 来源步骤的定位键：回合稳定键 + 该步在回合**完整步骤序列**中的序号。
-   * 点卡片时按这两个值把正文滚回这一步（见 chatStore.focusStepAt）。
-   */
-  runKey: string
-  index: number
-  /**
-   * 子代理条目：label 是子代理名、result 是它的回执摘要。
-   * 有值时卡片换成子代理图标 —— 子代理与普通工具在汇总里长得一样的话，
-   * 「谁干的活」就丢了。
-   */
-  agentInstanceId?: string
-}
-
-/**
- * 把一处工具步骤折成一张产物卡片。
- * 结果直接取步骤上的 result —— buildRunSteps 已按 toolCallId 配好，不再自己配一次。
- */
-function toArtifact(
-  runKey: string,
-  index: number,
-  step: Extract<TimelineStepData, { kind: 'tool' }>
-): DerivedArtifact {
-  const artifact: DerivedArtifact = {
-    label: getToolLabel(step.call.name),
-    runKey,
-    index,
-  }
-  if (FILE_PATH_TOOLS.has(step.call.name)) {
-    artifact.path = extractArg(step.call.argumentsText, ['path'])
-  }
-  if (CMD_TOOLS.has(step.call.name)) {
-    artifact.command = extractArg(step.call.argumentsText, ['command', 'cwd'])
-  }
-  artifact.result = step.result
-  return artifact
-}
-
-/**
- * 把一段步骤序列折成产物卡片，步骤序号即卡片上的定位序号。
- *
- * 子代理步骤（`agent`）同样入账：子代理干的活就是这一轮最重要的产物，
- * 只收工具步骤会让人以为「子代理什么都没产出」—— 它的产出在 agentMap 的摘要里，
- * 不在工具结果里。序号与正文时间线同源，点卡片仍能定位到那张子代理卡。
- */
-function toolArtifacts(
-  runKey: string,
-  steps: TimelineStepData[],
-  agentMap: Record<string, AgentRuntimeNode>
-): DerivedArtifact[] {
-  const out: DerivedArtifact[] = []
-  steps.forEach((step, index) => {
-    if (step.kind === 'tool') {
-      out.push(toArtifact(runKey, index, step))
-      return
-    }
-    if (step.kind === 'agent') {
-      const node = agentMap[step.instanceId]
-      // 节点缺失（骨架还没回来）时不入账：宁可少一条，也不要一张点不到的空卡。
-      if (!node) return
-      out.push({
-        label: node.agentName,
-        result: node.summary,
-        runKey,
-        index,
-        agentInstanceId: step.instanceId,
-      })
-    }
-  })
-  return out
-}
-
-/**
- * 汇总整段对话的产物（= 工具调用）。
- *
- * 走 splitRuns + buildRunSteps，而不是自己再解析一遍消息：卡片上的序号必须与正文
- * 时间线渲染的序号**同源**，否则点卡片会定位到另一步。分组规则、步骤序、结果配对
- * 三件事都交给那一套，这里只做筛选与投影。
- *
- * `live` 非空时（状态非 idle，含已结束的 `done` —— 它不等于 idle），末尾那个助手回合
- * 由流式气泡定格渲染：它的步骤键是 `live:N`、序号来自 buildStreamingSteps，落库副本
- * 不进正文。因此可见范围必须按 MessageList.displayItems 的同一条规则截断，并把该轮
- * 产物改从 live.steps 生成 —— 否则卡片点下去找不到锚点、静默失效。
- */
-function deriveArtifacts(
-  messages: Message[],
-  live: { steps: TimelineStepData[] } | null,
-  /** 子代理骨架的 `tool_call_id → instanceId` 索引：把 sub_agent__* 工具卡换成子代理条目。 */
-  toolCallIndex: Map<string, string>,
-  /** 子代理扁平节点索引（回放骨架 + 流式节点合并），条目正文从这里取。 */
-  agentMap: Record<string, AgentRuntimeNode>
-): DerivedArtifact[] {
-  const items = splitRuns(messages)
-
-  let end = items.length
-  if (live) {
-    let lastUserIdx = -1
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].kind === 'user') lastUserIdx = i
-    }
-    // 与 displayItems 一致：没有用户消息时正文列表为空，只剩流式气泡那一轮。
-    end = lastUserIdx >= 0 ? lastUserIdx + 1 : 0
-  }
-
-  const out: DerivedArtifact[] = []
-  for (const group of items.slice(0, end)) {
-    if (group.kind !== 'run') continue
-    // 必须与正文时间线传同一个索引：不传的话 sub_agent__* 会以工具卡身份入场，
-    // 汇总里就是一条名叫 `sub_agent__coding_agent` 的「工具」，等于没汇总。
-    out.push(
-      ...toolArtifacts(group.runKey, buildRunSteps(group.messages, toolCallIndex), agentMap)
-    )
-  }
-  // 流式回合排在最后，追加在后面即保持时间顺序。
-  if (live) out.push(...toolArtifacts(LIVE_RUN_KEY, live.steps, agentMap))
-  return out
-}
-
-const ArtifactSummary: FC<{
-  messages: Message[]
-  live: { steps: TimelineStepData[] } | null
-  /**
-   * 子代理的 `tool_call_id → instanceId` 索引与节点表，**由父级传入**。
-   *
-   * 必须由父级给而非这里自算：同一份索引也要用于 `resolved` 把卡片序号解析回
-   * 步骤（两处各建一份，等于把「序号怎么来的」写了两遍，迟早分叉）。
-   */
-  toolCallIndex: Map<string, string>
-  agentMap: Record<string, AgentRuntimeNode>
-}> = ({ messages, live, toolCallIndex, agentMap }) => {
-  const artifacts = useMemo(
-    () => deriveArtifacts(messages, live, toolCallIndex, agentMap),
-    [messages, live, toolCallIndex, agentMap]
-  )
-  const focusStepAt = useChatStore((s) => s.focusStepAt)
-
-  if (artifacts.length === 0) {
-    return <NoData text="这段对话还没有产物或工具调用" />
-  }
-
-  return (
-    <div className="space-y-2">
-      {artifacts.map((a) => (
-        <button
-          key={`${a.runKey}:${a.index}`}
-          type="button"
-          onClick={() => focusStepAt(a.runKey, a.index)}
-          title="点击定位到这一步"
-          className="block w-full rounded-lg border border-border bg-card px-3 py-2.5 text-left text-xs shadow-elevation-1 transition-colors duration-fast ease-standard hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-        >
-          <div className="flex items-center gap-1.5">
-            {a.agentInstanceId ? (
-              <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            ) : (
-              <IconArtifact className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            )}
-            <span className="font-medium text-foreground">
-              {a.agentInstanceId ? `子代理 · ${a.label}` : a.label}
-            </span>
-          </div>
-          {a.path ? (
-            <p className="mt-1 truncate font-mono text-muted-foreground">
-              {a.path}
-            </p>
-          ) : null}
-          {a.command ? (
-            <p className="mt-1 truncate font-mono text-muted-foreground">
-              {a.command}
-            </p>
-          ) : null}
-          {/* 结果行恒定存在：无结果时显示「—」，不留空行（0 与「没有」是两件事）。
-              子代理条目没有 path/command，此前结果缺失就整张卡只剩一个标题。 */}
-          <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-muted-foreground">
-            {a.result?.trim() ? a.result : '—'}
-          </p>
-        </button>
-      ))}
-    </div>
-  )
-}
 
 // ──────────────────────────────────────────────────────────────────────────
 // Inspector parts
@@ -290,7 +91,7 @@ const Section: FC<{ title: string; children: ReactNode }> = ({
 )
 
 const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
-  const args = formatArguments(tool.argumentsText)
+  const args = formatToolArguments(tool.argumentsText, tool.name)
   const Icon = toolActionIcon(tool.name)
   const { status } = tool
   const result = tool.result?.trim()
@@ -335,7 +136,7 @@ const ToolInspector: FC<{ tool: InspectedToolInfo }> = ({ tool }) => {
               return (
                 <div key={arg.key} className="flex gap-2 text-xs">
                   <dt className="w-14 shrink-0 text-muted-foreground">
-                    {arg.key}
+                    {arg.label}
                   </dt>
                   <dd
                     className={cn(
@@ -433,7 +234,7 @@ export const PreviewPane: FC = () => {
   const currentFileChanges = useConversationStore((s) => s.fileChanges)
   /**
    * 右栏展示哪一轮的变更：点了历史轮次的卡片就用那一轮的 summary，
-   * 否则回落到当前轮（任务刚结束、从产物汇总进来的默认视图）。
+   * 否则回落到当前轮（任务刚结束、从变更入口进来的默认视图）。
    */
   const pickedDiffSummary = useChatStore((s) => s.diffSummary)
   const fileChanges = pickedDiffSummary ?? currentFileChanges
@@ -447,10 +248,17 @@ export const PreviewPane: FC = () => {
   const setPreviewExpanded = useChatStore((s) => s.setPreviewExpanded)
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
   const closeDiff = useChatStore((s) => s.closeDiff)
+  const openHub = useChatStore((s) => s.openHub)
+  const openPlan = useChatStore((s) => s.openPlan)
+  const previewFile = useChatStore((s) => s.previewFile)
+  const openDiff = useChatStore((s) => s.openDiff)
   const conversationId = currentConversation?.id ?? 0
   const run = useRun(conversationId)
   const streamingSteps = run.steps
   const streamingToolResults = run.toolResults
+  // 计划进度只用于页签头部的一行数字：`2/5` 比任何图形都更快被读懂。
+  const planCount = run.plan?.length ?? 0
+  const planDone = run.plan?.filter((s) => s.status === 'completed').length ?? 0
 
   // 注意：空数组兜底不能写进 selector —— 每次返回新引用会让 store 订阅永远「变了」。
   const messages = currentConversation?.messages ?? EMPTY_MESSAGES
@@ -479,6 +287,20 @@ export const PreviewPane: FC = () => {
     () => ({ ...replayAgentMap, ...run.agentMap }),
     [replayAgentMap, run.agentMap]
   )
+
+  // 产物索引在这里推导一次：总览的搜索（按文件路径找）与底部读数都取这份。
+  const artifacts = useMemo(
+    () => deriveArtifacts(messages, liveTurn, toolCallIndex, agentMap),
+    [messages, liveTurn, toolCallIndex, agentMap]
+  )
+
+  // 变更视图的两种范围：本轮（右栏一直在用的口径）/ 全部（跨轮按文件合并）。
+  // 切换轮次时回到「本轮」：用户点开某一轮卡片，期待的是那一轮；停在「全部」会像没反应。
+  const [diffScope, setDiffScope] = useState<'turn' | 'all'>('turn')
+  const diffTurnKey = useChatStore((s) => s.diffTurnKey)
+  useEffect(() => {
+    setDiffScope('turn')
+  }, [diffTurnKey])
 
   // 按选中项重新解析当前内容；回合已不在消息流里则退回点击时的快照。
   const resolved = useMemo(() => {
@@ -614,14 +436,79 @@ export const PreviewPane: FC = () => {
           >
             <PanelRightOpen className="h-4 w-4" />
           </button>
+        ) : previewView === 'hub' ? (
+          <>
+            <span className="shrink-0 pl-1 text-muted-foreground">
+              <LayoutGrid className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
+              总览
+            </span>
+            {sizeToggle}
+            {panelToggle}
+          </>
+        ) : previewView === 'file' && previewFile ? (
+          <>
+            <button
+              type="button"
+              onClick={openHub}
+              aria-label="返回总览"
+              title="返回总览"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="shrink-0 text-muted-foreground">
+              <FileCode className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+              {previewFile.path.split(/[\\/]/).pop()}
+            </span>
+            {fileChanges?.files?.some((f) => f.path === previewFile.path) ? (
+              <button
+                type="button"
+                onClick={() => openDiff(fileChanges ?? undefined, undefined)}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+              >
+                看 diff
+              </button>
+            ) : null}
+            {sizeToggle}
+            {panelToggle}
+          </>
+        ) : previewView === 'plan' ? (
+          <>
+            <button
+              type="button"
+              // 计划是独立的一页，返回回到总览。
+              onClick={openHub}
+              aria-label="返回总览"
+              title="返回总览"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="shrink-0 text-muted-foreground">
+              <ListChecks className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
+              任务计划
+            </span>
+            {planCount > 0 ? (
+              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                {planDone}/{planCount}
+              </span>
+            ) : null}
+            {panelToggle}
+          </>
         ) : previewView === 'diff' ? (
           <>
             <button
               type="button"
-              // 返回产物汇总/进入 diff 前的步骤检视器（closeDiff 只切视图态）。
+              // 变更也是独立的一页，返回即回总览（closeDiff 只切视图态，不碰面板开合）。
               onClick={closeDiff}
-              aria-label="返回产物汇总"
-              title="返回汇总"
+              aria-label="返回总览"
+              title="返回总览"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -630,9 +517,9 @@ export const PreviewPane: FC = () => {
               <IconArtifact className="h-4 w-4" />
             </span>
             <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
-              {fileChanges?.totalFiles ?? 0} 个文件已更改
+              {diffScope === 'all' ? '全部变更' : `${fileChanges?.totalFiles ?? 0} 个文件已更改`}
             </span>
-            {fileChanges ? (
+            {diffScope === 'turn' && fileChanges ? (
               <span className="shrink-0 font-mono text-xs">
                 <span className="text-emerald-600 dark:text-emerald-400">
                   +{fileChanges.totalAdditions}
@@ -649,9 +536,10 @@ export const PreviewPane: FC = () => {
           <>
             <button
               type="button"
+              // 产物聚合列表已移除：检视器之上就是总览，一步返回。
               onClick={() => inspectStep(null)}
-              aria-label="返回产物汇总"
-              title="返回汇总"
+              aria-label="返回总览"
+              title="返回总览"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -667,58 +555,108 @@ export const PreviewPane: FC = () => {
             {sizeToggle}
             {panelToggle}
           </>
-        ) : (
-          <>
-            <span className="shrink-0 pl-1 text-muted-foreground">
-              <IconArtifact className="h-4 w-4" />
-            </span>
-            <span className="min-w-0 flex-1 truncate font-serif text-base font-semibold text-foreground">
-              产物汇总
-            </span>
-            {sizeToggle}
-            {panelToggle}
-          </>
-        )}
+        ) : null}
       </div>
 
       {bodyShown ? (
-        previewView === 'diff' ? (
-          // 文件变更：直接铺满右栏正文（列表 + unified diff 自带滚动）。
-          <FileDiffView summary={fileChanges} />
-        ) : (
+        previewView === 'hub' ? (
+          // 总览自己管理滚动与底部读数，外层只负责占满剩余高度。
+          <div className="flex min-h-0 flex-1 flex-col">
+            <PreviewHub
+              conversationId={conversationId}
+              artifacts={artifacts}
+              plan={run.plan}
+              fileChanges={fileChanges}
+              onOpenPlan={openPlan}
+              onOpenDiff={() => openDiff(fileChanges ?? undefined, undefined)}
+            />
+          </div>
+        ) : previewView === 'file' && previewFile ? (
+          <>
+            <button
+              type="button"
+              onClick={openHub}
+              aria-label="返回总览"
+              title="返回总览"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="shrink-0 text-muted-foreground">
+              <FileCode className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+              {previewFile.path.split(/[\\/]/).pop()}
+            </span>
+            {fileChanges?.files?.some((f) => f.path === previewFile.path) ? (
+              <button
+                type="button"
+                onClick={() => openDiff(fileChanges ?? undefined, undefined)}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-fast ease-standard hover:bg-muted hover:text-foreground"
+              >
+                看 diff
+              </button>
+            ) : null}
+            {sizeToggle}
+            {panelToggle}
+          </>
+        ) : previewView === 'file' && previewFile ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <FilePreview
+              path={previewFile.path}
+              content={previewFile.content}
+              truncated={previewFile.truncated}
+            />
+          </div>
+        ) : previewView === 'plan' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <PlanPanel conversationId={conversationId} />
+          </div>
+        ) : previewView === 'diff' ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            {/* 本轮 / 全部：一轮只讲一次改动的口径不变，但「这个会话一共动了哪些文件」
+                也需要一个入口 —— 否则只能一轮一轮点开消息后面的卡片。 */}
+            <div className="flex shrink-0 items-center gap-0.5 border-b border-border px-2 py-1.5">
+              {([
+                ['turn', '本轮'],
+                ['all', '全部'],
+              ] as const).map(([scope, label]) => (
+                <button
+                  key={scope}
+                  type="button"
+                  onClick={() => setDiffScope(scope)}
+                  aria-pressed={diffScope === scope}
+                  className={cn(
+                    'rounded-md px-2 py-0.5 text-[11px] transition-colors duration-fast ease-standard',
+                    diffScope === scope
+                      ? 'bg-accent text-foreground'
+                      : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              {diffScope === 'turn' ? (
+                <FileDiffView summary={fileChanges} />
+              ) : (
+                <AllChangesList conversationId={conversationId} />
+              )}
+            </div>
+          </div>
+        ) : view ? (
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {/* key 只用 runKey:index —— 同一一步在流式期间其内容每帧都在增长，
                 用内容/resolved 引用做 key 会让右栏每帧重播一次动效。 */}
             <div
-              key={
-                inspectedStep
-                  ? `${inspectedStep.runKey}:${inspectedStep.index}`
-                  : 'summary'
-              }
+              key={`${inspectedStep?.runKey}:${inspectedStep?.index}`}
               className="motion-pop-in"
             >
-              {messages.length === 0 && !inspectedStep ? (
-                <div className="flex flex-col items-center justify-center gap-2 px-4 pt-14 text-center">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-elevation-1">
-                    <PanelRightOpen className="h-5 w-5" />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    点时间线上任意一步，这里会展开那一步的参数与结果。
-                  </p>
-                </div>
-              ) : view ? (
-                <InspectorBody view={view} agentMap={agentMap} />
-              ) : (
-                <ArtifactSummary
-                  messages={messages}
-                  live={liveTurn}
-                  toolCallIndex={toolCallIndex}
-                  agentMap={agentMap}
-                />
-              )}
+              <InspectorBody view={view} agentMap={agentMap} />
             </div>
           </div>
-        )
+        ) : null
       ) : null}
     </aside>
   )

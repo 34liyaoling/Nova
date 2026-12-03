@@ -299,8 +299,6 @@ export interface StepTimelineProps {
   stepIndices?: number[]
   /** 当前被检视的步骤序号；仅当选中项属于本回合时由父级传入。 */
   selectedIndex?: number | null
-  /** 刚被「定位」命中的步骤序号；该步会短暂高亮（见 TimelineStep.highlighted）。 */
-  highlightedIndex?: number | null
   /** 点击步骤节点：把这一步交给右栏检视器。 */
   onInspectStep?: (step: InspectedStep) => void
 }
@@ -312,7 +310,6 @@ export const StepTimeline: FC<StepTimelineProps> = ({
   runKey,
   stepIndices,
   selectedIndex,
-  highlightedIndex,
   onInspectStep,
 }) => {
   if (steps.length === 0) return null
@@ -329,7 +326,6 @@ export const StepTimeline: FC<StepTimelineProps> = ({
         const selectProps = {
           seqIndex: stepIndex,
           selected: selectedIndex != null && selectedIndex === stepIndex,
-          highlighted: highlightedIndex != null && highlightedIndex === stepIndex,
           // 可寻址键：右栏产物卡片据此把正文滚到这一步。
           stepKey: runKey != null ? `${runKey}:${stepIndex}` : undefined,
           onSelect:

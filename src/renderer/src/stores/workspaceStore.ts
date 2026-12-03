@@ -391,6 +391,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     // 项目记忆工具随「项目记忆」开关走。关掉时连 schema 都不下发——
     // 注入侧（后端 projectMemory）同样受这个开关控制，两边必须一致，
     // 否则模型会调用一个"写了但下次读不出来"的工具。
+    //
+    // 提问（ask_user）与计划（update_plan）恒定下发，不设开关：它们没有系统副作用，
+    // 且关掉就等于让模型在缺信息时瞎猜——用户真正想要的是「别乱来」而不是「别问我」。
     const { local } = readMemoryPrefs()
     const base = local
       ? CLIENT_TOOLS

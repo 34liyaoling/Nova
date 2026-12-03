@@ -57,7 +57,7 @@ export const ContextCompactionNotice: FC<ContextCompactionNoticeProps> = ({
   const [open, setOpen] = useState(false)
 
   const summary = [
-    foldedRounds > 0 ? `折叠 ${foldedRounds} 轮早期对话` : '已折叠早期对话',
+    foldedRounds > 0 ? `折叠 ${foldedRounds} 轮早期对话为摘要` : '已把早期对话折叠为摘要',
     reclaimedTokens && reclaimedTokens > 0
       ? `释放 ${formatTokens(reclaimedTokens)} tokens`
       : '',

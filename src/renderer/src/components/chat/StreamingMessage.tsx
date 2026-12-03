@@ -39,6 +39,11 @@ const statusConfig: Record<StreamingStatus, { label: string; text: string }> = {
     label: '等待确认',
     text: 'text-yellow-600 dark:text-yellow-500',
   },
+  /** 「等你回答」而不是「运行中」——用户切走再回来要一眼看出球在自己这边。 */
+  awaiting_answer: {
+    label: '等你回答',
+    text: 'text-yellow-600 dark:text-yellow-500',
+  },
   error: { label: '出错了', text: 'text-red-500' },
   cancelled: { label: '已中断', text: 'text-yellow-600 dark:text-yellow-500' },
   done: { label: '已完成', text: 'text-green-500' },
@@ -102,33 +107,9 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
    */
   const contextOverflow = errorCode === ERROR_CODE_CONTEXT_OVERFLOW
 
-  // 右栏产物卡片 → 正文定位。本气泡承接的一律是 'live' 键（含任务结束后的定格态），
-  // 命中后把自己的锚点滚到视野中间并短暂高亮 —— 与已落库回合的 AgentRunBubble 同款反馈。
-  const stepFocus = useChatStore((s) => s.stepFocus)
-  const focusIndex =
-    stepFocus && stepFocus.runKey === LIVE_RUN_KEY ? stepFocus.index : null
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const [highlightIndex, setHighlightIndex] = useState<number | null>(null)
 
   const [continuing, setContinuing] = useState(false)
-
-  useEffect(() => {
-    if (focusIndex == null || !stepFocus) return
-    // 流式气泡不折叠，锚点必定在场，无需展开这一步。
-    const el = rootRef.current?.querySelector<HTMLElement>(
-      `[data-step-key="${LIVE_RUN_KEY}:${focusIndex}"]`
-    )
-    if (!el) return
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setHighlightIndex(focusIndex)
-    // stepFocus 进依赖（而非只看 focusIndex）：连点同一张卡片要能重放定位与高亮。
-  }, [stepFocus, focusIndex])
-
-  useEffect(() => {
-    if (highlightIndex == null) return
-    const id = window.setTimeout(() => setHighlightIndex(null), 1600)
-    return () => window.clearTimeout(id)
-  }, [highlightIndex, stepFocus])
 
   const steps = useMemo(
     () => buildStreamingSteps(streamingSteps, streamingToolResults),
@@ -316,7 +297,6 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
           agentMap={agentMap}
           runKey={LIVE_RUN_KEY}
           selectedIndex={selectedIndex}
-          highlightedIndex={highlightIndex}
           onInspectStep={inspectStep}
         />
 
