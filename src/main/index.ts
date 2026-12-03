@@ -57,6 +57,21 @@ process.on('unhandledRejection', (reason) => {
   crashLog(`[unhandledRejection] ${String(reason)}`)
 })
 
+// ── 硬件加速兜底（必须早于 app ready）─────────────────────────────────────
+// 远程桌面环境（ToDesk / GameViewer 等虚拟显示适配器）下，Electron 的 GPU 进程会
+// 反复崩溃并重启：日志表现是 `GPU process exited unexpectedly: exit_code=5` 连续若干次
+// 后 `GPU process isn't usable. Goodbye.`，应用直接起不来，且每次都把
+// GPUPersistentCache 目录留在「被占用」状态，看起来像文件锁问题、其实是崩溃风暴。
+// 设 NOVA_DISABLE_GPU=1 强制走软件渲染即可正常启动，仅影响本机调试。
+if (process.env['NOVA_DISABLE_GPU'] === '1') {
+  app.disableHardwareAcceleration()
+  // 只调 disableHardwareAcceleration 不够：GPU 进程照样会被拉起去建 viz 缓存目录，
+  // 在远程会话里仍然 exit_code=5。三个开关叠加才真正退回纯软件渲染。
+  app.commandLine.appendSwitch('disable-gpu')
+  app.commandLine.appendSwitch('disable-gpu-compositing')
+  app.commandLine.appendSwitch('disable-gpu-sandbox')
+}
+
 // ── 开发态使用独立 userData（必须早于单实例锁与任何 getPath('userData')）────
 // 安装版与 dev 版的 userData 都落在 %APPDATA%\nova（由 package.json 的 name 决定），
 // 于是两者共用同一把单实例锁：先开 dev 版，再去点桌面快捷方式，安装版

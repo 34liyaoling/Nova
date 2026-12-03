@@ -57,6 +57,18 @@ export function legacyDeviceIdPath(): string {
   return legacyDeviceIdFile(userDataDir())
 }
 
+/**
+ * 会话图片的本地副本目录：`~/.nova/images/<conversationId>/`。
+ *
+ * <p>为什么留一份：历史轮次的图片不随上下文重发，模型按 read_file 读的就是这里；
+ * 同时它也是对象存储不可用时的本机兜底（用户自己电脑上的图不依赖云端）。</p>
+ *
+ * <p>放到 {@code ~/.nova} 而不是 userData：与插件、记忆、状态文件同一套「卸载不丢」语义。</p>
+ */
+export function conversationImagesDir(conversationId: number): string {
+  return join(novaRoot(), 'images', String(conversationId))
+}
+
 /** `~/.nova/cache` */
 export function cacheRoot(): string {
   return cacheDir(novaRoot())
