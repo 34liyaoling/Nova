@@ -28,6 +28,11 @@ import type {
   SubAgentRun,
 } from '@shared/types'
 import { DEFAULTS } from '@/utils/constants'
+// previewStore 只依赖 zustand / constants，不反向依赖任何 store ⇒ 可以静态导入。
+// 此前它跟着 chatStore 一起用动态 import，是从 openDiff 还住在 chatStore 时留下的；
+// 静态导入顺带消掉 5 处 await 引入的时序（以及 Vite 的「既静态又动态」告警）。
+// chatStore 仍保持动态：conversationStore ↔ chatStore 是真环。
+import { usePreviewStore } from '@/stores/previewStore'
 import { saveRunDuration } from '@/utils/runDuration'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { ApiRequestError, describeLoadError } from '@/services/api'
@@ -625,13 +630,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   // 预览区会显示「无内容可预览」，而不是让点击无反应。
   // ──────────────────────────────────────────────────────────────────────
   openTurnDiff: async (conversationId, userMessageId, legacyTurn = null) => {
-    // ⚠️ 必须分两步拿：**不要**写成 `import(...).then((m) => m.useChatStore.getState())`。
+    // ⚠️ 取模块仍要「先 await 再解构」，**不要**写成 `import(...).then((m) => ...)`：
     // 生产构建里 Vite 的预加载包装 + Rollup 的动态 import 内联会把 `.then` 的接收者
-    // 错位成内联后的窄对象（`{ openDiff: undefined }`），于是 `m.useChatStore` 是
-    // undefined —— 运行时报 "Cannot read properties of undefined (reading 'getState')"。
-    // 这个坑只在打包产物里出现（dev 的原生 ESM 一切正常），1.0.7 因此整条发送链路挂掉。
-    // 拆成两行后，编译结果就是把真实模块命名空间解构出来（与下面几处动态 import 一致）。
-    const { usePreviewStore } = await import('@/stores/previewStore')
+    // 错位成内联后的窄对象，`m.useChatStore` 于是是 undefined（1.0.7 整条发送链路
+    // 因此挂掉）。previewStore 已改静态导入，这条约束只剩 chatStore 那几处适用。
     const { openDiff } = usePreviewStore.getState()
     const turnKey =
       userMessageId != null ? `m:${userMessageId}` : legacyTurn != null ? `t:${legacyTurn}` : null
@@ -664,9 +666,6 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   clearFileChanges: async (conversationId) => {
     set({ fileChanges: null })
     // 右栏归位：否则新一轮跑完，右栏还停在上轮 diff，且高亮按 id 也对不上。
-    // 同 openTurnDiff：必须两步拿，不能把 `.getState()` 挂在动态 import 的 `.then` 上
-    //（生产构建会错位成 undefined，直接打断 sendMessage 的第 0c 步）。
-    const { usePreviewStore } = await import('@/stores/previewStore')
     const { closeDiff } = usePreviewStore.getState()
     closeDiff()
     if (!window.nova?.isElectron) return
@@ -785,7 +784,6 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
     // 右栏 diff 指向的可能是刚被撤销的那一轮：先归位，避免继续展示幽灵 diff
-    const { usePreviewStore } = await import('@/stores/previewStore')
     usePreviewStore.getState().closeDiff()
 
     // 仅文件范围对话未变，回填提问反而制造重复；只有对话被撤销时才回填。
@@ -834,7 +832,6 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const res = await apiUndoRollback(conversationId, rollbackId, discardAfter)
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
-    const { usePreviewStore } = await import('@/stores/previewStore')
     usePreviewStore.getState().closeDiff()
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)

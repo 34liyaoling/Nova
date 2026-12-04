@@ -14,7 +14,9 @@ function harness(fetch) {
   const service = load('src/renderer/src/services/conversation.ts', { '@/utils/constants': constants, './api': api, './sse': {} }, globals)
   const store = load('src/renderer/src/stores/conversationStore.ts', {
     zustand: require('zustand'), '@/services/conversation': service, '@/utils/constants': constants,
-    '@/utils/runDuration': {}, '@/stores/workspaceStore': {}, '@/services/api': api
+    '@/utils/runDuration': {}, '@/stores/workspaceStore': {}, '@/services/api': api,
+    // 右栏 diff 的开关：本用例只关心会话状态机的时序，右栏动作给空壳。
+    '@/stores/previewStore': { usePreviewStore: { getState: () => ({ openDiff() {}, closeDiff() {} }) } }
   }).useConversationStore
   return { tokens, api, store }
 }
