@@ -359,9 +359,74 @@ export class GitSnapshotStore {
         }
       }
 
+      // 「期望状态里有、目标提交里没有」的文件：上一轮还原把它们写回成了**未跟踪**文件，
+      // 而 `git diff <目标提交>` 看不见未跟踪文件 —— 不在这里显式处理，它们就会一直留在
+      // 工作区（撤销回退后多出一个本该被删掉的文件）。
+      //
+      // 只删「内容仍等于期望树里那一份」的：那说明是我们自己还原时写回去的残留；
+      // 内容变了就是用户改过的，按冲突上报，绝不静默吃掉。
+      if (expected && expected !== sha) {
+        for (const path of await this.treeExtras(workTree, dir, sha, expected)) {
+          const abs = join(workTree, path)
+          if (!existsSync(abs)) continue
+          const blob = await this.runBuffer(
+            ['cat-file', 'blob', `${expected}:${path}`],
+            workTree,
+            15_000,
+            dir
+          )
+          let same = false
+          if (blob.code === 0) {
+            try {
+              same = Buffer.compare(readFileSync(abs), blob.stdout) === 0
+            } catch {
+              same = false
+            }
+          }
+          if (same || force) {
+            try {
+              rmSync(abs, { force: true })
+              removed += 1
+            } catch (e) {
+              console.warn('[snapshot] 删除回退残留失败:', path, e)
+              conflicts.push({ path, status: 'D' })
+            }
+            continue
+          }
+          conflicts.push({ path, status: 'D' })
+        }
+      }
+
       // 有文件因外部改动被跳过时 ok=false：调用方据此让用户决定是否强制覆盖。
       return { ok: conflicts.length === 0, available: true, restored, removed, conflicts, sha }
     })
+  }
+
+  /**
+   * 两个提交之间「只在 b 里有」的路径（a→b 的 A 项）。
+   *
+   * <p>给 restore 收尾用：`git diff <commit>` 只比提交与**已跟踪**文件，看不见还原时
+   * 顺手写成未跟踪的残留；树对树的比较才看得见它们。</p>
+   */
+  private async treeExtras(
+    workTree: string,
+    dir: string,
+    a: string,
+    b: string
+  ): Promise<string[]> {
+    const res = await this.run(
+      ['diff', '--name-status', '--no-renames', '-z', a, b, '--'],
+      workTree,
+      20_000,
+      dir
+    )
+    if (res.code !== 0) return []
+    const out: string[] = []
+    const parts = res.stdout.split('\0').filter((x) => x.length > 0)
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      if (parts[i].startsWith('A')) out.push(parts[i + 1])
+    }
+    return out
   }
 
   /**
