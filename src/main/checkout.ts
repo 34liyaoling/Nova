@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
-import { DEFAULT_BACKEND_ORIGIN } from '../shared/backend'
+import { DEFAULT_BACKEND_ORIGIN, resolveBackendBase } from '../shared/backend'
+import { launchMode } from './runtime/launchMode'
 
 /**
  * 内嵌网页收银台 —— 桌面端侧实现。
@@ -28,10 +29,10 @@ const BACKEND_ORIGIN = (
 
 /**
  * 主进程直连的后端地址。
- * 渲染层在 dev 下走 Vite 代理（'/api'），主进程拿不到那层代理，必须直连，
- * 所以这里按「是否打包」切换，与渲染层 / webLogin 保持一致。
+ * 渲染层在 dev 下走 Vite 代理（'/api'），主进程拿不到那层代理，必须直连。
+ * 判据统一走 launchMode（不能用 app.isPackaged：未打包运行时也会返回 true）。
  */
-const BACKEND_BASE = app.isPackaged ? BACKEND_ORIGIN : 'http://localhost:8080'
+const BACKEND_BASE = resolveBackendBase(BACKEND_ORIGIN, launchMode.isDevServer)
 
 /** 后端支付完成后的回跳结果页前缀。命中即视为支付流程结束。 */
 const RETURN_PATH = '/api/billing/return'
@@ -67,8 +68,8 @@ function resolveCheckoutUrl(checkoutPath: string): URL | null {
  * 开发模式下的窗口图标，与 `main/index.ts` 的 DEV_ICON 保持同一来源。
  *
  * 打包产物不需要它：Windows 上图标由 electron-builder 从 build/icon.png 生成。
- * 判据使用 ELECTRON_RENDERER_URL 而非 app.isPackaged —— 本机未打包运行时后者会误返回
- * true，导致漏设图标、窗口回落成 Electron 默认图标。
+ * 判据统一走 launchMode.isDevServer（不能用 app.isPackaged —— 本机未打包运行时后者会误返回
+ * true，导致漏设图标、窗口回落成 Electron 默认图标）。
  */
 const DEV_ICON = join(app.getAppPath(), 'build', 'icon.png')
 
@@ -123,7 +124,7 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
     height: 720,
     title: '充值',
     // dev 下显式设图标，避免窗口标题栏/任务栏回落成 Electron 默认图标（同 main/index.ts）
-    ...(process.env['ELECTRON_RENDERER_URL'] ? { icon: DEV_ICON } : {}),
+    ...(launchMode.isDevServer ? { icon: DEV_ICON } : {}),
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: false,

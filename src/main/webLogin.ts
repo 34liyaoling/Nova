@@ -1,8 +1,9 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { BrowserWindow, ipcMain, shell } from 'electron'
 import { createServer, type Server } from 'http'
 import { randomBytes } from 'crypto'
 import { saveTokens } from './tokenStore'
-import { DEFAULT_BACKEND_ORIGIN } from '../shared/backend'
+import { DEFAULT_BACKEND_ORIGIN, resolveBackendBase } from '../shared/backend'
+import { launchMode } from './runtime/launchMode'
 
 /**
  * 网页登录（Web Login）—— 桌面端侧实现。
@@ -40,10 +41,10 @@ const OFFICIAL_LOGIN_URL = `${BACKEND_ORIGIN}/login`
 
 /**
  * 主进程直连的后端地址。
- * 渲染层在 dev 下走 Vite 代理（'/api'），主进程拿不到那层代理，必须直连，
- * 所以这里按「是否打包」切换，与渲染层的 VITE_BACKEND_URL / 生产域名保持一致。
+ * 渲染层在 dev 下走 Vite 代理（'/api'），主进程拿不到那层代理，必须直连。
+ * 判据统一走 launchMode（不能用 app.isPackaged：未打包运行时也会返回 true）。
  */
-const BACKEND_BASE = app.isPackaged ? BACKEND_ORIGIN : 'http://localhost:8080'
+const BACKEND_BASE = resolveBackendBase(BACKEND_ORIGIN, launchMode.isDevServer)
 
 /**
  * 注册入口：桌面端固定打开后端这个跳板地址，由后端 302 到真正的官网注册页。

@@ -14,6 +14,7 @@ import { release } from 'os'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { crashLog } from './log'
+import { launchMode } from './runtime/launchMode'
 import {
   registerFileHandlers,
   killAllRunningCommands,
@@ -78,9 +79,10 @@ if (process.env['NOVA_DISABLE_GPU'] === '1') {
 // requestSingleInstanceLock() 返回 false 直接 app.quit()，用户看到的是「点了没反应」。
 // 改用独立目录后两者可同时运行，顺带把登录态/token/缓存隔离（dev 的脏数据不会写进
 // 正式版），GPU 缓存目录也不再互相争抢（曾报「另一个程序正在使用此文件」）。
-// 判据只用 ELECTRON_RENDERER_URL：Electron 44 下 app.isPackaged 在未打包运行时也返回
-// true，不能作为 dev 判据（见项目记忆 2026-10-09 的 Failed to fetch 事故）。
-if (process.env['ELECTRON_RENDERER_URL']) {
+// 判据统一走 launchMode.isDevServer（见 runtime/launchMode.ts）：Electron 44 下
+// app.isPackaged 在未打包运行时也返回 true，不能作为 dev 判据（见项目记忆
+// 2026-10-09 的 Failed to fetch 事故）。
+if (launchMode.isDevServer) {
   app.setPath('userData', join(app.getPath('appData'), 'nova-dev'))
 }
 
@@ -256,7 +258,7 @@ let quitting = false
  * 与 'nova://renderer' 永不相等。统一走 `originOf()`（protocol//host）。
  */
 function rendererOrigin(): string {
-  const dev = process.env['ELECTRON_RENDERER_URL']
+  const dev = launchMode.isDevServer ? process.env['ELECTRON_RENDERER_URL'] : undefined
   if (dev) {
     const origin = originOf(dev)
     if (origin) return origin
@@ -271,10 +273,10 @@ function createWindow(): void {
     title: 'Nova - AI Assistant',
     show: false,
     autoHideMenuBar: true,
-    // dev 判据同下方 loadURL：只用 ELECTRON_RENDERER_URL，不用 is.dev
+    // dev 判据同下方 loadURL：统一走 launchMode.isDevServer，不用 is.dev
     // （本机 Electron 44.5.1 未打包运行时 app.isPackaged 会误返回 true，使 is.dev 恒为 false，
     //   这里就会漏设 dev 图标 → 任务栏回落成 Electron 默认图标）
-    ...(process.env['ELECTRON_RENDERER_URL'] ? { icon: DEV_ICON } : {}),
+    ...(launchMode.isDevServer ? { icon: DEV_ICON } : {}),
     // 窗口底：Mica 可用时交给系统材质，同时保留一层不透明的主题帧色。
     //
     // 这层帧色不是为了兜「材质丢失」—— 那是 Electron 33 的 electron#45456（最大化后
@@ -317,8 +319,7 @@ function createWindow(): void {
       // 打包版一律关闭：菜单里不再有入口，Ctrl+Shift+I / F12 这些 Chromium 快捷键
       // 也随之失效 —— 普通用户打开 DevTools 只会看到一堆内部请求与状态，帮不上忙。
       // 排障后门：NOVA_DEVTOOLS=1 启动可临时放开（现场支持用，不作常规入口）。
-      devTools:
-        !!process.env['ELECTRON_RENDERER_URL'] || process.env['NOVA_DEVTOOLS'] === '1',
+      devTools: launchMode.isDevServer || process.env['NOVA_DEVTOOLS'] === '1',
       // 把「Mica 是否真的生效」传给 preload（再经 contextBridge 给渲染层）。
       // 渲染层不能按「是不是 Windows」来判断：Win10 上材质是静默无效的，
       // 按平台分支会把侧栏底色一起弄丢。preload 用 process.argv 读取。
@@ -335,7 +336,7 @@ function createWindow(): void {
   // 这是不占用界面空间就能分清两个窗口的最省事办法。
   // 注意渲染页的 <title> 加载后会覆盖窗口标题，所以必须拦 page-title-updated 再自己设，
   // 只在创建时传 title 是会被冲掉的。
-  if (process.env['ELECTRON_RENDERER_URL']) {
+  if (launchMode.isDevServer) {
     mainWindow.on('page-title-updated', (event) => {
       event.preventDefault()
       mainWindow.setTitle(DEV_WINDOW_TITLE)
@@ -460,11 +461,12 @@ function createWindow(): void {
     crashLog('[renderer-unresponsive]')
   })
 
-  // dev 判据只用 ELECTRON_RENDERER_URL：该变量仅由 electron-vite dev 注入，
-  // 打包产物永远没有。不再叠加 is.dev（= !app.isPackaged）——本机 Electron 44.5.1
+  // dev 判据统一走 launchMode.isDevServer（ELECTRON_RENDERER_URL 仅由 electron-vite dev
+  // 注入，打包产物永远没有）。不要叠加 is.dev（= !app.isPackaged）——本机 Electron 44.5.1
   // 在未打包运行时 app.isPackaged 会误返回 true，把 dev 也判成生产。
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  const devServerUrl = launchMode.isDevServer ? process.env['ELECTRON_RENDERER_URL'] : undefined
+  if (devServerUrl) {
+    mainWindow.loadURL(devServerUrl)
   } else {
     // 生产：nova:// 协议加载渲染产物（Origin = nova://renderer），
     // API 走 Bearer token 直连云端
