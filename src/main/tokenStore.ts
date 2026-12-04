@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../shared/ipcChannels'
 import { app, ipcMain, safeStorage } from 'electron'
 import { readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -86,18 +87,18 @@ export async function saveTokens(access: string | null, refresh: string | null):
  * 注册 token 存取 IPC handler。必须在 app ready 之后调用（依赖 userData / safeStorage）。
  */
 export function registerTokenStoreHandlers(): void {
-  ipcMain.handle('token:get-access', async () => decrypt((await readSettledTokens()).access))
-  ipcMain.handle('token:set-access', async (_e, token: string | null) => {
+  ipcMain.handle(IPC_CHANNELS.TOKEN_GET_ACCESS, async () => decrypt((await readSettledTokens()).access))
+  ipcMain.handle(IPC_CHANNELS.TOKEN_SET_ACCESS, async (_e, token: string | null) => {
     await mutateTokens(tokens => ({ ...tokens, access: encrypt(token) }))
   })
-  ipcMain.handle('token:get-refresh', async () => decrypt((await readSettledTokens()).refresh))
-  ipcMain.handle('token:set-refresh', async (_e, token: string | null) => {
+  ipcMain.handle(IPC_CHANNELS.TOKEN_GET_REFRESH, async () => decrypt((await readSettledTokens()).refresh))
+  ipcMain.handle(IPC_CHANNELS.TOKEN_SET_REFRESH, async (_e, token: string | null) => {
     await mutateTokens(tokens => ({ ...tokens, refresh: encrypt(token) }))
   })
-  ipcMain.handle('token:replace', async (_e, access: string | null, refresh: string | null) => {
+  ipcMain.handle(IPC_CHANNELS.TOKEN_REPLACE, async (_e, access: string | null, refresh: string | null) => {
     await saveTokens(access, refresh)
   })
-  ipcMain.handle('token:clear', async () => {
+  ipcMain.handle(IPC_CHANNELS.TOKEN_CLEAR, async () => {
     await saveTokens(null, null)
   })
 }

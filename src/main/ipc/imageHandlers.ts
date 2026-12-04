@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { createHash } from 'crypto'
 import { mkdir, readFile, stat, writeFile } from 'fs/promises'
@@ -26,12 +27,6 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 /** 一次最多选择的图片数（后端还有 image.max-count 兜底）。 */
 const MAX_IMAGE_FILES = 10
-
-export const IMAGE_CHANNELS = {
-  SELECT_IMAGES: 'dialog:select-images',
-  CACHE_LOCAL: 'images:cache-local',
-  READ_LOCAL: 'images:read-local'
-} as const
 
 /** 扩展名 → mime（回退读本机副本时给 data URL 用）。 */
 const MIME_BY_EXT: Record<string, string> = {
@@ -189,7 +184,7 @@ async function handleReadLocalImage(
 }
 
 export function registerImageHandlers(): void {
-  ipcMain.handle(IMAGE_CHANNELS.SELECT_IMAGES, handleSelectImages)
-  ipcMain.handle(IMAGE_CHANNELS.CACHE_LOCAL, handleCacheConversationImages)
-  ipcMain.handle(IMAGE_CHANNELS.READ_LOCAL, handleReadLocalImage)
+  ipcMain.handle(IPC_CHANNELS.DIALOG_SELECT_IMAGES, handleSelectImages)
+  ipcMain.handle(IPC_CHANNELS.IMAGES_CACHE_LOCAL, handleCacheConversationImages)
+  ipcMain.handle(IPC_CHANNELS.IMAGES_READ_LOCAL, handleReadLocalImage)
 }

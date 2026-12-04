@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../shared/ipcChannels'
 import {
   app,
   shell,
@@ -30,7 +31,7 @@ import { registerPluginHandlers } from './ipc/pluginHandlers'
 import { ensureDeviceLayout, binaryCacheRoot } from './paths/novaPaths'
 import { pruneBinaryCache } from './plugins/binaries'
 import { isAllowedExternalUrl } from './security/externalUrl'
-import { registerMcpHandlers, MCP_CHANNELS } from './ipc/mcpHandlers'
+import { registerMcpHandlers } from './ipc/mcpHandlers'
 import { mcpManager } from './mcp/McpManager'
 import { registerTokenStoreHandlers } from './tokenStore'
 import { registerWebLoginHandlers } from './webLogin'
@@ -393,7 +394,7 @@ function createWindow(): void {
         mainWindow.webContents.removeListener('unresponsive', releaseOnHang)
       }
     }
-    mainWindow.webContents.send('app:confirm-quit')
+    mainWindow.webContents.send(IPC_CHANNELS.APP_CONFIRM_QUIT)
     pendingCloseTimer = setTimeout(() => finish(true), QUIT_CONFIRM_TIMEOUT_MS)
   })
 
@@ -490,7 +491,7 @@ const ZOOM_MAX = 2.0
 
 function registerAppHandlers(): void {
   // 编辑命令：作用于该 webContents 内当前聚焦的输入控件。
-  ipcMain.handle('app:edit-command', (event, command: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.APP_EDIT_COMMAND, (event, command: unknown) => {
     const wc = event.sender
     switch (command) {
       case 'undo':
@@ -512,7 +513,7 @@ function registerAppHandlers(): void {
   })
 
   // 全屏切换：返回切换后的状态。
-  ipcMain.handle('app:toggle-fullscreen', (event) => {
+  ipcMain.handle(IPC_CHANNELS.APP_TOGGLE_FULLSCREEN, (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return false
     const next = !win.isFullScreen()
@@ -521,7 +522,7 @@ function registerAppHandlers(): void {
   })
 
   // 缩放：步进 0.1，夹在 0.5–2.0。返回新系数，供渲染层（如需要）展示。
-  ipcMain.handle('app:zoom', (event, action: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.APP_ZOOM, (event, action: unknown) => {
     const wc = event.sender
     const current = zoomFactors.get(wc.id) ?? wc.getZoomFactor()
     let next = current
@@ -536,11 +537,11 @@ function registerAppHandlers(): void {
 
   // 在文件夹中打开日志。项目未单独设置日志路径（未调用 app.setAppLogsPath），
   // 因此回退到用户数据目录 —— 日志、缓存与配置均在其下，打开它是安全且始终存在的。
-  ipcMain.handle('app:open-logs', () => shell.openPath(app.getPath('userData')))
+  ipcMain.handle(IPC_CHANNELS.APP_OPEN_LOGS, () => shell.openPath(app.getPath('userData')))
 
   // 打开外部链接：只放行 https + 白名单（归档域名与官方文档/站点）。
   // 白名单外的地址一律拒绝，避免把主进程当作任意协议/任意站点的跳板。
-  ipcMain.handle('shell:open-external', async (_event, raw: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, async (_event, raw: unknown) => {
     if (!isAllowedExternalUrl(raw)) {
       return { ok: false, error: '不允许打开该链接' }
     }
@@ -554,29 +555,29 @@ function registerAppHandlers(): void {
 
   // 在系统文件管理器中打开指定目录（侧栏分组菜单「打开文件位置」）。
   // shell.openPath 返回空串表示成功，否则是系统给的错误描述，原样回传给渲染层提示。
-  ipcMain.handle('app:open-path', (_event, target: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.APP_OPEN_PATH, (_event, target: unknown) => {
     if (typeof target !== 'string' || !target.trim()) return '路径无效'
     return shell.openPath(target)
   })
 
   // 关于：取应用版本号（package.json 的 version）。
-  ipcMain.handle('app:get-version', () => app.getVersion())
+  ipcMain.handle(IPC_CHANNELS.APP_GET_VERSION, () => app.getVersion())
 
   // 关窗确认的「放行」信号：渲染层把全部活跃回合取消完（cancelStream 会杀
   // 本地工具、让后端落库 interrupted）之后调用。无活跃任务时也会走到这里
   // —— 渲染层的确认流程对「零任务」是直接放行的。
-  ipcMain.handle('app:quit', () => {
+  ipcMain.handle(IPC_CHANNELS.APP_QUIT, () => {
     pendingCloseFinish?.(true)
   })
 
   // 关窗确认的「已接住」信号：渲染层摆出确认框后调用。主进程据此撤掉 ACK 前的
   // 5s 兜底 —— 之后是「等用户决定」，不该由超时替用户决定。
-  ipcMain.handle('app:quit-ack', () => {
+  ipcMain.handle(IPC_CHANNELS.APP_QUIT_ACK, () => {
     pendingCloseAckHandler?.()
   })
 
   // 关窗确认被用户取消：撤掉本次待确认的关闭与兜底定时器，窗口留着。
-  ipcMain.handle('app:cancel-quit', () => {
+  ipcMain.handle(IPC_CHANNELS.APP_CANCEL_QUIT, () => {
     pendingCloseFinish?.(false)
   })
 }
@@ -625,7 +626,7 @@ app.whenReady().then(async () => {
   // 原本对模型不可见 —— 正是「MCP 进程在跑，工具清单里却没有 mcp__*」的一种成因。
   mcpManager.setToolsListener((info) => {
     for (const win of BrowserWindow.getAllWindows()) {
-      win.webContents.send(MCP_CHANNELS.READY, info)
+      win.webContents.send(IPC_CHANNELS.MCP_READY, info)
     }
   })
   void mcpManager
@@ -662,7 +663,7 @@ app.whenReady().then(async () => {
    * themeSource 同时驱动系统控件（滚动条、右键菜单、原生对话框）的亮暗，
    * 设 'system' 时由 Electron 自己跟随操作系统。
    */
-  ipcMain.handle('theme:set', (_event, theme: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.THEME_SET, (_event, theme: unknown) => {
     nativeTheme.themeSource =
       theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'system'
   })

@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises'
 import { ipcMain } from 'electron'
 import { homedir } from 'os'
@@ -348,9 +349,9 @@ export function registerSkillHandlers(): void {
   // 局部技能目录不在这里建：它落在项目根内，主动创建会污染用户仓库，改用按需创建。
   mkdir(join(homedir(), SKILL_DIR), { recursive: true }).catch(() => {})
 
-  ipcMain.handle('skill:scan', handleScan)
-  ipcMain.handle('skill:run', handleRun)
-  ipcMain.handle('skill:write', handleWrite)
-  ipcMain.handle('skill:create', handleCreate)
-  ipcMain.handle('skill:delete', handleDelete)
+  ipcMain.handle(IPC_CHANNELS.SKILL_SCAN, handleScan)
+  ipcMain.handle(IPC_CHANNELS.SKILL_RUN, handleRun)
+  ipcMain.handle(IPC_CHANNELS.SKILL_WRITE, handleWrite)
+  ipcMain.handle(IPC_CHANNELS.SKILL_CREATE, handleCreate)
+  ipcMain.handle(IPC_CHANNELS.SKILL_DELETE, handleDelete)
 }

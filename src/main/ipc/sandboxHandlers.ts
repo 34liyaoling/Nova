@@ -40,7 +40,7 @@ import {
   handleSetProject,
   handleSetSessionWorkspace
 } from '../workspace/handlers'
-import { IPC_CHANNELS } from './channels'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 
 export function registerSandboxHandlers(): void {
   // 「我的授权」：一份平铺的决策表 + 统一撤销。返回撤销后的快照，省掉一次往返。

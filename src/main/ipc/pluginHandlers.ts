@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { ipcMain } from 'electron'
 import { mkdir, rm } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
@@ -158,15 +159,15 @@ async function handleScanAgents(
 }
 
 export function registerPluginHandlers(): void {
-  ipcMain.handle('plugins:prepare-install', handlePrepareInstall)
-  ipcMain.handle('plugins:remove-install', handleRemoveInstall)
-  ipcMain.handle('plugins:scan-agents', handleScanAgents)
-  ipcMain.handle('plugins:get-device-id', () => getDeviceId())
+  ipcMain.handle(IPC_CHANNELS.PLUGINS_PREPARE_INSTALL, handlePrepareInstall)
+  ipcMain.handle(IPC_CHANNELS.PLUGINS_REMOVE_INSTALL, handleRemoveInstall)
+  ipcMain.handle(IPC_CHANNELS.PLUGINS_SCAN_AGENTS, handleScanAgents)
+  ipcMain.handle(IPC_CHANNELS.PLUGINS_GET_DEVICE_ID, () => getDeviceId())
 
   // 以 DB 安装关系修复本机索引（C4：DB 是权威，本机 JSON 只是索引）。
   // 渲染层在拉取 /api/plugins/installed 后调用；DB 里没有的条目从索引剔除。
   ipcMain.handle(
-    'plugins:sync-index',
+    IPC_CHANNELS.PLUGINS_SYNC_INDEX,
     async (
       _event,
       payload: { userId?: unknown; installed?: unknown }
@@ -195,7 +196,7 @@ export function registerPluginHandlers(): void {
   // 跨设备一致性：DB 已卸载、但本机仍有安装记录的条目 → 走卸载清理本机文件。
   // 只处理「本机索引里记录过」的条目，绝不凭 DB 列表去猜目录名。
   ipcMain.handle(
-    'plugins:reconcile-local',
+    IPC_CHANNELS.PLUGINS_RECONCILE_LOCAL,
     async (
       _event,
       payload: { userId?: unknown; installed?: unknown }
@@ -227,7 +228,7 @@ export function registerPluginHandlers(): void {
   // 真正的安装/卸载：下载 → 校验 → 落盘 → 注册到加载器。
   // 入参是一个对象而不是长参数列表，后续加字段（进度回调、镜像源）不必改通道。
   ipcMain.handle(
-    'plugins:install',
+    IPC_CHANNELS.PLUGINS_INSTALL,
     async (
       _event,
       payload: {
@@ -283,7 +284,7 @@ export function registerPluginHandlers(): void {
    * running → 继续显示「正在安装」并后续轮询；done/error → 结束忙碌态并对账。
    */
   ipcMain.handle(
-    'plugins:install-state',
+    IPC_CHANNELS.PLUGINS_INSTALL_STATE,
     (
       _event,
       payload: { userId?: unknown }
@@ -308,7 +309,7 @@ export function registerPluginHandlers(): void {
   )
 
   ipcMain.handle(
-    'plugins:uninstall',
+    IPC_CHANNELS.PLUGINS_UNINSTALL,
     async (
       _event,
       payload: {

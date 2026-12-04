@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../shared/ipcChannels'
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { DEFAULT_BACKEND_ORIGIN, resolveBackendBase } from '../shared/backend'
@@ -87,7 +88,7 @@ let activeOutTradeNo: string | null = null
 /** 通知所有窗口：一次充值流程已结束，渲染层应刷新余额与流水。 */
 function notifyFinished(outTradeNo: string): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('billing:checkout-finished', { outTradeNo })
+    win.webContents.send(IPC_CHANNELS.BILLING_CHECKOUT_FINISHED, { outTradeNo })
   }
 }
 
@@ -194,7 +195,7 @@ export function openCheckout(checkoutPath: string, outTradeNo: string): void {
  */
 export function registerCheckoutHandlers(): void {
   ipcMain.handle(
-    'billing:open-checkout',
+    IPC_CHANNELS.BILLING_OPEN_CHECKOUT,
     (_event, checkoutPath: string, outTradeNo: string) => openCheckout(checkoutPath, outTradeNo)
   )
 }

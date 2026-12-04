@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { app, ipcMain } from 'electron'
 import { createHash } from 'node:crypto'
 import {
@@ -920,7 +921,7 @@ export function registerFileTurnSnapshotHandlers(): void {
     .sweepRepos()
     .catch(() => undefined)
 
-  ipcMain.handle('file-turns:begin', (_event, conversationId: unknown, messageId: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.FILE_TURNS_BEGIN, (_event, conversationId: unknown, messageId: unknown) => {
     if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
       return { ok: false }
     }
@@ -929,7 +930,7 @@ export function registerFileTurnSnapshotHandlers(): void {
   })
 
   ipcMain.handle(
-    'file-turns:baseline',
+    IPC_CHANNELS.FILE_TURNS_BASELINE,
     async (_event, conversationId: unknown, root: unknown) => {
       if (typeof conversationId !== 'number' || typeof root !== 'string') return { ok: false }
       return ensureBaseline(conversationId, root)
@@ -937,7 +938,7 @@ export function registerFileTurnSnapshotHandlers(): void {
   )
 
   ipcMain.handle(
-    'file-turns:summary',
+    IPC_CHANNELS.FILE_TURNS_SUMMARY,
     async (_event, conversationId: unknown, messageId: unknown) => {
       if (typeof conversationId !== 'number' || typeof messageId !== 'number') {
         return { available: false, source: 'manifest' as const, items: [] }
@@ -947,7 +948,7 @@ export function registerFileTurnSnapshotHandlers(): void {
   )
 
   ipcMain.handle(
-    'file-turns:commit',
+    IPC_CHANNELS.FILE_TURNS_COMMIT,
     async (_event, conversationId: unknown, messageId: unknown, root: unknown) => {
       if (
         typeof conversationId !== 'number' ||
@@ -960,7 +961,7 @@ export function registerFileTurnSnapshotHandlers(): void {
     }
   )
 
-  ipcMain.handle('file-turns:drop', (_event, conversationId: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.FILE_TURNS_DROP, (_event, conversationId: unknown) => {
     if (typeof conversationId !== 'number') return { ok: false }
     dropConversationSnapshots(conversationId)
     // 该会话的 git 映射一并清掉；影子仓库本体按项目复用，不在这里删
@@ -974,7 +975,7 @@ export function registerFileTurnSnapshotHandlers(): void {
   })
 
   ipcMain.handle(
-    'file-turns:restore',
+    IPC_CHANNELS.FILE_TURNS_RESTORE,
     async (
       _event,
       conversationId: unknown,

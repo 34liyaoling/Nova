@@ -12,7 +12,7 @@
  *   <li>`tracking/fileChanges.ts` —— 变更记账与读取</li>
  *   <li>`tools/common.ts` —— 结果包装、参数校验、输出解码与截断</li>
  *   <li>`tools/fileOps.ts` / `tools/command.ts` / `tools/approval.ts` —— 三组工具实现</li>
- *   <li>`ipc/channels.ts` —— 频道名契约</li>
+ *   <li>`shared/ipcChannels.ts` —— 频道名契约（主进程与 preload 共用一份）</li>
  *   <li>`ipc/runtimeHandlers.ts` / `ipc/sandboxHandlers.ts` —— 各自域的通达注册</li>
  * </ul>
  *
@@ -37,7 +37,7 @@ import { registerRuntimeHandlers } from './runtimeHandlers'
 import { registerSandboxHandlers } from './sandboxHandlers'
 
 // ── 对外门面：保持原有 import 路径可用 ──────────────────────────────────────
-export { IPC_CHANNELS } from './channels'
+export { IPC_CHANNELS } from '../../shared/ipcChannels'
 export {
   authorize,
   authorizeReadPathForConversation,

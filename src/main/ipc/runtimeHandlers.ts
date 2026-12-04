@@ -5,7 +5,7 @@
  * `main/runtimes/` 下，这里只是通道注册，和「文件工具执行」没有共同边界。</p>
  */
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { IPC_CHANNELS } from './channels'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getEnvBlock, invalidateEnvBlock } from '../runtimes/envBlock'
 import { installPython } from '../runtimes/install'
 import {

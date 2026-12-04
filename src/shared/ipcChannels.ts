@@ -1,13 +1,14 @@
 /**
- * IPC 频道名 —— 主进程与 preload 之间唯一的字符串契约表。
+ * IPC 频道名 —— 主进程、preload 之间唯一的字符串契约表。
  *
- * <p>从 `ipc/fileHandlers.ts` 抽出：命令域（运行时安装进度推送）、沙箱通道、
- * 追踪通道都要用同一份常量，留在某个实现文件里会让其他域反向依赖那个文件。</p>
+ * <p>原先三处各写一份：`main/ipc/channels.ts` 47 条、`updaterHandlers` 里一份
+ * UPDATE_CHANNELS 9 条、preload 里 107 个 invoke / 8 个 on 的裸字面量约 56 条。
+ * 两边写错一个字母，编译期无感、运行期静默失败（invoke 永不 resolve）。现在只有这一份，
+ * 由 `tests/ipc-channels.test.cjs` 守卫：表外不得再出现通道字面量、表内不得重名同值。</p>
+ *
+ * <p>放在 shared 而不是 main：preload 也要用，让它反向依赖主进程目录既越界，
+ * 也会把主进程模块拖进 preload 的打包图。</p>
  */
-
-// ---------------------------------------------------------------------------
-// IPC channel names (kept in sync with src/preload/index.ts)
-// ---------------------------------------------------------------------------
 
 export const IPC_CHANNELS = {
   READ_FILE: 'tool:read-file',
@@ -120,5 +121,103 @@ export const IPC_CHANNELS = {
   /** 更新运行时偏好。 */
   RUNTIME_SET_PREFS: 'runtime:set-prefs',
   /** 弹系统选择框挑可执行文件/目录。 */
-  RUNTIME_PICK_PATH: 'runtime:pick-path'
+  RUNTIME_PICK_PATH: 'runtime:pick-path',
+
+  // ── app ───────────────────────────────────────────────────────
+  APP_QUIT: 'app:quit',
+  APP_QUIT_ACK: 'app:quit-ack',
+  APP_CANCEL_QUIT: 'app:cancel-quit',
+  APP_CONFIRM_QUIT: 'app:confirm-quit',
+  APP_GET_VERSION: 'app:get-version',
+  APP_OPEN_LOGS: 'app:open-logs',
+  APP_OPEN_PATH: 'app:open-path',
+  APP_EDIT_COMMAND: 'app:edit-command',
+  APP_TOGGLE_FULLSCREEN: 'app:toggle-fullscreen',
+  APP_ZOOM: 'app:zoom',
+
+  // ── billing ───────────────────────────────────────────────────
+  BILLING_OPEN_CHECKOUT: 'billing:open-checkout',
+  BILLING_CHECKOUT_FINISHED: 'billing:checkout-finished',
+
+  // ── dialog / images ───────────────────────────────────────────
+  DIALOG_SELECT_IMAGES: 'dialog:select-images',
+  IMAGES_CACHE_LOCAL: 'images:cache-local',
+  IMAGES_READ_LOCAL: 'images:read-local',
+
+  // ── file-turns ────────────────────────────────────────────────
+  FILE_TURNS_BEGIN: 'file-turns:begin',
+  FILE_TURNS_BASELINE: 'file-turns:baseline',
+  FILE_TURNS_SUMMARY: 'file-turns:summary',
+  FILE_TURNS_COMMIT: 'file-turns:commit',
+  FILE_TURNS_DROP: 'file-turns:drop',
+  FILE_TURNS_RESTORE: 'file-turns:restore',
+
+  // ── mcp ───────────────────────────────────────────────────────
+  MCP_LIST_TOOLS: 'mcp:list-tools',
+  MCP_CALL_TOOL: 'mcp:call-tool',
+  MCP_STATUS: 'mcp:status',
+  MCP_CANCEL_TOOLS: 'mcp:cancel-tools',
+  MCP_RELOAD_ACCOUNT: 'mcp:reload-account',
+  MCP_READY: 'mcp:ready',
+
+  // ── memory ────────────────────────────────────────────────────
+  MEMORY_READ: 'memory:read',
+  MEMORY_SAVE: 'memory:save',
+  MEMORY_DELETE: 'memory:delete',
+
+  // ── plugins ───────────────────────────────────────────────────
+  PLUGINS_PREPARE_INSTALL: 'plugins:prepare-install',
+  PLUGINS_REMOVE_INSTALL: 'plugins:remove-install',
+  PLUGINS_SCAN_AGENTS: 'plugins:scan-agents',
+  PLUGINS_GET_DEVICE_ID: 'plugins:get-device-id',
+  PLUGINS_SYNC_INDEX: 'plugins:sync-index',
+  PLUGINS_RECONCILE_LOCAL: 'plugins:reconcile-local',
+  PLUGINS_INSTALL: 'plugins:install',
+  PLUGINS_INSTALL_STATE: 'plugins:install-state',
+  PLUGINS_UNINSTALL: 'plugins:uninstall',
+
+  // ── sandbox 确认框 ───────────────────────────────────────────────
+  SANDBOX_CONFIRM_CLOSE: 'sandbox:confirm-close',
+  SANDBOX_CONFIRM_REQUEST: 'sandbox:confirm-request',
+  SANDBOX_CONFIRM_REPLY: 'sandbox:confirm-reply',
+
+  // ── shell / theme ─────────────────────────────────────────────
+  SHELL_OPEN_EXTERNAL: 'shell:open-external',
+  THEME_SET: 'theme:set',
+
+  // ── skill ─────────────────────────────────────────────────────
+  SKILL_SCAN: 'skill:scan',
+  SKILL_RUN: 'skill:run',
+  SKILL_WRITE: 'skill:write',
+  SKILL_CREATE: 'skill:create',
+  SKILL_DELETE: 'skill:delete',
+
+  // ── token ─────────────────────────────────────────────────────
+  TOKEN_GET_ACCESS: 'token:get-access',
+  TOKEN_SET_ACCESS: 'token:set-access',
+  TOKEN_GET_REFRESH: 'token:get-refresh',
+  TOKEN_SET_REFRESH: 'token:set-refresh',
+  TOKEN_REPLACE: 'token:replace',
+  TOKEN_CLEAR: 'token:clear',
+
+  // ── web-login ─────────────────────────────────────────────────
+  WEB_LOGIN_RESULT: 'web-login:result',
+} as const
+
+/**
+ * 自动更新域的频道。
+ *
+ * <p>单独一组、单独导出：键名是动作（CHECK / STATUS / …），与 IPC_CHANNELS 的
+ * 「域_动作」风格不同，合进总表会撞出 `IPC_CHANNELS.STATUS` 这种看不懂的名字。</p>
+ */
+export const UPDATE_CHANNELS = {
+  CHECK: 'updater:check',
+  DOWNLOAD: 'updater:download',
+  INSTALL: 'updater:install',
+  DISMISS: 'updater:dismiss',
+  UNIGNORE: 'updater:unignore',
+  CLEAR_ERROR: 'updater:clear-error',
+  SEEN_ANNOUNCEMENT: 'updater:seen-announcement',
+  GET_STATUS: 'updater:get-status',
+  STATUS: 'updater:status',
 } as const

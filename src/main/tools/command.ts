@@ -46,7 +46,7 @@ import { buildCommandEnv } from '../runtimes/env'
 import { detectRuntimeHint } from '../runtimes/commandHint'
 import { installPython } from '../runtimes/install'
 import { probeAll } from '../runtimes/probe'
-import { IPC_CHANNELS } from '../ipc/channels'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { MAX_TRACKED_FILE_CHARS, trackFileChange } from '../tracking/fileChanges'
 import {
   MAX_OUTPUT_CHARS,

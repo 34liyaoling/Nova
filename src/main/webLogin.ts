@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../shared/ipcChannels'
 import { BrowserWindow, ipcMain, shell } from 'electron'
 import { createServer, type Server } from 'http'
 import { randomBytes } from 'crypto'
@@ -95,7 +96,7 @@ function closeActive(): void {
 
 function notifyRenderer(result: WebLoginResult): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('web-login:result', result)
+    win.webContents.send(IPC_CHANNELS.WEB_LOGIN_RESULT, result)
   }
 }
 

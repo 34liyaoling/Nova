@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { ipcMain } from 'electron'
 import { join } from 'path'
@@ -160,7 +161,7 @@ async function handleDelete(
 }
 
 export function registerMemoryHandlers(): void {
-  ipcMain.handle('memory:read', handleRead)
-  ipcMain.handle('memory:save', handleSave)
-  ipcMain.handle('memory:delete', handleDelete)
+  ipcMain.handle(IPC_CHANNELS.MEMORY_READ, handleRead)
+  ipcMain.handle(IPC_CHANNELS.MEMORY_SAVE, handleSave)
+  ipcMain.handle(IPC_CHANNELS.MEMORY_DELETE, handleDelete)
 }

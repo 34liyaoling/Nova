@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { ipcMain, type WebContents } from 'electron'
 import { randomUUID } from 'crypto'
 import type { SandboxOpKind } from './policy'
@@ -93,7 +94,7 @@ function settle(item: PendingConfirm, approved: boolean, expired: boolean): void
   clearTimeout(item.timer)
   pending.delete(item.id)
   // 超时/外部取消：主动让卡片收起。用户主动回复时不用（卡片自己已在收尾）。
-  if (expired) safeSend(item.wc, 'sandbox:confirm-close', { id: item.id })
+  if (expired) safeSend(item.wc, IPC_CHANNELS.SANDBOX_CONFIRM_CLOSE, { id: item.id })
   item.resolve({ approved, expired })
 }
 
@@ -133,7 +134,7 @@ export function askConfirm(
 
     pending.set(item.id, item)
     // 发送失败（渲染层已不可用）立刻按拒绝收敛，不能挂到超时。
-    if (!safeSend(wc, 'sandbox:confirm-request', payload)) {
+    if (!safeSend(wc, IPC_CHANNELS.SANDBOX_CONFIRM_REQUEST, payload)) {
       settle(item, false, true)
     }
   })
@@ -170,7 +171,7 @@ export function newConfirmId(): string {
  * 拆到别处会让人以为它还能做别的判断（比如鉴权），实际上能做的只有「匹配 id」。
  */
 export function registerSandboxConfirmIpc(): void {
-  ipcMain.handle('sandbox:confirm-reply', (_event, reply: ConfirmReply) => {
+  ipcMain.handle(IPC_CHANNELS.SANDBOX_CONFIRM_REPLY, (_event, reply: ConfirmReply) => {
     if (!reply || typeof reply.id !== 'string') return { ok: false, expired: true }
     return resolveConfirm(reply)
   })

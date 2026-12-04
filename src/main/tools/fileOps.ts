@@ -16,7 +16,7 @@ import type {
   ToolResultImage
 } from '../../shared/types'
 import { authorize, authorizeReadPathForConversation } from '../sandbox/authorize'
-import { IPC_CHANNELS } from '../ipc/channels'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { grantScopeOf, validateUserRoot } from '../sandbox/scopeCheck'
 import { trackFileChange } from '../tracking/fileChanges'
 import { decodeFileText, isLikelyBinary, safeExecute, validateNonEmptyString } from './common'

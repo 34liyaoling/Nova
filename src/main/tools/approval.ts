@@ -6,7 +6,7 @@
  * 同一动作 = 一次决策，画像键就是这条约定的载体。</p>
  */
 import { ipcMain } from 'electron'
-import { IPC_CHANNELS } from '../ipc/channels'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { homedir } from 'os'
 import { isAbsolute, join, resolve } from 'path'
 import type {

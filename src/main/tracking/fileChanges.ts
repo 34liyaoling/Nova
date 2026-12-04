@@ -8,7 +8,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { app, ipcMain } from 'electron'
-import { IPC_CHANNELS } from '../ipc/channels'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { join, relative, resolve } from 'path'
 import { countDiffLines } from '../../shared/lineDiff'
 import type { FileChangeSummary } from '../../shared/types'

@@ -151,7 +151,7 @@ test('background conversation tools must retain their own selected project', asy
     '../sandbox/authorize': authorizeMod,
     '../sandbox/scopeCheck': scopeCheckMod,
     '../tracking/fileChanges': { trackFileChange: () => {}, MAX_TRACKED_FILE_CHARS: 0 },
-    '../ipc/channels': {},
+    '../../shared/ipcChannels': {},
     './common': commonMock,
     './approval': { preApprovalOf: () => null },
     '../workspace/scope': scopeMod
