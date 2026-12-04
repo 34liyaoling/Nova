@@ -7,12 +7,13 @@ import './index.css'
 
 // Apply the persisted theme (default: light) before the first paint.
 // Supports: 'light' | 'dark' | 'system' (follow OS).
-const stored = localStorage.getItem(STORAGE_KEYS.THEME) as
-  | 'light'
-  | 'dark'
-  | 'system'
-  | null
-const theme = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : DEFAULTS.THEME
+// 先按运行时校验收窄，不用类型断言：localStorage 里的值来自旧版本 / 手改 / 别的
+// 页面写过，断言只是让编译器闭嘴，取值本身仍是任意字符串。
+const storedTheme = localStorage.getItem(STORAGE_KEYS.THEME)
+const theme: 'light' | 'dark' | 'system' =
+  storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system'
+    ? storedTheme
+    : DEFAULTS.THEME
 const root = document.documentElement
 const prefersDark =
   window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false

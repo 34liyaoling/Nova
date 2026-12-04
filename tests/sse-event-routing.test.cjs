@@ -136,3 +136,32 @@ test('processSSELine：前半截畸形不会影响后续完整事件', () => {
   sse.processSSELine('data: {"type":"content","content":"完整"}', s.callbacks)
   assert.deepEqual(s.calls, [['onContent', '完整']])
 })
+
+test('processSSELine：回调抛错不得中断整条流，且必须留下日志', () => {
+  // 回归锁：解析与分发曾经共用同一个 try。回调里一个 TypeError 会让这一帧内容
+  // 凭空消失且无任何痕迹 —— 用户只看到「某个功能静默失效」，无法反推到这一行。
+  const calls = []
+  const callbacks = {
+    onContent: (content) => {
+      calls.push(content)
+      if (content === '炸') throw new TypeError('callback boom')
+    },
+    onDone: (summary) => calls.push(`done:${summary}`)
+  }
+  const errors = []
+  const originalError = console.error
+  console.error = (...args) => errors.push(args)
+  try {
+    assert.doesNotThrow(() => {
+      sse.processSSELine('data: {"type":"content","content":"炸"}', callbacks)
+      sse.processSSELine('data: {"type":"content","content":"后续"}', callbacks)
+      sse.processSSELine('data: {"type":"done","summary":"ok"}', callbacks)
+    })
+  } finally {
+    console.error = originalError
+  }
+  // 抛错的那一帧之后，同一批数据里的事件必须继续被分发
+  assert.deepEqual(calls, ['炸', '后续', 'done:ok'])
+  assert.equal(errors.length, 1, '分发失败应记录一条日志')
+  assert.match(String(errors[0][0]), /type=content/)
+})

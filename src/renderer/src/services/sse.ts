@@ -182,11 +182,27 @@ export function processSSELine(line: string, callbacks: SSECallbacks): void {
   const jsonStr = trimmed.slice(5).trim()
   if (!jsonStr || jsonStr === '[DONE]') return
 
+  let event: SSEEvent
   try {
-    const event = JSON.parse(jsonStr) as SSEEvent
-    routeEvent(event, callbacks)
+    event = JSON.parse(jsonStr) as SSEEvent
   } catch {
-    // Partial or malformed JSON — skip silently
+    // 半包或畸形 JSON —— 网络抖动时必然出现，跳过即可（抛错会中断整条流）。
+    return
+  }
+
+  // 解析与分发**必须分开** catch。
+  //
+  // 合成一个 try 的后果：回调内部一旦抛错（某个 patch 撞上非法 state、事件字段缺失
+  // 导致的 TypeError），这一帧内容就凭空消失，而且没有任何日志 —— 用户看到的是
+  // 「某个功能静默失效」，从现象几乎无法反推到这一行。这里记录事件类型后继续消费
+  // 后续事件：流本身是健康的，没有理由因为一帧渲染失败而丢掉整轮回答。
+  try {
+    routeEvent(event, callbacks)
+  } catch (err) {
+    console.error(
+      `[sse] 事件分发失败，已跳过该帧（type=${String((event as { type?: unknown }).type)}）：`,
+      err
+    )
   }
 }
 

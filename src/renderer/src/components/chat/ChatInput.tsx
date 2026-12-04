@@ -28,7 +28,7 @@ import { cn } from '@/utils/cn'
 import type { ActiveFile, AttachmentFile, ImageAttachment } from '@shared/types'
 import { ERROR_CODE_CONTEXT_OVERFLOW } from '@shared/types'
 import { compressImage } from '@/utils/image'
-import { useChatStore, useRun } from '@/stores/chatStore'
+import { useChatStore, useRunSelector } from '@/stores/chatStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useAuthStore } from '@/stores/authStore'
@@ -63,9 +63,11 @@ const MAX_IMAGES = 5
 
 export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 忙不忙只看「当前这个会话」的运行态：别的会话在后台跑，不该禁用这里的输入框。
-  const run = useRun(conversationId)
-  const isStreaming = run.isStreaming
-  const streamingStatus = run.status
+  //
+  // 只订这两个字段，不订整个 run：流式期间每个分片都会造一个新 run 对象，整对象
+  // 订阅会让这个 1,076 行的输入框（工具栏 / 附件区 / 技能菜单）跟着 token 重渲染。
+  const isStreaming = useRunSelector(conversationId, (run) => run.isStreaming)
+  const streamingStatus = useRunSelector(conversationId, (run) => run.status)
   const sendMessage = useChatStore((s) => s.sendMessage)
   const cancelStream = useChatStore((s) => s.cancelStream)
   const keepComposerDraft = useComposerStore((s) => s.keepComposerDraft)

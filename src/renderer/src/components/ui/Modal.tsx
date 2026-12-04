@@ -15,6 +15,21 @@ const sizeClasses = {
  *  但更多是防止某环境下 animationend 不触发而留下一个吃点击的遮罩）。 */
 const EXIT_TIMEOUT = 240
 
+/**
+ * 可聚焦元素选择器（焦点陷阱用）。
+ *
+ * <p>不含 `[disabled]` 与 `tabindex="-1"`：它们本来就进不了 Tab 序列，
+ * 算进来会让「最后一个元素」判断出错，Tab 会先停在不可聚焦的节点上。</p>
+ */
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])'
+].join(',')
+
 export interface ModalProps {
   isOpen: boolean
   onClose: () => void
@@ -72,14 +87,47 @@ export function Modal({
     return () => window.clearTimeout(t)
   }, [isOpen, mounted])
 
-  // Esc 关闭：仍以 isOpen 为条件挂载（不是 mounted），退场期间不应再响应
+  // Esc 关闭 + Tab 焦点陷阱。仍以 isOpen 为条件挂载（不是 mounted），退场期间不应再响应。
+  //
+  // 为什么需要陷阱：弹窗只做「焦点移入 + 归还」时，Tab 会一路跑到背后的聊天界面里 ——
+  // 键盘用户看不见焦点去了哪，读屏则开始念被遮住的内容。这里把 Tab / Shift+Tab
+  // 收在面板内循环，首尾相接。
   useEffect(() => {
     if (!isOpen) return
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        onClose()
+        return
+      }
+      if (e.key !== 'Tab') return
+
+      const panel = panelRef.current
+      if (!panel) return
+      const focusables = Array.from(
+        panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+      if (focusables.length === 0) {
+        // 面板里没有可聚焦项（纯文本弹窗）：把焦点留在面板上，别让它跑出去。
+        e.preventDefault()
+        panel.focus()
+        return
+      }
+
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      const inside = active instanceof Node && panel.contains(active)
+
+      if (!e.shiftKey && (!inside || active === last)) {
+        e.preventDefault()
+        first.focus()
+      } else if (e.shiftKey && (!inside || active === first)) {
+        e.preventDefault()
+        last.focus()
+      }
     }
-    document.addEventListener('keydown', handleEsc)
-    return () => document.removeEventListener('keydown', handleEsc)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
   }, [isOpen, onClose])
 
   // 打开：记住来源焦点，并把焦点移入面板。

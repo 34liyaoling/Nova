@@ -12,7 +12,7 @@ import { ArrowDown, MessageSquare } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { groupRunsByTurn } from '@/utils/subAgentRuns'
 import { useConversationStore, hasLandedAnswer } from '@/stores/conversationStore'
-import { useChatStore, useRun } from '@/stores/chatStore'
+import { useRunSelector } from '@/stores/chatStore'
 import { usePreviewStore } from '@/stores/previewStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
@@ -37,10 +37,15 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // 提示固定插在「被摘要覆盖的最后一条消息」之后，而不是跟着流式气泡漂到末尾。
   const compactionAnchor = useConversationStore((s) => s.compactionAnchor)
 
-  const run = useRun(conversationId)
-  const isStreaming = run.isStreaming
-  const streamingSteps = run.steps
-  const streamingStatus = run.status
+  // 逐字段订阅运行态。
+  // `steps` 是唯一必须跟分片走的字段：它是自动贴底的触发信号（新内容到达 = 新数组）。
+  // 在这个前提下重渲染不可避免，所以真正的成本控制落在下面两件事上：
+  // 1) `itemsWithTurn` 依赖 `displayItems` 而非 steps，流式期间不会重算；
+  // 2) 气泡组件自身 memo 化，300 条历史消息不会因为末尾一个 token 全部重渲染。
+  const streamingSteps = useRunSelector(conversationId, (run) => run.steps)
+  const isStreaming = useRunSelector(conversationId, (run) => run.isStreaming)
+  const streamingStatus = useRunSelector(conversationId, (run) => run.status)
+  const runDoneMessageId = useRunSelector(conversationId, (run) => run.doneMessageId)
 
   // 文件变更汇总：
   //  - fileChanges            = 当前轮（末尾兜底卡 + 右栏 diff 默认数据，带正文）
@@ -140,8 +145,8 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   // 工具密集的一轮会产出几十条消息，而每页只有 20 条，最后一页里常常一条 user 都没有 ——
   // 旧判据在那时会误判「没落库」，界面就永远停在定格气泡上，表现为「概率性地要发下一条才出现」。
   const persistedAnswerReady = useMemo(
-    () => streamingStatus === 'done' && hasLandedAnswer(messages, run.doneMessageId),
-    [streamingStatus, messages, run.doneMessageId]
+    () => streamingStatus === 'done' && hasLandedAnswer(messages, runDoneMessageId),
+    [streamingStatus, messages, runDoneMessageId]
   )
   const liveTurnActive = streamingStatus !== 'idle' && !persistedAnswerReady
   const showStreaming = liveTurnActive

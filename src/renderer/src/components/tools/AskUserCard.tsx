@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react'
 import { ArrowRight, Check, PenLine, SkipForward } from 'lucide-react'
 import { Button, showToast } from '@/components/ui'
-import { useChatStore, useRun } from '@/stores/chatStore'
+import { useChatStore, useRunSelector } from '@/stores/chatStore'
 import { cn } from '@/utils/cn'
 
 export interface AskUserCardProps {
@@ -79,8 +79,8 @@ function normalizeQuestions(raw: unknown): AskQuestion[] {
  * 「你别问了」，功能直接被掐死。</p>
  */
 export const AskUserCard: FC<AskUserCardProps> = ({ conversationId }) => {
-  const run = useRun(conversationId)
-  const pending = run.pendingAsk
+  // 只订 pendingAsk：提问对象本身在整个提问周期内引用不变。
+  const pending = useRunSelector(conversationId, (run) => run.pendingAsk)
   const answerAsk = useChatStore((s) => s.answerAsk)
   const dismissAsk = useChatStore((s) => s.dismissAsk)
 

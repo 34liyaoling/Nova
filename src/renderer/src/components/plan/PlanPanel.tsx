@@ -1,6 +1,6 @@
 import { type FC } from 'react'
 import { Check, Circle, Loader2 } from 'lucide-react'
-import { useRun } from '@/stores/chatStore'
+import { useRunSelector } from '@/stores/chatStore'
 import { cn } from '@/utils/cn'
 
 export interface PlanPanelProps {
@@ -14,7 +14,8 @@ export interface PlanPanelProps {
  * 再谈「用户能不能改」。两件事混在一起做，容易两头都不落地。</p>
  */
 export const PlanPanel: FC<PlanPanelProps> = ({ conversationId }) => {
-  const plan = useRun(conversationId).plan
+  // 只订 plan 字段：计划数组引用只在模型更新计划时变化。
+  const plan = useRunSelector(conversationId, (run) => run.plan)
 
   if (!plan || plan.length === 0) {
     return (

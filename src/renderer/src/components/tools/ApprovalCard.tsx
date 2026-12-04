@@ -3,7 +3,7 @@ import { Check, CheckCheck, Clock, Loader2, ShieldOff, X } from 'lucide-react'
 import { Badge, Button } from '@/components/ui'
 import { showToast } from '@/components/ui'
 import { IconStatusSuccess, IconStatusError } from '@/components/icons/NovaIcons'
-import { useChatStore, useRun } from '@/stores/chatStore'
+import { useChatStore, useRunSelector } from '@/stores/chatStore'
 import { RULE_IMMUNE_TOOLS } from '@shared/types'
 import type { ActionProfile } from '@shared/types'
 import {
@@ -27,9 +27,9 @@ export interface ApprovalCardProps {
 // ──────────────────────────────────────────────────────────────────────────
 
 export function ApprovalCard({ conversationId }: ApprovalCardProps) {
-  const run = useRun(conversationId)
-  const pendingApproval = run.pendingApproval
-  const approvalExpired = run.approvalExpired
+  // 逐字段订阅：审批卡常驻对话末尾，整 run 订阅会让它跟着每个流式分片重渲染。
+  const pendingApproval = useRunSelector(conversationId, (run) => run.pendingApproval)
+  const approvalExpired = useRunSelector(conversationId, (run) => run.approvalExpired)
   const submitApproval = useChatStore((s) => s.submitApproval)
   const [submitting, setSubmitting] = useState(false)
   // 提交成功后 store 会立刻清掉 pendingApproval，卡片若跟着消失，用户点完「允许」

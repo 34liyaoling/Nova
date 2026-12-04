@@ -1,5 +1,5 @@
 import { useRunStore } from '@/stores/runStore'
-import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
 import { AlertTriangle, Check, ChevronRight, Copy, Cpu, ImageOff, Sparkles, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
 import { Collapse, Modal, showToast, Tooltip } from '@/components/ui'
@@ -199,7 +199,10 @@ const UserMessage: FC<{
   const [confirmTarget, setConfirmTarget] = useState<RollbackTarget | null>(null)
   /** 点击缩略图后的大图预览（data URL）；null 表示关闭。 */
   const [previewImage, setPreviewImage] = useState<string | null>(null)
-  const imageCount = message.images?.length ?? 0
+  // 收窄成局部常量：`message.images` 在下面既用来判空又用来 map，
+  // 直接写 `message.images!` 等于用断言骗过类型检查（守卫一旦挪位就崩在渲染里）。
+  const images = message.images ?? []
+  const imageCount = images.length
 
   // 回退点只能是用户轮：按这条消息的 id 反查它的 user_message 档。
   // 历史会话可能没有检查点，此时按钮置灰而不是点了才报错。
@@ -253,7 +256,7 @@ const UserMessage: FC<{
               imageCount === 1 ? 'flex justify-end' : 'grid grid-cols-3 justify-end gap-1.5'
             )}
           >
-            {message.images!.map((img, i) => (
+            {images.map((img, i) => (
               <UserImageThumb
                 key={`${message.id}-img-${i}`}
                 image={img}
@@ -347,7 +350,7 @@ export interface AgentRunBubbleProps {
   subAgentRuns?: SubAgentRun[]
 }
 
-export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
+const AgentRunBubbleBase: FC<AgentRunBubbleProps> = ({
   messages,
   runKey,
   isStreaming,
@@ -650,7 +653,14 @@ const ToolMessage: FC<{ message: Message }> = ({ message }) => {
   )
 }
 
-export const MessageBubble: FC<MessageBubbleProps> = ({
+/**
+ * 两条气泡都 memo：流式期间 MessageList 每个分片都会重渲染，而历史消息的 props
+ * 没有任何变化。没有这层，一次回答会把它上方的几百个气泡全部重跑一遍 ——
+ * MarkdownRenderer 虽然也 memo 了，但外层每次仍要重建元素、重算派生量。
+ */
+export const AgentRunBubble = memo(AgentRunBubbleBase)
+
+const MessageBubbleBase: FC<MessageBubbleProps> = ({
   message,
   highlighted,
   conversationId,
@@ -677,5 +687,7 @@ export const MessageBubble: FC<MessageBubbleProps> = ({
   // this fallback keeps a lone assistant message rendering correctly.
   return <AgentRunBubble messages={[message]} conversationId={conversationId} />
 }
+
+export const MessageBubble = memo(MessageBubbleBase)
 
 export default MessageBubble

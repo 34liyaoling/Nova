@@ -128,6 +128,39 @@
 
 ---
 
+## 流式渲染与接口护栏（2026-12-04 第二轮）
+
+> 来源：一次针对渲染层的代码审查。前一轮解决「文件太胖」，这一轮解决「每个 token 都在为
+> 整棵树付钱」以及几条静默失败的路径。
+
+**问题**：`useRun` 返回整个 run 对象，而 `withRun` 每个流式分片都会造新对象。于是
+`ChatInput`（1,076 行）、`ChatView`、`MessageList`、`PreviewPane`、两张交互卡与 `PlanPanel`
+全部跟着 token 重渲染；`App.tsx` 还用无选择器的 `useConversationStore()` 整店订阅。全库只有
+`MarkdownRenderer` 与 `ConversationItem` 两个 memo 组件，几百条历史消息会随回答一起重跑。
+
+| 改动 | 做法 | 关键点 |
+|---|---|---|
+| 细粒度订阅 | 新增 `useRunSelector(id, select)`，8 处 `useRun` 里 6 处改成逐字段 | 组件只在自己关心的值变化时重渲染 |
+| `PreviewPane` 收起态 | steps / toolResults 在 `previewOpen=false` 时返回模块级空值 | 常驻的 40px 轨道不再跟分片重渲染 |
+| 气泡 memo | `MessageBubble` / `AgentRunBubble` 加 `memo` | 末尾一个 token 不再重跑上方几百个气泡 |
+| `App.tsx` | 整店订阅 → 两个独立 selector | 会话 store 的 loading/用量变更不再重渲整个应用 |
+| 类型检查入口 | `npm run typecheck`（web + node 双 project），并前置到 `build` | esbuild 只剥类型不检查，此前类型错误可以一路出厂 |
+| SSE 分发异常 | `processSSELine` 拆开「解析」与「分发」两个 catch，分发失败记类型后继续 | 回调抛错不再让这一帧内容凭空消失 |
+| 右栏拖拽 | `setPointerCapture` + `pointercancel` 兜底 + 释放捕获 | 拖到窗口外松手不再残留监听、面板不再跟鼠标走 |
+| `ask_user` | 回答后 `removeEventListener` 摘掉 abort 监听 | 一轮多次提问不再累积监听器 |
+| `Modal` | Tab / Shift+Tab 焦点陷阱 | 键盘焦点不再跑到被遮住的聊天界面 |
+| 小瑕疵 | 去掉 `message.images!` 断言；主题值改运行时校验；MCP 重试定时器纳入清理 | — |
+
+**验证**：双 `tsc` 0 错；**360 测试（354 过 / 6 skip / 0 失败）**（新增 1 例：回调抛错不得中断
+整条流且必须留日志）；`check:tools` 一致；`npm run build`（先跑 typecheck）通过。
+
+**没做**：`MessageList` 仍需订 `steps`（自动贴底的触发信号就是「新内容到达」），所以流式期间
+它本身仍会重渲染 —— 这一层靠「`itemsWithTurn` 不重算 + 气泡 memo」把成本压到可忽略，
+彻底消除需要引入虚拟滚动，属于另一件事（会改变滚动锚定与星标轨的行为）。
+
+
+---
+
 ## 运维待办
 
 1. ~~**本地领先 origin/main 11 个提交未推送**~~ ✅ 2026-12-04 已推：`4a6ffe1..60e3d67`（`env -u http_proxy git push origin main` 一次成功，直连 `github.com:443` 恢复）。

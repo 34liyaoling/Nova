@@ -27,7 +27,11 @@ function MainApp(): JSX.Element {
   const loadModels = useWorkspaceStore((s) => s.loadModels)
   const resetWorkspace = useWorkspaceStore((s) => s.reset)
   const setProjectPath = useWorkspaceStore((s) => s.setProjectPath)
-  const { loadConversations, reset: resetConversations } = useConversationStore()
+  // 只取两个动作，不用 `useConversationStore()` 整店订阅：后者会让整个应用在会话
+  // store 的任何一次变更（loading 标志、用量、文件变更…）上重渲染，而这些动作本身
+  // 的引用是稳定的，单独订就够了。
+  const loadConversations = useConversationStore((s) => s.loadConversations)
+  const resetConversations = useConversationStore((s) => s.reset)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const userId = useAuthStore((s) => s.user?.userId)
   const projectPath = useWorkspaceStore((s) => s.projectPath)
@@ -134,18 +138,22 @@ function MainApp(): JSX.Element {
   // 因此先订阅主进程的就绪广播：server 全部拉起后主动刷新一次缓存。
   useEffect(() => {
     let cancelled = false
+    // 重试定时器要能被卸载清掉：否则组件卸载后它仍会醒来跑一轮（虽然 cancelled
+    // 会让它不写状态，但白跑一次 IPC 与工具发现，且在测试里会拖住进程退出）。
+    let retryTimer: number | undefined
     const offReady = window.nova?.mcp?.onReady?.(() => {
       if (!cancelled) void loadMcpTools()
     })
     const attempt = async (retries: number): Promise<void> => {
       await loadMcpTools()
       if (!cancelled && retries > 0 && getMcpToolDefs().length === 0) {
-        window.setTimeout(() => void attempt(retries - 1), 5000)
+        retryTimer = window.setTimeout(() => void attempt(retries - 1), 5000)
       }
     }
     void attempt(3)
     return () => {
       cancelled = true
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
       offReady?.()
     }
   }, [])

@@ -1186,7 +1186,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
  * <p>保留这条导出是为了让既有组件（8 处 `import { useRun } from '@/stores/chatStore'`）
  * 一个字都不用改；实现与类型都已归 runStore。</p>
  */
-export { useRun } from './runStore'
+export { useRun, useRunSelector } from './runStore'
 
 // ---------------------------------------------------------------------------
 // 交互型工具接线（ask_user / update_plan）

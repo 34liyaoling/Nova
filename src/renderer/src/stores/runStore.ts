@@ -122,3 +122,22 @@ export function settleCompletedRun(conversationId: number): void {
 export function useRun(conversationId: number): ConversationRun {
   return useRunStore((s) => s.runs[conversationId] ?? EMPTY_RUN)
 }
+
+/**
+ * 订阅单个会话运行态的**一个字段**。
+ *
+ * <p>为什么需要它：`useRun` 返回整个 run 对象，而流式期间每个 content / reasoning
+ * 分片都会 `patchRun` 出一个新对象 —— 拿它只取一个布尔值的组件会跟着每个 token
+ * 重渲染（最重的一处是 1,076 行的 ChatInput）。走这里时选择器返回原始值，
+ * 值没变则引用没变，订阅者不重渲染。</p>
+ *
+ * <p><b>约束</b>：`select` 必须返回原始值，或 state 里本来就存在的引用；
+ * 不要在里面 `filter` / `map` / 造字面量对象 —— 每次新建的引用永远「变了」，
+ * 等于白订阅（与 `EMPTY_RUN` 必须做模块级常量是同一个道理）。</p>
+ */
+export function useRunSelector<T>(
+  conversationId: number,
+  select: (run: ConversationRun) => T
+): T {
+  return useRunStore((s) => select(s.runs[conversationId] ?? EMPTY_RUN))
+}

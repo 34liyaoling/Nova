@@ -1,7 +1,7 @@
 import { type FC, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, History, ListChecks } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
-import { useChatStore, useRun } from '@/stores/chatStore'
+import { useRunSelector } from '@/stores/chatStore'
 import { usePreviewStore } from '@/stores/previewStore'
 import { Spinner } from '@/components/ui'
 import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
@@ -47,15 +47,20 @@ export const ChatView: FC = () => {
   // 聊天还是干活」的最短回答。
   const messages = currentConversation?.messages
   // 当前会话的运行态：用来区分「空会话」与「空会话但第一轮正在跑」。
-  const run = useRun(conversationId)
-  const isLive = run.status !== 'idle'
+  // 逐字段订阅：整个 run 每个流式分片都会换引用，而这里只关心四个互不相关的字段。
+  const runStatus = useRunSelector(conversationId, (run) => run.status)
+  const pendingAsk = useRunSelector(conversationId, (run) => run.pendingAsk)
+  const pendingApproval = useRunSelector(conversationId, (run) => run.pendingApproval)
+  // plan 是数组引用：只在计划真正变更时才变，取它不会跟着 token 重渲染。
+  const plan = useRunSelector(conversationId, (run) => run.plan)
+  const isLive = runStatus !== 'idle'
   // 有卡片时铺遮罩、拦住输入框：用户必须先处理卡片，不能绕过它继续发消息。
-  const overlayOpen = run.pendingAsk !== null || run.pendingApproval !== null
+  const overlayOpen = pendingAsk !== null || pendingApproval !== null
   const openPlan = usePreviewStore((s) => s.openPlan)
   // 计划入口只用三个数：总数、完成数、正在进行的那一句「正在…」。
-  const planCount = run.plan?.length ?? 0
-  const planDone = run.plan?.filter((s) => s.status === 'completed').length ?? 0
-  const planRunning = run.plan?.find((s) => s.status === 'in_progress')
+  const planCount = plan?.length ?? 0
+  const planDone = plan?.filter((s) => s.status === 'completed').length ?? 0
+  const planRunning = plan?.find((s) => s.status === 'in_progress')
   const stats = useMemo(() => {
     const list = messages ?? []
     let tools = 0

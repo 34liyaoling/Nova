@@ -306,18 +306,24 @@ export async function executeTool(
             }
           }
           const askId = ++askUserSeq
+          /**
+           * abort 监听器要能摘下来。
+           *
+           * <p>`{ once: true }` 只保证「触发一次后自动移除」——如果用户正常回答了，
+           * 监听器会一直挂在整轮的 signal 上直到回合结束。一轮里提问多次就累积多个，
+           * 且每次 abort 都要逐个跑一遍（都是空操作，纯浪费）。回答完成即摘除。</p>
+           */
+          let onAbort: (() => void) | undefined
           const answer = await new Promise<AskUserAnswer | null>((resolve) => {
             askUserWaiters.set(askId, resolve)
             // 用户点停止：按「未回答」结束，不提交结果（提交也只会撞 400）。
-            signal?.addEventListener(
-              'abort',
-              () => {
-                if (askUserWaiters.delete(askId)) resolve(null)
-              },
-              { once: true }
-            )
+            onAbort = () => {
+              if (askUserWaiters.delete(askId)) resolve(null)
+            }
+            signal?.addEventListener('abort', onAbort, { once: true })
             askUserListener?.({ id: askId, conversationId, questions })
           })
+          if (onAbort) signal?.removeEventListener('abort', onAbort)
           if (!answer) {
             return { success: false, error: '用户已取消本轮任务，提问未获回答' }
           }

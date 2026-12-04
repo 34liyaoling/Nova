@@ -14,7 +14,8 @@ import { cn } from '@/utils/cn'
 import { useConversationStore, hasLandedAnswer } from '@/stores/conversationStore'
 import {
   useChatStore,
-  useRun,
+  useRunSelector,
+  type ConversationRun,
   type InspectedStep,
   type InspectedStepData,
 } from '@/stores/chatStore'
@@ -53,6 +54,10 @@ import type { Message } from '@shared/types'
 /** 稳定的空数组：选择器里不能用 `?? []` —— 新引用会让订阅每帧都「变了」。 */
 const EMPTY_MESSAGES: Message[] = []
 
+/** 收起态下 steps / toolResults 的兜底值。同样必须是模块级常量，理由同上。 */
+const EMPTY_STEPS: ConversationRun['steps'] = []
+const EMPTY_TOOL_RESULTS: ConversationRun['toolResults'] = {}
+
 
 
 export const PreviewPane: FC = () => {
@@ -79,12 +84,27 @@ export const PreviewPane: FC = () => {
   const previewFile = usePreviewStore((s) => s.previewFile)
   const openDiff = usePreviewStore((s) => s.openDiff)
   const conversationId = currentConversation?.id ?? 0
-  const run = useRun(conversationId)
-  const streamingSteps = run.steps
-  const streamingToolResults = run.toolResults
+  /**
+   * 逐字段订阅运行态。
+   *
+   * <p>这条组件**常驻挂载**（收起时只占 40px 轨道），而它的消费者全在展开态里：
+   * 步骤序列只喂给总览与检视器（都在 `bodyShown` 内）。因此收起时把 steps /
+   * toolResults 换回模块级空值 —— 引用恒定，流式分片就不再把这个组件拖进重渲染。
+   * 展开时引用照常变化，行为与整对象订阅完全一致。</p>
+   */
+  const streamingSteps = useRunSelector(conversationId, (run) =>
+    previewOpen ? run.steps : EMPTY_STEPS
+  )
+  const streamingToolResults = useRunSelector(conversationId, (run) =>
+    previewOpen ? run.toolResults : EMPTY_TOOL_RESULTS
+  )
+  const runStatus = useRunSelector(conversationId, (run) => run.status)
+  const runDoneMessageId = useRunSelector(conversationId, (run) => run.doneMessageId)
+  const runAgentMap = useRunSelector(conversationId, (run) => run.agentMap)
+  const runPlan = useRunSelector(conversationId, (run) => run.plan)
   // 计划进度只用于页签头部的一行数字：`2/5` 比任何图形都更快被读懂。
-  const planCount = run.plan?.length ?? 0
-  const planDone = run.plan?.filter((s) => s.status === 'completed').length ?? 0
+  const planCount = runPlan?.length ?? 0
+  const planDone = runPlan?.filter((s) => s.status === 'completed').length ?? 0
 
   // 注意：空数组兜底不能写进 selector —— 每次返回新引用会让 store 订阅永远「变了」。
   const messages = currentConversation?.messages ?? EMPTY_MESSAGES
@@ -93,13 +113,13 @@ export const PreviewPane: FC = () => {
   // 状态停在 `done` 也算 —— 但只在落库副本还没进列表时才算：消息列表已改成「落库即接管」，
   // 这边必须跟着同一判据，否则正文是持久化回合、产物卡片却按流式序号定位，点下去会错位。
   const persistedAnswerReady = useMemo(
-    () => run.status === 'done' && hasLandedAnswer(messages, run.doneMessageId),
-    [run.status, messages, run.doneMessageId]
+    () => runStatus === 'done' && hasLandedAnswer(messages, runDoneMessageId),
+    [runStatus, messages, runDoneMessageId]
   )
   const liveTurn = useMemo(() => {
-    if (run.status === 'idle' || persistedAnswerReady) return null
+    if (runStatus === 'idle' || persistedAnswerReady) return null
     return { steps: buildStreamingSteps(streamingSteps, streamingToolResults) }
-  }, [run.status, streamingSteps, streamingToolResults, persistedAnswerReady])
+  }, [runStatus, streamingSteps, streamingToolResults, persistedAnswerReady])
 
   // 子代理索引提到这里（原本只在 ArtifactSummary 内部）：
   // `resolved` 也要用它把步骤序列解析成与卡片序号**同一套**的形状。
@@ -110,8 +130,8 @@ export const PreviewPane: FC = () => {
   const toolCallIndex = useMemo(() => buildToolCallIndex(subAgentRuns), [subAgentRuns])
   // 正在跑的回合：骨架要等回合结束才落库，流式期间的节点只存在于运行时 agentMap。
   const agentMap = useMemo(
-    () => ({ ...replayAgentMap, ...run.agentMap }),
-    [replayAgentMap, run.agentMap]
+    () => ({ ...replayAgentMap, ...runAgentMap }),
+    [replayAgentMap, runAgentMap]
   )
 
   // 产物索引在这里推导一次：总览的搜索（按文件路径找）与底部读数都取这份。
@@ -391,7 +411,7 @@ export const PreviewPane: FC = () => {
             <PreviewHub
               conversationId={conversationId}
               artifacts={artifacts}
-              plan={run.plan}
+              plan={runPlan}
               fileChanges={fileChanges}
               onOpenPlan={openPlan}
               onOpenDiff={() => openDiff(fileChanges ?? undefined, undefined)}

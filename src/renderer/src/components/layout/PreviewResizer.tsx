@@ -63,20 +63,43 @@ export function PreviewResizer() {
         Math.max(PANE_MIN_WIDTH, paneMax)
       )
 
+    // 捕获指针：后续 move/up 即使发生在窗口之外，也仍然派发给分隔条。
+    const divider = event.currentTarget
+    const pointerId = event.pointerId
+    try {
+      divider.setPointerCapture(pointerId)
+    } catch {
+      // 指针已失效（例如按下期间设备被拔掉）：不捕获也能靠 window 监听工作。
+    }
+
     const handleMove = (ev: PointerEvent): void => {
       // 鼠标左移 dx 为负 → 右栏变宽。
       const next = startWidth - (ev.clientX - startX)
       setPreviewWidth(clampWidth(Math.round(next)))
     }
-    const handleUp = (): void => {
+    /**
+     * 收尾必须做三件事：清状态、摘监听、释放指针捕获。
+     *
+     * <p>只挂 `pointerup` 是不够的：拖到窗口外再松手时，`pointerup` 可能根本
+     * 送不到 window —— 监听器与 `previewResizing` 就一起残留，面板继续跟着鼠标
+     * 走，直到下一次点击。指针捕获让「按下之后的所有指针事件」都回到这条分隔条，
+     * `pointercancel`（触控板手势、系统抢占）再兜一层。</p>
+     */
+    const handleUp = (ev?: PointerEvent): void => {
+      if (ev && ev.pointerId !== pointerId) return
       setPreviewResizing(false)
       window.removeEventListener('pointermove', handleMove)
       window.removeEventListener('pointerup', handleUp)
+      window.removeEventListener('pointercancel', handleUp)
+      if (divider.hasPointerCapture(pointerId)) {
+        divider.releasePointerCapture(pointerId)
+      }
     }
 
     setPreviewResizing(true)
     window.addEventListener('pointermove', handleMove)
     window.addEventListener('pointerup', handleUp)
+    window.addEventListener('pointercancel', handleUp)
   }
 
   // 面板关闭时没有可拖拽的对象（右栏整块不渲染）。
