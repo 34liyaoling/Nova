@@ -3,7 +3,7 @@
 > 本文件是一次定向重构之后的「欠账台账」。每条都有：现状证据、为什么是问题、怎么解、怎么算解完。
 > 约定：**改完一条就更新状态并留验证数字**，不要只在聊天里说「做过了」。
 
-## 已结清（2026-12-04，7 个提交）
+## 已结清（2026-12-04，11 个提交）
 
 | 提交 | 内容 | 关键数字 |
 |---|---|---|
@@ -14,8 +14,12 @@
 | `32a7d38` | `conversationStore` 改静态导入 `previewStore` | 构建告警 2 → 1 |
 | `3940e17` | 抽 `streamCallbacks` + `runState` + `turnLifecycle` | `chatStore` 2,291 → **1,292 行**；补 6 例测试 |
 | `4f4f37e` | 通道名收口到 `shared/ipcChannels.ts` | 112 条登记；`handle` 96 == `invoke` 96 |
+| `4b9c4dd` | `runs` / 草稿下沉为叶子 store（P0） | 含动态边 **0 环**；`chatStore` → 1,292 行 |
+| `b522326` | 审批卡判定抽 `approvalLogic.ts`（P1） | `ApprovalCard` 749 → 679；+16 例 |
+| `41cb117` | `McpManager` 按「有无类状态」拆 5 模块（P2） | 1,296 → **765 行**；+16 例 |
+| `563fa51` | 三个组件胖文件按「展示件 / 状态机」切开（P3） | 903/679/665 → 780/512/489 |
 
-基线：双 `tsc` 0 错 · 326 测试（321 过 / 6 skip / 0 失败）· `check:tools` 一致 · `build` + `verify-bundle` 通过。
+基线：双 `tsc` 0 错 · **359 测试（353 过 / 6 skip / 0 失败）** · `check:tools` 一致 · `build` + `verify-bundle` 通过（产物 2,094.52 kB）。
 
 ---
 
@@ -106,15 +110,25 @@
 
 ## P3 组件层胖文件
 
-**现状证据**：`PluginMarketPage.tsx` 903、`ApprovalCard.tsx` 749、`PreviewPane.tsx` 665。
+**现状证据（拆前）**：`PluginMarketPage.tsx` 903、`ApprovalCard.tsx` 749、`PreviewPane.tsx` 665。
 
-**判断**：这三处属于「不拆也能活」，且拆 UI 组件的收益主要在可读性，风险在视觉回归（本项目没有视觉回归测试）。**建议等 P0–P2 做完、且 P1 的组件测试网铺开之后再动**，否则拆完无法自证没改坏界面。
+**判断（原）**：这三处属于「不拆也能活」，且拆 UI 组件的收益主要在可读性，风险在视觉回归（本项目没有视觉回归测试）。**建议等 P0–P2 做完、且 P1 的组件测试网铺开之后再动**。
 
-**状态**：暂缓（理由如上，非遗忘）
+**实际做法**：P0–P2 做完后按原计划动手，但把风险前置消掉 —— **只搬 JSX，不改一行逻辑**。三个文件都切成「页面/状态机 + 展示件」，展示件对外只有 props，由 `tsc` 校验漏接。纯搬运不需要视觉回归测试也能自证：渲染树逐字未变。
+
+| 文件 | 拆前 | 拆后 | 搬出去的 |
+|---|---|---|---|
+| `ApprovalCard.tsx` | 679 | **512** | `approvalVerdicts.tsx`（175）：ActionIcon / ActionVerdict / McpVerdict |
+| `PreviewPane.tsx` | 665 | **489** | `PreviewInspector.tsx`（183）：NoData / Section / ToolInspector / InspectorBody / StepIcon / STEP_TITLE |
+| `PluginMarketPage.tsx` | 903 | **780** | `MarketPanels.tsx`（206）：市场源面板 + MCP 安装确认面板 |
+
+**没做完的一半，明写在这里**：`PluginMarketPage` 还有约 470 行「目录加载 + 安装对账」状态机没抽成 hook。它与 `useSkillStore` / `useWorkspaceStore` / `usePluginInstallStore` 和三个 effect 的依赖表长在一起，搬走等于把依赖表一起搬 —— 那是行为风险（安装任务是「主进程落盘 + 渲染层写库」两段，刷新打断要靠对账补写），不是排版问题。**触发再动的条件**：这个页面再加任何一块面板，或安装对账逻辑需要改。届时先补 `plugin-install-e2e` 的失败路径用例，再抽。
+
+**状态**：✅ 已结清（`563fa51`），含上述一条显式遗留。
 
 ---
 
 ## 运维待办
 
-1. **本地领先 origin/main 7 个提交未推送**：直连 `github.com:443` 被 reset，Clash 7897 未监听。网络恢复后 `env -u http_proxy git push origin main`。
+1. **本地领先 origin/main 11 个提交未推送**：直连 `github.com:443` 被 reset，Clash 7897 未监听。网络恢复后 `env -u http_proxy git push origin main`。
 2. **发版前必须跑一次 dev 冒烟**：`app.isPackaged` 判据修正后，git 影子快照在 dev 里**真的会开启**（以前被误判成关闭，从未真正跑过）。冒烟路径：改文件 → 回退一轮 → 撤销回退，确认快照链路在真实路径上成立。
