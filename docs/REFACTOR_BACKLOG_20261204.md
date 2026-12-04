@@ -130,5 +130,5 @@
 
 ## 运维待办
 
-1. **本地领先 origin/main 11 个提交未推送**：直连 `github.com:443` 被 reset，Clash 7897 未监听。网络恢复后 `env -u http_proxy git push origin main`。
+1. ~~**本地领先 origin/main 11 个提交未推送**~~ ✅ 2026-12-04 已推：`4a6ffe1..60e3d67`（`env -u http_proxy git push origin main` 一次成功，直连 `github.com:443` 恢复）。
 2. **发版前必须跑一次 dev 冒烟**：`app.isPackaged` 判据修正后，git 影子快照在 dev 里**真的会开启**（以前被误判成关闭，从未真正跑过）。冒烟路径：改文件 → 回退一轮 → 撤销回退，确认快照链路在真实路径上成立。
