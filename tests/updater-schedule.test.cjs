@@ -60,10 +60,12 @@ function harness({ withFeed = false } = {}) {
   }
 
   const app = {
-    isPackaged: true,
     getVersion: () => '1.0.5',
     getPath: () => dir,
-    getAppPath: () => dir
+    // 打包判据现在走 launchMode.isPackagedBuild（看 appPath 是否落在 app.asar 内），
+    // 不再读 app.isPackaged —— 后者在 Electron 44 的未打包运行时也返回 true。
+    // 这里给 asar 路径，等价于「本次运行为打包版」，更新流程才会启用。
+    getAppPath: () => path.join(dir, 'resources', 'app.asar')
   }
 
   const mod = load('src/main/updater.ts', {

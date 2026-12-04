@@ -17,7 +17,9 @@ const { load } = require('./helpers/load-ts.cjs')
 test('turn snapshots restore files back and forward, and detect conflicts', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-snap-'))
   const snap = load('src/main/ipc/fileTurnSnapshots.ts', {
-    electron: { app: { getPath: () => tmp }, ipcMain: { handle: () => {} } },
+    // appPath 取非 asar 路径 → launchMode.isPackagedBuild = false（等价于此前
+    // app.isPackaged 缺省的假值），git 影子快照保持开启，与拆分前一致。
+    electron: { app: { getPath: () => tmp, getAppPath: () => tmp }, ipcMain: { handle: () => {} } },
     // 本用例只验证逐文件清单路径：git 影子仓库用空壳占位（接线由 git-snapshot-wiring 覆盖）
     '../git/gitSnapshotStore': { GitSnapshotStore: class {} },
     'node:crypto': require('node:crypto'),

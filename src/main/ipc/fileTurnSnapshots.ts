@@ -13,6 +13,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { GitSnapshotStore, type GitNumstatChange } from '../git/gitSnapshotStore'
+import { launchMode } from '../runtime/launchMode'
 
 /**
  * 按「轮」归档的文件快照（只在用户本机）。
@@ -120,8 +121,14 @@ const turnBytes = new Map<string, number>()
 // 逐文件清单只认内置文件工具；影子仓库用 `add -A` 收录整棵工作区（尊重 .gitignore），
 // 二进制按字节存。两者并存：有 git 记录走 git，没有则回落到逐文件清单。
 
-/** 开发期默认开启；打包版等真机验证后再打开（环境变量可强制开启）。 */
-const GIT_SNAPSHOTS_ENABLED = !app.isPackaged || process.env.NOVA_GIT_SNAPSHOTS === '1'
+/**
+ * 开发期默认开启；打包版等真机验证后再打开（环境变量可强制开启）。
+ *
+ * <p>判据必须走 launchMode.isPackagedBuild，不能用 app.isPackaged —— 后者在未打包
+ * 运行时也返回 true，会把 dev 判成打包版，让「开发期默认开启」静默变成恒关
+ * （这条影子快照因此在 dev 里一直没被真正跑过）。</p>
+ */
+const GIT_SNAPSHOTS_ENABLED = !launchMode.isPackagedBuild || process.env.NOVA_GIT_SNAPSHOTS === '1'
 
 interface GitTurnRecord {
   root: string

@@ -11,6 +11,7 @@ import {
   type UpdateStatus
 } from '../shared/update'
 import { UPDATE_CHANNELS } from './ipc/updaterHandlers'
+import { launchMode } from './runtime/launchMode'
 import { UPDATE_POLICY_PUBLIC_KEY } from './updatePolicyPublicKey'
 import { verifyArtifactSignature, type ArtifactVerifyResult } from './updateArtifactSignature'
 
@@ -53,7 +54,14 @@ type CheckSource = 'auto' | 'manual'
  * （默认 http://127.0.0.1:8787 本地静态服务）。不设该变量 = dev 完全不启用更新。
  */
 const DEV_UPDATE_ENABLED = process.env['NOVA_DEV_UPDATE'] === '1'
-const canUpdate = (): boolean => app.isPackaged || DEV_UPDATE_ENABLED
+/**
+ * 是否允许跑更新流程。
+ *
+ * <p>打包判据走 launchMode.isPackagedBuild，不用 app.isPackaged —— 后者在未打包
+ * 运行时也返回 true，会让 dev 也走进更新流程，接着又因为读不到
+ * `resources/app-update.yml` 把 ENOENT 抛到设置页（就是下面那段注释里说的红字）。</p>
+ */
+const canUpdate = (): boolean => launchMode.isPackagedBuild || DEV_UPDATE_ENABLED
 
 interface UpdatePrefs {
   /** 「忽略此版本」的版本号（仅可选更新可忽略；强制更新不受其影响）。 */
@@ -153,7 +161,7 @@ function currentStatus(): UpdateStatus {
  */
 function resolveUpdateBaseUrl(): string | null {
   const candidates: string[] = []
-  if (DEV_UPDATE_ENABLED && !app.isPackaged) {
+  if (DEV_UPDATE_ENABLED && !launchMode.isPackagedBuild) {
     candidates.push(join(app.getAppPath(), 'dev-app-update.yml'))
   }
   candidates.push(join(process.resourcesPath, 'app-update.yml'))
@@ -523,7 +531,7 @@ export function initUpdater(): void {
     console.info('[updater] 未打包环境，自动更新未启用（dev 联调设 NOVA_DEV_UPDATE=1）')
     return
   }
-  if (DEV_UPDATE_ENABLED && !app.isPackaged) {
+  if (DEV_UPDATE_ENABLED && !launchMode.isPackagedBuild) {
     autoUpdater.forceDevUpdateConfig = true
     console.info('[updater] dev 联调模式：清单来自 dev-app-update.yml')
   }
@@ -533,7 +541,7 @@ export function initUpdater(): void {
   //（用户看到的就是那条红字）。打包态保持 electron-updater 默认路径不变 ——
   // 安装包里 app-update.yml 由 electron-builder 生成，缺失属于打包错误，
   // 不应由这里静默吞掉。
-  if (!app.isPackaged) {
+  if (!launchMode.isPackagedBuild) {
     const devConfig = join(app.getAppPath(), 'dev-app-update.yml')
     if (!existsSync(devConfig)) {
       console.warn('[updater] 未找到 dev-app-update.yml，dev 自动更新停用:', devConfig)

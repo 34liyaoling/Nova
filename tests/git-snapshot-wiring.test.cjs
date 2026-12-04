@@ -50,7 +50,12 @@ function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-git-wire-'))
   createdStores.length = 0
   const snap = load('src/main/ipc/fileTurnSnapshots.ts', {
-    electron: { app: { getPath: () => tmp, isPackaged: false }, ipcMain: { handle: () => {} } },
+    // getAppPath 取非 asar 路径 ⇒ launchMode.isPackagedBuild = false ⇒ 影子快照开启。
+    // 不再给 app.isPackaged：那条判据在 Electron 44 下不可信，已全项目替换。
+    electron: {
+      app: { getPath: () => tmp, getAppPath: () => tmp },
+      ipcMain: { handle: () => {} }
+    },
     '../git/gitSnapshotStore': { GitSnapshotStore: FakeGitStore },
     'node:crypto': require('node:crypto'),
     'node:fs': require('node:fs'),
