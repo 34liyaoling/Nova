@@ -16,6 +16,29 @@ const { load } = require('./helpers/load-ts.cjs')
 const fileRules = load('src/main/sandbox/fileRules.ts', { os: require('node:os'), path })
 
 /**
+ * 拆分后的依赖链用**真实实现**加载：作用域解析、路径判定、命令扫描都是纯逻辑，
+ * mock 掉等于没测。只有档位（policy）与确认框（confirm）需要注入，
+ * 因为本用例要「控制问了几次、答了什么」。
+ */
+const scopeMod = load('src/main/workspace/scope.ts', {
+  fs,
+  'fs/promises': fs.promises,
+  electron: { app: { getPath: () => path.join(os.tmpdir(), 'nova-auth-test') } },
+  path
+})
+const scanMod = load('src/main/sandbox/scan.ts', {
+  'fs/promises': fs.promises,
+  os,
+  path,
+  '../workspace/scope': scopeMod
+})
+const scopeCheckMod = load('src/main/sandbox/scopeCheck.ts', {
+  'fs/promises': fs.promises,
+  path,
+  '../workspace/scope': scopeMod
+})
+
+/**
  * @param {object} [opts]
  * @param {'strict'|'danger-only'|'never'} [opts.approval] 审批强度，默认 danger-only
  * @param {object} [opts.fileRules] 覆盖文件规则模块（用于构造 deny 场景）
@@ -27,11 +50,15 @@ function harness(opts = {}) {
   let approval = opts.approval ?? 'danger-only'
   const grants = []
   const mod = load(
-    'src/main/ipc/fileHandlers.ts',
+    'src/main/sandbox/authorize.ts',
     {
       'fs/promises': fs.promises,
       fs,
-      electron: { app: { getPath: () => path.join(os.tmpdir(), 'nova-auth-test') } },
+      electron: {
+        app: { getPath: () => path.join(os.tmpdir(), 'nova-auth-test') },
+        BrowserWindow: { fromWebContents: () => null },
+        dialog: {}
+      },
       path,
       os,
       crypto: require('node:crypto'),
@@ -66,7 +93,7 @@ function harness(opts = {}) {
         isSafeCommandVerb: () => true
       },
       // 关键：**没有任何授权** —— 复现用户的环境
-      '../sandbox/policy': {
+      './policy': {
         getFileAccess: () => fileAccess,
         getApprovalPolicy: () => approval,
         getLegacyPermission: () => 'standard',
@@ -93,7 +120,7 @@ function harness(opts = {}) {
         removeDecision: () => false,
         setMcpServerTrusted: () => false
       },
-      '../sandbox/confirm': {
+      './confirm': {
         askConfirm: async (_wc, payload) => {
           asked.push(payload)
           return { approved, expired: false }
@@ -102,7 +129,10 @@ function harness(opts = {}) {
         registerSandboxConfirmIpc: () => {},
         cancelConfirmsFor: () => {}
       },
-      '../sandbox/fileRules': opts.fileRules ?? fileRules,
+      './fileRules': opts.fileRules ?? fileRules,
+      './scopeCheck': scopeCheckMod,
+      './scan': scanMod,
+      '../workspace/scope': scopeMod,
       '../sandbox/actionProfile': {
         actionKeyOf: () => 'k',
         commandVerbOf: () => null,

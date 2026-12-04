@@ -10,35 +10,10 @@ const { load } = require('./helpers/load-ts.cjs')
  * 后端 `run_command` 走长窗口（620s），所以这里不需要再留「比后端短」的余量。
  * 同时锁住 get_task_output 的 waitMs 边界（默认 60s、最长 600s，越界钳制不报错）。</p>
  *
- * fileHandlers 依赖面很大，本用例只调用纯函数，因此所有依赖都按空实现注入。
+ * 上限换算已从 fileHandlers 抽到 `tools/limits.ts`（纯函数、零依赖），
+ * 因此这里直接加载该模块，不再需要为一个纯函数搭 20 个空实现。
  */
-const { clampCommandTimeout, clampTaskWait } = load('src/main/ipc/fileHandlers.ts', {
-  'fs/promises': {},
-  fs: {},
-  electron: {},
-  path: require('node:path'),
-  os: require('node:os'),
-  crypto: require('node:crypto'),
-  './fileTurnSnapshots': {},
-  './fileChangeUtils': {},
-  '../../shared/lineDiff': {},
-  '../../shared/codeLanguage': {},
-  '../runtimes/env': {},
-  '../runtimes/commandHint': {},
-  '../runtimes/install': {},
-  '../runtimes/layout': {},
-  '../runtimes/prefs': {},
-  '../runtimes/envBlock': {},
-  '../runtimes/probe': {},
-  child_process: {},
-  '../../shared/types': {},
-  '../sandbox/policy': {},
-  '../sandbox/confirm': {},
-  // 审批统一化：本用例只测超时纯函数，画像与登记表按空实现注入即可。
-  '../sandbox/fileRules': { matchFileRule: () => null },
-  '../sandbox/actionProfile': {},
-  '../sandbox/approvalRegistry': {}
-})
+const { clampCommandTimeout, clampTaskWait } = load('src/main/tools/limits.ts', {})
 
 test('未传超时 → 默认 120000（到时转后台，不杀进程）', () => {
   assert.equal(clampCommandTimeout(), 120_000)

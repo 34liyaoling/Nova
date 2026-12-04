@@ -11,93 +11,26 @@ const { load } = require('./helpers/load-ts.cjs')
 
 const fileRules = load('src/main/sandbox/fileRules.ts', { os, path })
 
-const mod = load(
-  'src/main/ipc/fileHandlers.ts',
-  {
-    'fs/promises': fs.promises,
-    fs,
-    electron: { app: { getPath: () => path.join(os.tmpdir(), 'nova-cmdrule') } },
-    path,
-    os,
-    crypto: require('node:crypto'),
-    './fileTurnSnapshots': {
-      recordTurnSnapshot: () => {},
-      registerFileTurnSnapshotHandlers: () => {},
-      setTurnCommitListener: () => {},
-      setTurnRootResolver: () => {}
-    },
-    './fileChangeUtils': { isTrackableStatus: () => false, parsePorcelainZ: () => [] },
-    '../../shared/lineDiff': { countDiffLines: () => ({ additions: 0, deletions: 0 }) },
-    '../../shared/codeLanguage': { languageForPath: () => 'text' },
-    '../runtimes/env': { buildCommandEnv: () => ({}) },
-    '../runtimes/commandHint': { detectRuntimeHint: () => null },
-    '../runtimes/install': { installPython: async () => ({ ok: false }) },
-    '../runtimes/layout': {
-      runtimesRoot: () => 'D://rt',
-      defaultRuntimesRoot: () => 'D://rt',
-      invalidateRuntimesRoot: () => {},
-      ensureRuntimesRoot: () => {}
-    },
-    '../runtimes/prefs': {
-      loadRuntimePrefs: () => ({ rootDir: null, overrides: {} }),
-      updateRuntimePrefs: () => ({ rootDir: null, overrides: {} })
-    },
-    '../runtimes/envBlock': { getEnvBlock: () => ({ text: '', hash: '' }) },
-    '../runtimes/probe': { probeAll: () => ({}), invalidateProbe: () => {} },
-    child_process: { exec: () => {}, execFile: () => {}, spawn: () => {} },
-    '../../shared/types': {
-      COMMAND_DENIED_PREFIX: '命令被拒绝',
-      RULE_IMMUNE_TOOLS: ['run_command', 'delete_file'],
-      isSafeCommandVerb: () => true
-    },
-    '../sandbox/policy': {
-      getFileAccess: () => 'write',
-      getApprovalPolicy: () => 'danger-only',
-      getLegacyPermission: () => 'standard',
-      setLegacyPermission: () => {},
-      setMode: () => ({}),
-      getConfirmTimeoutSec: () => 120,
-      setConfirmTimeoutSec: () => 120,
-      getStatus: () => ({}),
-      loadSandboxPolicy: () => {},
-      hasGrant: () => false,
-      addGrant: () => [],
-      listGrants: () => [],
-      revokeGrant: () => [],
-      revokeAllGrants: () => [],
-      listRules: () => [],
-      upsertRule: () => [],
-      removeRule: () => [],
-      clearRules: () => [],
-      splitLegacyPermission: () => ({ fileAccess: 'write', approvalPolicy: 'danger-only' }),
-      addTargetDecision: () => {},
-      targetDecisionOf: () => null,
-      clearSessionDecisions: () => {},
-      listDecisions: () => [],
-      removeDecision: () => false,
-      setMcpServerTrusted: () => false
-    },
-    '../sandbox/confirm': {
-      askConfirm: async () => ({ approved: true, expired: false }),
-      newConfirmId: () => 'c',
-      registerSandboxConfirmIpc: () => {},
-      cancelConfirmsFor: () => {}
-    },
-    '../sandbox/actionProfile': {
-      actionKeyOf: () => 'k',
-      commandVerbOf: () => null,
-      isIrreversibleCommand: () => false
-    },
-    '../sandbox/approvalRegistry': {
-      issueActionProfile: () => {},
-      issuedProfileOf: () => null,
-      registerApproval: () => false,
-      takeApproval: () => null
-    },
-    '../sandbox/fileRules': fileRules
-  },
-  {}
-)
+// 规则扫描已从 fileHandlers 抽成独立模块（sandbox/ruleScan），只依赖分词层与
+// 文件规则。分词层与作用域模块用真实实现 —— 它们本身就是被测语义的一部分。
+const scopeMod = load('src/main/workspace/scope.ts', {
+  fs,
+  'fs/promises': fs.promises,
+  electron: { app: { getPath: () => path.join(os.tmpdir(), 'nova-cmdrule') } },
+  path
+})
+const scanMod = load('src/main/sandbox/scan.ts', {
+  'fs/promises': fs.promises,
+  os,
+  path,
+  '../workspace/scope': scopeMod
+})
+const mod = load('src/main/sandbox/ruleScan.ts', {
+  os,
+  path,
+  './fileRules': fileRules,
+  './scan': scanMod
+})
 
 const scan = (cmd, cwd = 'D://proj') => mod.findRulePathsInCommand(cmd, cwd)
 
