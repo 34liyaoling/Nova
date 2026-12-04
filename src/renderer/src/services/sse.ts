@@ -84,8 +84,12 @@ function isAbortError(err: unknown): boolean {
 
 /**
  * Route a parsed SSEEvent to the appropriate callback.
+ *
+ * <p>导出是为了能被单测直接驱动（`tests/sse-event-routing.test.cjs`）：
+ * 这里决定「哪种事件进哪个回调」，是本机工具执行、审批弹窗、压缩提示的共同入口，
+ * 一旦某个 case 写错，界面表现为「某个功能静默失效」—— 最难从现象反推的一类问题。</p>
  */
-function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
+export function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
   switch (event.type) {
     case 'content':
       // scoped content（带 agentPath）→ 子代理正文；否则 → 主管正文
@@ -167,7 +171,11 @@ function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
 /**
  * Process a single SSE data line: strip the `data:` prefix and parse JSON.
  */
-function processSSELine(line: string, callbacks: SSECallbacks): void {
+/**
+ * 解析一行 SSE 文本并分发。非 `data:` 行、空行、`[DONE]` 与畸形 JSON 一律静默跳过 ——
+ * 「跳过」而不是「抛错」是刻意设计：半包 JSON 在网络抖动时必然出现，抛错会中断整条流。
+ */
+export function processSSELine(line: string, callbacks: SSECallbacks): void {
   const trimmed = line.trim()
   if (!trimmed || !trimmed.startsWith('data:')) return
 

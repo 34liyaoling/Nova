@@ -1,4 +1,5 @@
 import { useChatStore } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { usePreviewPaneWidth } from '@/hooks/usePreviewPaneWidth'
 import { cn } from '@/utils/cn'
@@ -27,7 +28,7 @@ const TRAFFIC_LIGHT_GUTTER = 'pl-[80px] pr-3'
 export function TopBar() {
   // 右栏宽度直接共用唯一口径（含拖拽自定义值），顶栏右侧占位格与右栏边界
   // 永远对齐——旧写法写死 340px，diff 加宽时本就对不齐。
-  const previewResizing = useChatStore((s) => s.previewResizing)
+  const previewResizing = usePreviewStore((s) => s.previewResizing)
   const previewPaneWidth = usePreviewPaneWidth()
   // 左栏折叠态：左格宽度需随之联动（展开对齐侧栏 250px，折叠收缩为内容宽度）。
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed)

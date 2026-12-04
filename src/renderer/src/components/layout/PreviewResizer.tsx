@@ -1,5 +1,6 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { useChatStore } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 
 /** 右栏拖拽最小宽度；再窄检视器/diff 都没法读。 */
 const PANE_MIN_WIDTH = 300
@@ -19,10 +20,10 @@ const CHAT_MIN_WIDTH = 420
  * 宽度换算靠这两个兄弟节点，不依赖标签选择器（侧栏根节点同样是 <aside>）。
  */
 export function PreviewResizer() {
-  const previewOpen = useChatStore((s) => s.previewOpen)
-  const resizing = useChatStore((s) => s.previewResizing)
-  const setPreviewWidth = useChatStore((s) => s.setPreviewWidth)
-  const setPreviewResizing = useChatStore((s) => s.setPreviewResizing)
+  const previewOpen = usePreviewStore((s) => s.previewOpen)
+  const resizing = usePreviewStore((s) => s.previewResizing)
+  const setPreviewWidth = usePreviewStore((s) => s.setPreviewWidth)
+  const setPreviewResizing = usePreviewStore((s) => s.setPreviewResizing)
   const anchorRef = useRef<HTMLDivElement>(null)
 
   // 拖拽期间锁全局光标并禁止文本选择：鼠标快速移出命中条时手感也不丢。

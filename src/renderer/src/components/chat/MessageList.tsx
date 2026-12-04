@@ -13,6 +13,7 @@ import { cn } from '@/utils/cn'
 import { groupRunsByTurn } from '@/utils/subAgentRuns'
 import { useConversationStore, hasLandedAnswer } from '@/stores/conversationStore'
 import { useChatStore, useRun } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 import { Spinner } from '@/components/ui'
 import { MessageBubble, AgentRunBubble } from './MessageBubble'
 import { StreamingMessage } from './StreamingMessage'
@@ -52,11 +53,11 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
   const openTurnDiff = useConversationStore((s) => s.openTurnDiff)
   // 子代理骨架（回放用）：随会话加载，任务结束时刷新
   const subAgentRuns = useConversationStore((s) => s.subAgentRuns)
-  const openDiff = useChatStore((s) => s.openDiff)
+  const openDiff = usePreviewStore((s) => s.openDiff)
   // 右栏是否正显示本次变更 —— 用于把汇总卡标成「已展开」。
-  const previewOpen = useChatStore((s) => s.previewOpen)
-  const previewView = useChatStore((s) => s.previewView)
-  const diffTurnKey = useChatStore((s) => s.diffTurnKey)
+  const previewOpen = usePreviewStore((s) => s.previewOpen)
+  const previewView = usePreviewStore((s) => s.previewView)
+  const diffTurnKey = usePreviewStore((s) => s.diffTurnKey)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -267,7 +268,7 @@ export const MessageList: FC<MessageListProps> = ({ conversationId }) => {
 
   // 切换会话只清「视图态」（右栏选中项 + 滚动标志）：运行态已按会话隔离，
   // 不能再像以前那样 resetStreaming —— 那会把后台仍在跑的那一轮整个清掉。
-  const clearInspectedStep = useChatStore((s) => s.clearInspectedStep)
+  const clearInspectedStep = usePreviewStore((s) => s.clearInspectedStep)
   useEffect(() => {
     clearInspectedStep()
     setHasNewWhileAway(false)

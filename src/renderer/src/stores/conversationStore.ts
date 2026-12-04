@@ -631,8 +631,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     // undefined —— 运行时报 "Cannot read properties of undefined (reading 'getState')"。
     // 这个坑只在打包产物里出现（dev 的原生 ESM 一切正常），1.0.7 因此整条发送链路挂掉。
     // 拆成两行后，编译结果就是把真实模块命名空间解构出来（与下面几处动态 import 一致）。
-    const { useChatStore } = await import('@/stores/chatStore')
-    const { openDiff } = useChatStore.getState()
+    const { usePreviewStore } = await import('@/stores/previewStore')
+    const { openDiff } = usePreviewStore.getState()
     const turnKey =
       userMessageId != null ? `m:${userMessageId}` : legacyTurn != null ? `t:${legacyTurn}` : null
     try {
@@ -666,8 +666,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     // 右栏归位：否则新一轮跑完，右栏还停在上轮 diff，且高亮按 id 也对不上。
     // 同 openTurnDiff：必须两步拿，不能把 `.getState()` 挂在动态 import 的 `.then` 上
     //（生产构建会错位成 undefined，直接打断 sendMessage 的第 0c 步）。
-    const { useChatStore } = await import('@/stores/chatStore')
-    const { closeDiff } = useChatStore.getState()
+    const { usePreviewStore } = await import('@/stores/previewStore')
+    const { closeDiff } = usePreviewStore.getState()
     closeDiff()
     if (!window.nova?.isElectron) return
     try {
@@ -785,7 +785,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
     // 右栏 diff 指向的可能是刚被撤销的那一轮：先归位，避免继续展示幽灵 diff
-    useChatStore.getState().closeDiff()
+    const { usePreviewStore } = await import('@/stores/previewStore')
+    usePreviewStore.getState().closeDiff()
 
     // 仅文件范围对话未变，回填提问反而制造重复；只有对话被撤销时才回填。
     if (scope !== 'files' && res.userMessageContent) {
@@ -833,7 +834,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const res = await apiUndoRollback(conversationId, rollbackId, discardAfter)
     const { useChatStore } = await import('@/stores/chatStore')
     useChatStore.getState().resetRun(conversationId)
-    useChatStore.getState().closeDiff()
+    const { usePreviewStore } = await import('@/stores/previewStore')
+    usePreviewStore.getState().closeDiff()
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)
     // 消息回来了，对应轮的卡片也要回来；主进程的记录在回退时已剪枝，

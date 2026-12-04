@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'reac
 import { AlertTriangle, Bot, Check, Copy, Cpu, Loader2, Play, Plus, Sparkles } from 'lucide-react'
 import { ERROR_CODE_CONTEXT_OVERFLOW } from '@shared/types'
 import { useChatStore, useRun, type StreamingStatus } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { showToast } from '@/components/ui'
 import { IconWallet } from '@/components/icons/NovaIcons'
@@ -153,8 +154,8 @@ export const StreamingMessage: FC<StreamingMessageProps> = ({ conversationId }) 
 
   // 右栏检视器：流式回合的键固定为 'live'。选中项存的是序号，这里每帧按同一套
   // 规则重解析，所以检视中的思考会继续长、正在跑的工具会把结果补进右栏。
-  const inspectedStep = useChatStore((s) => s.inspectedStep)
-  const inspectStep = useChatStore((s) => s.inspectStep)
+  const inspectedStep = usePreviewStore((s) => s.inspectedStep)
+  const inspectStep = usePreviewStore((s) => s.inspectStep)
   const selectedIndex =
     inspectedStep && inspectedStep.runKey === LIVE_RUN_KEY
       ? inspectedStep.index

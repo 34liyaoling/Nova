@@ -5,6 +5,7 @@ import { Collapse, Modal, showToast, Tooltip } from '@/components/ui'
 import { cn } from '@/utils/cn'
 import type { Message, MessageImage, SubAgentRun } from '@shared/types'
 import { useChatStore } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 import { useConversationStore } from '@/stores/conversationStore'
 import { findRollbackTargetByMessage, type RollbackTarget } from '@/utils/rollback'
 import { buildAgentMapFromRuns, buildToolCallIndex } from '@/utils/subAgentRuns'
@@ -367,8 +368,8 @@ export const AgentRunBubble: FC<AgentRunBubbleProps> = ({
   const interrupted = messages.some((m) => m.status === 'interrupted')
 
   // 右栏检视器：只认属于本回合的选中项，其余回合的选中与我无关。
-  const inspectedStep = useChatStore((s) => s.inspectedStep)
-  const inspectStep = useChatStore((s) => s.inspectStep)
+  const inspectedStep = usePreviewStore((s) => s.inspectedStep)
+  const inspectStep = usePreviewStore((s) => s.inspectStep)
   const selectedIndex =
     inspectedStep && runKey != null && inspectedStep.runKey === runKey
       ? inspectedStep.index

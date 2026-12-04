@@ -1,5 +1,6 @@
 import { useMemo, type FC } from 'react'
 import { useChatStore } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 
 /**
  * 右栏的文件预览（只读）。
@@ -76,7 +77,7 @@ export async function openFilePreviewFromDisk(
       : raw || '读取失败'
     return { ok: false, error: friendly }
   }
-  useChatStore.getState().openFilePreview({
+  usePreviewStore.getState().openFilePreview({
     path: relativePath,
     content: res.data ?? '',
     truncated: (res.data ?? '').split('\n').length >= 2000,

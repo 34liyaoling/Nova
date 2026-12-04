@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FC, type ReactNode, type TransitionEvent as ReactTransitionEvent } from 'react'
+import { usePreviewStore } from '@/stores/previewStore'
 import {
   Bot,
   Brain,
@@ -236,22 +237,22 @@ export const PreviewPane: FC = () => {
    * 右栏展示哪一轮的变更：点了历史轮次的卡片就用那一轮的 summary，
    * 否则回落到当前轮（任务刚结束、从变更入口进来的默认视图）。
    */
-  const pickedDiffSummary = useChatStore((s) => s.diffSummary)
+  const pickedDiffSummary = usePreviewStore((s) => s.diffSummary)
   const fileChanges = pickedDiffSummary ?? currentFileChanges
-  const inspectedStep = useChatStore((s) => s.inspectedStep)
-  const inspectStep = useChatStore((s) => s.inspectStep)
-  const previewOpen = useChatStore((s) => s.previewOpen)
-  const previewView = useChatStore((s) => s.previewView)
-  const previewResizing = useChatStore((s) => s.previewResizing)
+  const inspectedStep = usePreviewStore((s) => s.inspectedStep)
+  const inspectStep = usePreviewStore((s) => s.inspectStep)
+  const previewOpen = usePreviewStore((s) => s.previewOpen)
+  const previewView = usePreviewStore((s) => s.previewView)
+  const previewResizing = usePreviewStore((s) => s.previewResizing)
   const paneWidth = usePreviewPaneWidth()
-  const previewExpanded = useChatStore((s) => s.previewExpanded)
-  const setPreviewExpanded = useChatStore((s) => s.setPreviewExpanded)
-  const setPreviewOpen = useChatStore((s) => s.setPreviewOpen)
-  const closeDiff = useChatStore((s) => s.closeDiff)
-  const openHub = useChatStore((s) => s.openHub)
-  const openPlan = useChatStore((s) => s.openPlan)
-  const previewFile = useChatStore((s) => s.previewFile)
-  const openDiff = useChatStore((s) => s.openDiff)
+  const previewExpanded = usePreviewStore((s) => s.previewExpanded)
+  const setPreviewExpanded = usePreviewStore((s) => s.setPreviewExpanded)
+  const setPreviewOpen = usePreviewStore((s) => s.setPreviewOpen)
+  const closeDiff = usePreviewStore((s) => s.closeDiff)
+  const openHub = usePreviewStore((s) => s.openHub)
+  const openPlan = usePreviewStore((s) => s.openPlan)
+  const previewFile = usePreviewStore((s) => s.previewFile)
+  const openDiff = usePreviewStore((s) => s.openDiff)
   const conversationId = currentConversation?.id ?? 0
   const run = useRun(conversationId)
   const streamingSteps = run.steps
@@ -297,7 +298,7 @@ export const PreviewPane: FC = () => {
   // 变更视图的两种范围：本轮（右栏一直在用的口径）/ 全部（跨轮按文件合并）。
   // 切换轮次时回到「本轮」：用户点开某一轮卡片，期待的是那一轮；停在「全部」会像没反应。
   const [diffScope, setDiffScope] = useState<'turn' | 'all'>('turn')
-  const diffTurnKey = useChatStore((s) => s.diffTurnKey)
+  const diffTurnKey = usePreviewStore((s) => s.diffTurnKey)
   useEffect(() => {
     setDiffScope('turn')
   }, [diffTurnKey])

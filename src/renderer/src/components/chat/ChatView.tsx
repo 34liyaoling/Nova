@@ -2,6 +2,7 @@ import { type FC, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, History, ListChecks } from 'lucide-react'
 import { useConversationStore } from '@/stores/conversationStore'
 import { useChatStore, useRun } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 import { Spinner } from '@/components/ui'
 import { parseToolCalls, FILE_PATH_TOOLS } from '@/utils/toolCalls'
 import { MessageList } from './MessageList'
@@ -50,7 +51,7 @@ export const ChatView: FC = () => {
   const isLive = run.status !== 'idle'
   // 有卡片时铺遮罩、拦住输入框：用户必须先处理卡片，不能绕过它继续发消息。
   const overlayOpen = run.pendingAsk !== null || run.pendingApproval !== null
-  const openPlan = useChatStore((s) => s.openPlan)
+  const openPlan = usePreviewStore((s) => s.openPlan)
   // 计划入口只用三个数：总数、完成数、正在进行的那一句「正在…」。
   const planCount = run.plan?.length ?? 0
   const planDone = run.plan?.filter((s) => s.status === 'completed').length ?? 0

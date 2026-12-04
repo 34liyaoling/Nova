@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useChatStore } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 
 /**
  * 右栏宽度的唯一口径 —— PreviewPane 的 <aside> 与 TopBar 右侧占位格都从这里取值，
@@ -30,9 +31,9 @@ function diffDefaultWidth(viewportWidth: number): number {
 }
 
 export function usePreviewPaneWidth(): number {
-  const previewOpen = useChatStore((s) => s.previewOpen)
-  const previewView = useChatStore((s) => s.previewView)
-  const customWidth = useChatStore((s) => s.previewWidth)
+  const previewOpen = usePreviewStore((s) => s.previewOpen)
+  const previewView = usePreviewStore((s) => s.previewView)
+  const customWidth = usePreviewStore((s) => s.previewWidth)
 
   // diff 默认档随窗口宽度变化（44vw）。无自定义偏好时，窗口 resize 要能触发重算。
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)

@@ -15,6 +15,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useSkillStore } from '@/stores/skillStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { useChatStore } from '@/stores/chatStore'
+import { usePreviewStore } from '@/stores/previewStore'
 import { loadMcpTools, getMcpToolDefs } from '@/services/mcp'
 import { getAgentPolicy } from '@/services/policy'
 import { primeRuntimeEnv } from '@/services/runtimeEnv'
@@ -35,8 +36,8 @@ function MainApp(): JSX.Element {
   const marketOpen = useWorkspaceStore((s) => s.marketOpen)
   // 右栏展开（铺满会话主区域）：纯 CSS 布局切换 —— 直接把聊天画布 display:none，
   // 右栏靠 flex-1 吃掉剩余宽度；不测量、不重排 diff。
-  const previewExpanded = useChatStore((s) => s.previewExpanded)
-  const previewOpen = useChatStore((s) => s.previewOpen)
+  const previewExpanded = usePreviewStore((s) => s.previewExpanded)
+  const previewOpen = usePreviewStore((s) => s.previewOpen)
   const paneExpanded = previewExpanded && !marketOpen
 
   // 未登录：不请求后端（避免必然的 401 噪音与错误态），并清掉上一个账号留下的
@@ -241,6 +242,7 @@ function MainApp(): JSX.Element {
       const width = window.innerWidth
       const workspace = useWorkspaceStore.getState()
       const chat = useChatStore.getState()
+      const preview = usePreviewStore.getState()
 
       if (width < SIDEBAR_MIN && !workspace.sidebarCollapsed) {
         workspace.setSidebarCollapsed(true)
@@ -250,11 +252,11 @@ function MainApp(): JSX.Element {
         auto.sidebar = false
       }
 
-      if (width < PREVIEW_MIN && chat.previewOpen && chat.previewView !== 'diff') {
-        chat.setPreviewOpen(false)
+      if (width < PREVIEW_MIN && preview.previewOpen && preview.previewView !== 'diff') {
+        preview.setPreviewOpen(false)
         auto.preview = true
       } else if (width >= PREVIEW_MIN && auto.preview) {
-        chat.setPreviewOpen(true)
+        preview.setPreviewOpen(true)
         auto.preview = false
       }
     }
