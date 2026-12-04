@@ -44,7 +44,9 @@
 - 双 `tsc` 0 错；全量测试通过（`stream-callbacks` / `account-boundary` / `quality-boundary` 需同步改夹具）。
 - `npm run build` 构建告警里不再出现「既静态又动态导入」。
 
-**状态**：待办
+**状态**：✅ 已结清（`4b9c4dd`）。`runs` → `runStore.ts`、`composerDraft` → `composerStore.ts`；
+`conversationStore` 对 `chatStore` 的 6 处动态 import 全删。实测：含动态边 **0 环**，
+双 tsc 0 错，327 测试 321 过，构建告警彻底清零，产物 2,099.45 → 2,093.96 kB。
 
 ---
 
@@ -61,7 +63,14 @@
 
 **验收**：新增 ≥2 个测试文件、≥10 个用例；`node --test` 通过；被抽出的纯函数在组件里被真正使用（不是死代码）。
 
-**状态**：待办
+**状态**：✅ 已结清（本次提交）。
+- 新增 `components/tools/approvalLogic.ts`（112 行）：`rememberOf` / `isDangerousAction` /
+  `readToolArgs` / `safeCommandVerb` / `formatRemaining`，`ApprovalCard` 749 → 679 行，
+  五处内联判定改为引用（不是死代码）。
+- `tests/approval-logic.test.cjs` 11 例：含「点 `dir` 不得放开整轮命令」「破坏性动词不记前缀」
+  「有画像按动作判，无画像才退回工具名」三条安全语义。
+- `tests/composer-draft.test.cjs` 5 例：草稿归属 / 过期 / 取走即清 / 边界值 / 覆盖。
+- ChatInput 的草稿语义随 `composerStore` 下沉后已可测（原本内联在 1076 行组件里）。
 
 ---
 

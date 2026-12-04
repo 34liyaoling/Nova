@@ -8,9 +8,15 @@ import {
   IconStatusError,
 } from '@/components/icons/NovaIcons'
 import { useChatStore, useRun } from '@/stores/chatStore'
-import { DANGEROUS_TOOLS } from '@/utils/constants'
-import { isSafeCommandVerb, RULE_IMMUNE_TOOLS } from '@shared/types'
+import { RULE_IMMUNE_TOOLS } from '@shared/types'
 import type { ActionProfile } from '@shared/types'
+import {
+  formatRemaining,
+  isDangerousAction,
+  readToolArgs,
+  rememberOf,
+  safeCommandVerb
+} from './approvalLogic'
 import { getToolLabel } from './ToolCallCard'
 import { formatToolArguments } from './toolArgs'
 import { cn } from '@/utils/cn'
@@ -23,50 +29,11 @@ export interface ApprovalCardProps {
 // Helpers
 // ──────────────────────────────────────────────────────────────────────────
 
-/** 倒计时文案：分钟级用 mm:ss，最后一分钟更直观。 */
-function formatRemaining(sec: number): string {
-  if (sec < 60) return `${sec} 秒`
-  const m = Math.floor(sec / 60)
-  const s = sec % 60
-  return `${m}:${String(s).padStart(2, '0')}`
-}
 
 /** 按工具名取动作图标（与时间线共用同一套，审批卡上看到的形状 = 时间线上看到的形状）。 */
 function ActionIcon({ toolName }: { toolName?: string }) {
   const Icon = toolActionIcon(toolName)
   return <Icon className="h-4 w-4" />
-}
-
-/**
- * 从参数里解出画像需要的三样东西：命令原文、cwd、以及**完整 args**。
- *
- * <p>为什么要整份 args：MCP 工具的路径藏在 schema 声明的参数里（`path` / `file_path`…），
- * 而且 `mcp__x__call` 的子工具名本身也在 args 里。只传 command 拿不到这些。</p>
- */
-function readToolArgs(raw?: string | Record<string, unknown>): {
-  command: string
-  cwd?: string
-  args: Record<string, unknown>
-} {
-  const empty = { command: '', args: {} as Record<string, unknown> }
-  if (!raw) return empty
-  let obj: Record<string, unknown>
-  if (typeof raw === 'object') {
-    obj = raw
-  } else {
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty
-      obj = parsed as Record<string, unknown>
-    } catch {
-      return empty
-    }
-  }
-  return {
-    command: typeof obj.command === 'string' ? obj.command : '',
-    cwd: typeof obj.cwd === 'string' && obj.cwd.trim() ? obj.cwd : undefined,
-    args: obj
-  }
 }
 
 /**
@@ -222,26 +189,6 @@ function McpVerdict({
   )
 }
 
-/**
- * 「本轮内允许」的记忆范围：命令类收窄到**首词**，其余按工具。
- *
- * <p>用户点的是眼前这一条命令，而 `always` 的语义是"这一轮所有命令都别问" ——
- * 那比他同意的大得多（`dir` 的点击顺带放开了 `git push`）。首词拿不到
- * （解析不出、或是破坏性动词）时降级成一次性：宁可下次再问，也不替他记下
- * 一条自己都说不清的授权。</p>
- */
-function rememberOf(
-  remember: 'always' | undefined,
-  toolName: string | undefined,
-  profile: ActionProfile | null
-): 'always' | `command:${string}` | undefined {
-  if (remember !== 'always') return undefined
-  if (toolName !== 'run_command') return 'always'
-  const verb = profile?.verb
-  if (!verb || !isSafeCommandVerb(verb)) return undefined
-  return `command:${verb}`
-}
-
 // ──────────────────────────────────────────────────────────────────────────
 // 内联授权卡片：随消息流出现在对话末尾，不遮挡内容（Trae 式）
 // ──────────────────────────────────────────────────────────────────────────
@@ -384,11 +331,7 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
    * <p>原来只看 `DANGEROUS_TOOLS` 里有没有 `run_command`，于是每一条命令都顶着红徽章 ——
    * 一枚永远亮着的警示等于没有警示。</p>
    */
-  const isDangerous = profile
-    ? profile.irreversible
-    : toolName
-      ? DANGEROUS_TOOLS.includes(toolName) || toolName.startsWith('mcp__')
-      : false
+  const isDangerous = isDangerousAction(profile, toolName)
 
   const args = useMemo(
     () => formatToolArguments(pendingApproval?.arguments, toolName),
@@ -520,23 +463,10 @@ export function ApprovalCard({ conversationId }: ApprovalCardProps) {
   )
 
   /** run_command 的"不再审核"收窄到命令首词：免疫挡的是工具级放开，挡不住收窄后的前缀。 */
-  const commandVerb = useMemo(() => {
-    const raw = pendingApproval?.arguments
-    if (!raw) return null
-    try {
-      const obj = typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : (raw as Record<string, unknown>)
-      const cmd = typeof obj.command === 'string' ? obj.command.trim() : ''
-      if (!cmd) return null
-      let first = cmd.split(/\s+/)[0]
-      const slash = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\'))
-      if (slash >= 0) first = first.slice(slash + 1)
-      if (first.toLowerCase().endsWith('.exe')) first = first.slice(0, -4)
-      const verb = first.toLowerCase()
-      return isSafeCommandVerb(verb) ? verb : null
-    } catch {
-      return null
-    }
-  }, [pendingApproval?.arguments])
+  const commandVerb = useMemo(
+    () => safeCommandVerb(readToolArgs(pendingApproval?.arguments).command),
+    [pendingApproval?.arguments]
+  )
 
   /** 免疫工具的工具级入口不渲染；run_command 走前缀入口（见下）。 */
   const canAllowForever = Boolean(toolName) && !RULE_IMMUNE_TOOLS.includes(toolName ?? '')
