@@ -100,7 +100,7 @@ test('calls without a conversation id skip the session layer and only hit 30/min
   )
   assert.equal(h.calls.length, 30)
   // undefined / null 不能变成常驻 key。
-  assert.equal(h.manager.sessionCallTimes.size, 0)
+  assert.equal(h.manager.limiter.sessionCallTimes.size, 0)
 })
 
 test('sliding windows reopen after the 60 second window expires', async () => {
@@ -111,6 +111,6 @@ test('sliding windows reopen after the 60 second window expires', async () => {
   h.advance(60_001)
   const afterExpiry = await h.call(1)
   assert.equal(afterExpiry.success, true)
-  assert.equal(h.manager.sessionCallTimes.get('1#svc').length, 1)
-  assert.equal(h.manager.callTimes.get('svc').length, 1)
+  assert.equal(h.manager.limiter.sessionCallTimes.get('1#svc').length, 1)
+  assert.equal(h.manager.limiter.callTimes.get('svc').length, 1)
 })

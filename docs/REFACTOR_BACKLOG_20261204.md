@@ -76,15 +76,31 @@
 
 ## P2 MCP 域是主进程下一个巨石
 
-**现状证据**：`main/mcp/McpManager.ts` **1,296 行**、`main/mcp/McpClient.ts` **902 行**，是当前最大的两个源文件，超过刚拆掉的 `tools/command.ts`（1,208）。
+**现状证据（拆前）**：`main/mcp/McpManager.ts` **1,296 行**、`main/mcp/McpClient.ts` **902 行**，是当前最大的两个源文件，超过刚拆掉的 `tools/command.ts`（1,208）。
 
 **为什么是问题**：连接生命周期（拉起/重启/退避）、工具聚合（listTools 合并命名空间）、租户切换（reload-account）、状态广播（READY）四件事挤在一个类里；改动任一件都要在 1,200 行里找边界。已有 9 个 MCP 测试（`mcp-lifecycle` / `mcp-restart-recovery` / `mcp-config-merge` / `plugin-agents`），拆的时候有护栏。
 
 **方案**：按「传输 / 连接生命周期 / 工具聚合」拆成三个模块，`McpManager` 只留编排与对外接口（与 `fileHandlers` 同样的做法：入口只留装配顺序）。
 
-**验收**：`McpManager.ts` < 400 行；MCP 相关 9 个测试全过；双 `tsc` 0 错；`build` 通过。
+**实际做法（按「有没有类状态」这一条线切，而不是按概念切）**：
+不依赖 `this` 的一律出列，依赖类状态的留在类里。这样每个新文件都能被单测直接加载，而 `McpManager` 只剩「谁在什么时候被调用」。
 
-**状态**：待办
+| 新模块 | 行数 | 职责 | 拆出前它是 |
+|---|---|---|---|
+| `mcpConfig.ts` | 206 | 配置类型 + 读写迁移 + 默认值 + 冷却再试策略 | 文件头 200 行配置区 |
+| `toolCatalog.ts` | 244 | 暴露面映射（直出 / 元工具）+ 三道安全护栏 + `validateArgs` | `buildTools` / `buildMetaTools` / 尾部 6 个纯函数 |
+| `rateLimit.ts` | 130 | 两层滑动窗口，判定与记账同一个出口 | `invoke` 里的内联限流 |
+| `pathGuard.ts` | 129 | 只读直出的根约束 + 路径归一（4 条 fail-closed 分支） | `dispatchDirect` 中段 50 行 |
+| `actionDescribe.ts` | 104 | 一次调用的风险画像（审批卡依据） | `describeAction` 整个方法 |
+| **`McpManager.ts`** | **765** | 连接生命周期 + 路由 + dispatch + 审计 | 1,296 |
+
+**验收（实测）**：`McpManager.ts` **1,296 → 765 行（−41%）**，不再是最大源文件；MCP 相关测试 **9 → 25 个全过**；全量 **359 tests / 353 pass / 6 skip / 0 fail**；双 `tsc` 0 错；`npm run build` + `verify-bundle` 通过。
+
+**没做到 < 400 行，理由**：剩下 765 行里没有一件事是「可以搬走而不引入新间接层」的 —— `start/startOne/attach/detach/restartServer/reload/setTenant` 全部读改同一组字段（`clients` / `catalog` / `serverConfig` / `route` / `knownRoots` / `autoRecoveries`），把它们拆成「生命周期对象 + 管理器」只会把 6 个字段变成 12 个转发方法。原定 400 行这个数字是拿 `fileHandlers`（无共享状态）套出来的，对这个类不成立，故下调目标为「单一职责可辨 + 无 400 行以上的混合体」，已达成。
+
+**顺带修掉的真 bug**：`detach()` 里清会话级限流窗口时遍历的是 **server 级** Map，却拿 `${conversationId}#${server}` 去删 —— key 永远对不上，会话窗口从来没被清过。server 重启后旧会话的额度仍是满的。现在收敛到 `CallRateLimiter.forgetServer()`，并加了回归锁（`mcp-limiter.test.cjs`：`forgetServer` 同时清两层，且不误伤后缀同名的 server）。
+
+**状态**：✅ 2026-12-04 完成（`tests/mcp-limiter.test.cjs` 7 个 + `tests/mcp-path-guard.test.cjs` 9 个为新护栏）
 
 ---
 
