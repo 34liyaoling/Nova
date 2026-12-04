@@ -1,3 +1,4 @@
+import { allRuns } from '@/stores/runStore'
 import { useEffect, useState } from 'react'
 import { AuthGate } from '@/components/auth/AuthGate'
 import { Sidebar, TopBar, TaskSearchModal, PreviewResizer } from '@/components/layout'
@@ -190,7 +191,7 @@ function MainApp(): JSX.Element {
   useEffect(() => {
     if (!window.nova?.isElectron) return
     return window.nova.onConfirmQuit(() => {
-      const activeCount = Object.values(useChatStore.getState().runs).filter(
+      const activeCount = Object.values(allRuns()).filter(
         (r) => r.isStreaming
       ).length
       if (activeCount > 0) {
@@ -202,7 +203,7 @@ function MainApp(): JSX.Element {
 
   const handleQuitConfirm = async (): Promise<void> => {
     setQuitConfirmOpen(false)
-    const activeIds = Object.entries(useChatStore.getState().runs)
+    const activeIds = Object.entries(allRuns())
       .filter(([, r]) => r.isStreaming)
       .map(([id]) => Number(id))
     // 逐会话走完整取消链路（与点「停止」同一实现）：本地工具先杀，

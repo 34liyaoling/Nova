@@ -1,3 +1,4 @@
+import { useRunStore } from '@/stores/runStore'
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react'
 import { AlertTriangle, Check, ChevronRight, Copy, Cpu, ImageOff, Sparkles, Undo2 } from 'lucide-react'
 import { IconToolGeneric } from '@/components/icons/NovaIcons'
@@ -191,7 +192,7 @@ const UserMessage: FC<{
   conversationId?: number
 }> = ({ message, highlighted, conversationId }) => {
   const checkpoints = useConversationStore((s) => s.checkpoints)
-  const isStreaming = useChatStore((s) =>
+  const isStreaming = useRunStore((s) =>
     conversationId ? Boolean(s.runs[conversationId]?.isStreaming) : false
   )
   const [copied, setCopied] = useState(false)

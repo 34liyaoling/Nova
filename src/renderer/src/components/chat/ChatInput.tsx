@@ -1,3 +1,4 @@
+import { useComposerStore } from '@/stores/composerStore'
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -67,7 +68,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   const streamingStatus = run.status
   const sendMessage = useChatStore((s) => s.sendMessage)
   const cancelStream = useChatStore((s) => s.cancelStream)
-  const keepComposerDraft = useChatStore((s) => s.keepComposerDraft)
+  const keepComposerDraft = useComposerStore((s) => s.keepComposerDraft)
 
   const currentSystemCode = useWorkspaceStore((s) => s.currentSystemCode)
   const selectedModel = useWorkspaceStore((s) => s.selectedModel)
@@ -304,7 +305,7 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
 
       if (targetId !== conversationId) return // 交给下一个输入框实例接管
 
-      const mine = useChatStore.getState().takeComposerDraft(conversationId)
+      const mine = useComposerStore.getState().takeComposerDraft(conversationId)
       if (mine) restoreDraft(mine)
     },
     [conversationId, keepComposerDraft, restoreDraft]
@@ -313,10 +314,10 @@ export const ChatInput: FC<ChatInputProps> = ({ conversationId }) => {
   // 接管属于自己的失败草稿：空态首条消息失败时，草稿正是靠这里跨过实例替换活下来的。
   // 必须订阅而不是只在挂载时看一眼 —— 会话是在 sendMessage 内部先创建的，接手的
   // 新实例往往比「失败」这一刻更早挂载，那时草稿还没写进 store。
-  const composerDraft = useChatStore((s) => s.composerDraft)
+  const composerDraft = useComposerStore((s) => s.composerDraft)
   useEffect(() => {
     if (composerDraft?.conversationId !== conversationId) return
-    const mine = useChatStore.getState().takeComposerDraft(conversationId)
+    const mine = useComposerStore.getState().takeComposerDraft(conversationId)
     if (mine) restoreDraft(mine)
   }, [composerDraft, conversationId, restoreDraft])
 

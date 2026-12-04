@@ -1,3 +1,4 @@
+import { useRunStore } from '@/stores/runStore'
 import { memo } from 'react'
 import { MoreHorizontal, Trash2 } from 'lucide-react'
 import type { Conversation } from '@shared/types'
@@ -27,7 +28,7 @@ function ConversationItemComponent({
 }: ConversationItemProps) {
   // 后台运行态：切走之后任务仍在跑，侧栏用一个小点提示「这个会话在忙」，
   // 否则用户只会看到一个停在旧快照上的会话项，误以为任务已经结束。
-  const runStatus = useChatStore((s) => s.runs[conversation.id]?.status)
+  const runStatus = useRunStore((s) => s.runs[conversation.id]?.status)
   const running = runStatus === 'streaming' || runStatus === 'awaiting_tool'
   const waitingApproval = runStatus === 'awaiting_approval'
 

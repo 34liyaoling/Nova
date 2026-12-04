@@ -16,15 +16,14 @@ import type { SSEEvent } from '@shared/types'
 import type { SSECallbacks } from '@/services/sse'
 import { executeAndSubmitTool } from '@/services/tools'
 import { useConversationStore } from '@/stores/conversationStore'
-import type { AgentRuntimeNode, AgentViewStep, ChatState } from './chatStore'
-import {
-  EMPTY_RUN,
-  ensureAgentMarker,
-  errorRunPatch,
-  getRunsEpoch,
-  withRun,
-  type RunPatch
-} from './runState'
+import type {
+  AgentRuntimeNode,
+  AgentViewStep,
+  ChatState,
+  ConversationRun
+} from './chatStore'
+import { EMPTY_RUN, ensureAgentMarker, errorRunPatch, getRunsEpoch, type RunPatch } from './runState'
+import { getRun, mutateRun, patchRun } from './runStore'
 import {
   commitGitTurn,
   finalizeTurn,
@@ -43,7 +42,6 @@ import {
 
 export function createStreamCallbacks(
   conversationId: number,
-  rawSet: StoreApi<ChatState>['setState'],
   get: StoreApi<ChatState>['getState'],
   epoch: number,
   /**
@@ -52,20 +50,20 @@ export function createStreamCallbacks(
    */
   onFirstNav: (conversationId: number) => void
 ): SSECallbacks {
-  // 代次守卫版 set：工厂内所有运行态写入（含 8 处直接 set）都经过它。
-  // 登出/resetAllRuns 使 epoch 失效后，迟到的 SSE 事件一律丢弃，不得重建幽灵态。
-  const set = (
-    partial:
-      | Partial<ChatState>
-      | ((state: ChatState) => Partial<ChatState>)
-  ): void => {
-    if (epoch !== getRunsEpoch()) return
-    rawSet(partial as never)
-  }
   const live = (): boolean => epoch === getRunsEpoch()
 
+  // 代次守卫落在写入口上：登出 / resetAllRuns 推进 epoch 后，迟到的 SSE 事件
+  // 一律丢弃，不得把已清空的运行态重新写回（幽灵「运行中」）。
+  // 写的是 runStore（叶子 store），与 chatStore 不再互相 import。
   const patch = (p: RunPatch): void => {
-    set((state) => withRun(state, conversationId, p))
+    if (!live()) return
+    patchRun(conversationId, p)
+  }
+
+  // 条件写入：fn 拿到当前 run，返回 null 表示「本次不改」（对应旧代码的 return state）。
+  const edit = (fn: (run: ConversationRun) => Partial<ConversationRun> | null): void => {
+    if (!live()) return
+    mutateRun(conversationId, fn)
   }
 
   return {
@@ -181,7 +179,7 @@ export function createStreamCallbacks(
             )
           },
           // 本回合取消信号：用户点停止时，未启动的工具不启动、执行结果不提交
-          get().runs[conversationId]?.abortController?.signal
+          getRun(conversationId)?.abortController?.signal
         )
       } catch {
         // 提交失败时先看回合还在不在：工具可能比回合"活得久"——模型已经给出最终回答、
@@ -189,8 +187,8 @@ export function createStreamCallbacks(
         // 后端此时返回 400（没有等待中的流上下文）是**正确行为**，但前端若照旧 abort + 标红，
         // 就会把一份已经完整显示的最终回答翻成红色错误（线上实测：答案在上、红字在下）。
         // 回合已收尾 = 这次提交本来就没人接，静默丢弃即可。
-        if (!get().runs[conversationId]?.isStreaming) return
-        const controller = get().runs[conversationId]?.abortController
+        if (!getRun(conversationId)?.isStreaming) return
+        const controller = getRun(conversationId)?.abortController
         controller?.abort()
         patch({
           isStreaming: false,
@@ -253,16 +251,15 @@ export function createStreamCallbacks(
     // 关闭滞留的审批卡，但置 approvalExpired 让卡片原位转为「已超时自动拒绝」提示，
     // 否则用户点击后被静默吞掉、完全不知道发生过什么。
     onApprovalExpired: () => {
-      set((state) => {
-        const run = state.runs[conversationId]
-        if (!run?.pendingApproval) return state
-        return withRun(state, conversationId, {
+      edit((run) => {
+        if (!run.pendingApproval) return null
+        return {
           pendingApproval: null,
           approvalExpired: true,
           // 只在回合仍然存活时恢复生成态：这条通知可能晚于 done / cancelled 到达，
           // 无条件写回会把已终结的回合复活成「生成中…」（详见 submitToolResult）。
           ...(run.isStreaming ? { status: 'streaming' as const } : {}),
-        })
+        }
       })
     },
 
@@ -284,8 +281,7 @@ export function createStreamCallbacks(
     onAgentQueued: (event: SSEEvent) => {
       const instanceId = event.agentInstanceId
       if (!instanceId) return
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const parentId = event.agentParentId ?? null
         const existed = run.agentMap[instanceId]
         const node: AgentRuntimeNode = existed ?? {
@@ -302,7 +298,7 @@ export function createStreamCallbacks(
           ? run.agentMap
           : { ...run.agentMap, [instanceId]: node }
         const marked = ensureAgentMarker(run, agentMap, instanceId, parentId)
-        return withRun(state, conversationId, { agentMap: marked.agentMap, steps: marked.steps })
+        return { agentMap: marked.agentMap, steps: marked.steps }
       })
     },
 
@@ -310,8 +306,7 @@ export function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       if (!instanceId) return
       const parentId = event.agentParentId ?? null
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const prev = run.agentMap[instanceId]
         // 已有节点（排队中）就**原地转 running**，保留它已经收到的内容；
         // 重建节点会把 queued 阶段的 steps 一并抹掉，还会让 insert 判重失效。
@@ -327,7 +322,7 @@ export function createStreamCallbacks(
         }
         const agentMap = { ...run.agentMap, [instanceId]: node }
         const marked = ensureAgentMarker(run, agentMap, instanceId, parentId)
-        return withRun(state, conversationId, { agentMap: marked.agentMap, steps: marked.steps })
+        return { agentMap: marked.agentMap, steps: marked.steps }
       })
     },
 
@@ -335,10 +330,9 @@ export function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       const content = event.content ?? ''
       if (!instanceId || !content) return
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const node = run.agentMap[instanceId]
-        if (!node) return state
+        if (!node) return null
         const steps = node.steps.length
           ? [...node.steps]
           : ([{ kind: 'text', content: '' }] as AgentViewStep[])
@@ -348,9 +342,9 @@ export function createStreamCallbacks(
         } else {
           steps.push({ kind: 'text', content })
         }
-        return withRun(state, conversationId, {
+        return {
           agentMap: { ...run.agentMap, [instanceId]: { ...node, steps } },
-        })
+        }
       })
     },
 
@@ -358,10 +352,9 @@ export function createStreamCallbacks(
       const instanceId = event.agentInstanceId
       const content = event.content ?? ''
       if (!instanceId || !content) return
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const node = run.agentMap[instanceId]
-        if (!node) return state
+        if (!node) return null
         const steps = node.steps.length
           ? [...node.steps]
           : ([{ kind: 'thinking', content: '' }] as AgentViewStep[])
@@ -371,9 +364,9 @@ export function createStreamCallbacks(
         } else {
           steps.push({ kind: 'thinking', content })
         }
-        return withRun(state, conversationId, {
+        return {
           agentMap: { ...run.agentMap, [instanceId]: { ...node, steps } },
-        })
+        }
       })
     },
 
@@ -386,11 +379,10 @@ export function createStreamCallbacks(
     onAgentToolCall: (event: SSEEvent) => {
       const instanceId = event.agentInstanceId
       if (!instanceId) return
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const node = run.agentMap[instanceId]
-        if (!node) return state
-        return withRun(state, conversationId, {
+        if (!node) return null
+        return {
           agentMap: {
             ...run.agentMap,
             [instanceId]: {
@@ -407,17 +399,16 @@ export function createStreamCallbacks(
               ],
             },
           },
-        })
+        }
       })
     },
 
     onAgentToolResult: (event: SSEEvent) => {
       const instanceId = event.agentInstanceId
       if (!instanceId) return
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const node = run.agentMap[instanceId]
-        if (!node) return state
+        if (!node) return null
         const steps: AgentViewStep[] = [...node.steps]
         // 同一个 toolCallId 的占位行就地改写：一次调用永远只有一行，
         // 状态从「执行中」变成成功/失败，而不是追加出第二条。
@@ -435,12 +426,12 @@ export function createStreamCallbacks(
         }
         if (idx >= 0) steps[idx] = resultStep
         else steps.push(resultStep)
-        return withRun(state, conversationId, {
+        return {
           agentMap: {
             ...run.agentMap,
             [instanceId]: { ...node, steps },
           },
-        })
+        }
       })
     },
 
@@ -467,7 +458,7 @@ export function createStreamCallbacks(
             )
           },
           // 子代理同样吃取消信号：回合停了，子代理的在跑工具一并终止
-          get().runs[conversationId]?.abortController?.signal
+          getRun(conversationId)?.abortController?.signal
         )
       } catch {
         // 子代理工具结果提交失败：不打断流，仅静默（卡片由 onAgentToolResult 已有记录）
@@ -492,16 +483,15 @@ export function createStreamCallbacks(
                 : raw === 'budget_exceeded'
                   ? 'budget_exceeded'
                   : 'done'
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const node = run.agentMap[instanceId]
-        if (!node) return state
-        return withRun(state, conversationId, {
+        if (!node) return null
+        return {
           agentMap: {
             ...run.agentMap,
             [instanceId]: { ...node, status, summary: event.summary },
           },
-        })
+        }
       })
     },
 
@@ -512,8 +502,7 @@ export function createStreamCallbacks(
       const parentId = event.agentParentId ?? null
       const msg = event.message ?? '子代理执行失败'
       const failStep: AgentViewStep = { kind: 'text', content: `[出错] ${msg}` }
-      set((state) => {
-        const run = state.runs[conversationId] ?? EMPTY_RUN
+      edit((run) => {
         const node = run.agentMap[instanceId]
         if (!node) {
           // agent_start 之前的派发失败：垫一个错误节点，并标注在主管叙事序中
@@ -547,14 +536,14 @@ export function createStreamCallbacks(
           } else {
             steps = [...run.steps, { kind: 'agent', instanceId }]
           }
-          return withRun(state, conversationId, { agentMap, steps })
+          return { agentMap, steps }
         }
-        return withRun(state, conversationId, {
+        return {
           agentMap: {
             ...run.agentMap,
             [instanceId]: { ...node, status: 'error', summary: msg, steps: [...node.steps, failStep] },
           },
-        })
+        }
       })
     },
 

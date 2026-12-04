@@ -1,3 +1,4 @@
+import { useRunStore } from '@/stores/runStore'
 import { useEffect, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import { useUpdateStore } from '@/stores/updateStore'
@@ -33,7 +34,7 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<StreamingStatus> = new Set<StreamingStatu
 
 /** 是否有会话正在执行任务：下载完成后据此决定能否自动重启。 */
 function useHasActiveRun(): boolean {
-  return useChatStore((s) =>
+  return useRunStore((s) =>
     Object.values(s.runs).some((r) => ACTIVE_RUN_STATUSES.has(r.status))
   )
 }

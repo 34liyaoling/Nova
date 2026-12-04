@@ -34,7 +34,6 @@ import type {
   ActiveFile,
   ImagePayload,
   ImageAttachment,
-  AttachmentFile,
   FileChangeSummary,
 } from '@shared/types'
 
@@ -187,10 +186,21 @@ import {
   EMPTY_RUN,
   errorRunPatch,
   getRunsEpoch,
-  bumpRunsEpoch,
-  withRun,
-  type RunPatch
+  bumpRunsEpoch
 } from './runState'
+// 运行态与草稿已下沉成叶子 store：会话层与这里都只是它们的调用方，
+// 因此 conversationStore 不必再反向 import 本文件（环已拆）。
+import {
+  allRuns,
+  clearAllRuns,
+  getRun,
+  mutateRun,
+  patchRun,
+  settleCompletedRun as settleCompletedRunStored,
+  takePendingRunDuration as takePendingRunDurationStored,
+  resetRun as resetStoredRun
+} from './runStore'
+import { useComposerStore } from './composerStore'
 import {
   commitGitTurn,
   forgetTurnMessage,
@@ -323,39 +333,13 @@ export interface SendMessageResult {
   rolledBackToEmpty: boolean
 }
 
-/**
- * 发送失败后待回填的输入框草稿。
- *
- * 输入框是乐观清空的，失败时得把原文还回去。这份草稿之所以要存在 store 而不是
- * 组件里：空态首次发送成功后 ChatView 会从「居中输入框」切到「底部输入框」，
- * 原来那个 ChatInput 实例在这一刻被卸载 —— 若这一发偏偏是失败的，组件内的 state
- * 会随它一起消失，草稿必须有个地方能跨过这次卸载交接到新实例手上。
- */
-export interface ComposerDraft {
-  /** 草稿归属的会话（0 表示尚未创建会话的空态输入框）。 */
-  conversationId: number
-  text: string
-  attachments: AttachmentFile[]
-  /**
-   * 已压缩待发的图片。与 text / attachments 同属「没发出去就得还回去」的内容 ——
-   * 图片是用户在本地挑过、压过的，丢了比文字丢了更难受（得重挑重压）。
-   */
-  images?: ImageAttachment[]
-  /** 写入时刻，供过期丢弃。 */
-  at: number
-}
-
-/** 草稿最长保留时间：太久之前的失败不该在某个深夜突然冒回输入框。 */
-export const COMPOSER_DRAFT_TTL_MS = 10 * 60 * 1000
+// 草稿的类型与 TTL 已随实现搬到 composerStore；这里只保留转发，
+// 让既有 `import { ComposerDraft } from '@/stores/chatStore'` 不因拆分而断。
+export type { ComposerDraft } from './composerStore'
+export { COMPOSER_DRAFT_TTL_MS } from './composerStore'
 
 export interface ChatState {
-  // ── Per-conversation run state ───────────────────────────────────────
-  /** 按 conversationId 隔离的运行态；缺失即视为 EMPTY_RUN（空闲）。 */
-  runs: Record<number, ConversationRun>
-
-  // ── 输入框草稿（发送失败回填用）──────────────────────────────────────
-  /** 待回填的输入框草稿；回填成功后清空，见 takeComposerDraft。 */
-  composerDraft: ComposerDraft | null
+  // ── 输入框「要求清空」信号（发送失败回填已搬到 composerStore）───────
 
   /**
    * 「清空输入框」请求（一次消费）：撤销回退后，被恢复那一轮的提问还留在输入框里，
@@ -380,13 +364,11 @@ export interface ChatState {
    * 只有当接手的输入框可能不是当前这个实例时才需要它（空态首条消息会把
    * ChatInput 整体换掉）；目标会话仍就是眼前这个输入框时，调用方直接回填即可。
    */
-  keepComposerDraft: (draft: ComposerDraft) => void
 
   /**
    * 取走属于 conversationId 的草稿（取到即清空）。
    * 不是自己的草稿 / 已过期 → 返回 null，调用方据此判断要不要回填。
    */
-  takeComposerDraft: (conversationId: number) => ComposerDraft | null
 
   // ── Actions ──────────────────────────────────────────────────────────
   /**
@@ -535,7 +517,7 @@ function ensureFirstNav(conversationId: number): void {
     // 不能吞掉又不管 —— 那会让本轮内容在没有落点的页面里跑完，用户什么也看不到。
     // 只在回合仍在跑时挂回：回合已结束再登记就成了永不消费的残留。
     .catch(() => {
-      if (useChatStore.getState().runs[conversationId]?.isStreaming) {
+      if (getRun(conversationId)?.isStreaming) {
         awaitingFirstNav.add(conversationId)
       }
     })
@@ -592,31 +574,15 @@ const CONTINUE_PROMPT = '继续'
 
 export const useChatStore = create<ChatState>((set, get) => ({
   // ── Initial state ─────────────────────────────────────────────────────
-  runs: {},
-  composerDraft: null,
   composerReset: null,
   pendingFirstConversationId: null,
 
   // ──────────────────────────────────────────────────────────────────────
   // 输入框草稿
   // ──────────────────────────────────────────────────────────────────────
-  keepComposerDraft: (draft) => set({ composerDraft: draft }),
   resetComposer: (conversationId, expectedText) =>
     set({ composerReset: { conversationId, expectedText, at: Date.now() } }),
   consumeComposerReset: () => set({ composerReset: null }),
-
-  takeComposerDraft: (conversationId) => {
-    const draft = get().composerDraft
-    if (!draft) return null
-    const expired = Date.now() - draft.at > COMPOSER_DRAFT_TTL_MS
-    if (expired || draft.conversationId !== conversationId) {
-      // 过期或不是自己的：就地作废，别让它无限期挂在全局状态里。
-      if (expired) set({ composerDraft: null })
-      return null
-    }
-    set({ composerDraft: null })
-    return draft
-  },
 
   // ──────────────────────────────────────────────────────────────────────
   // sendMessage
@@ -630,7 +596,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     //    尚未结算，直接拒绝，避免覆盖 abortController/steps；
     //  - 空态首条：全局首条创建窗口内的并发调用直接拒绝，避免建出两个会话两条流。
     if (conversationId > 0) {
-      const existing = get().runs[conversationId]
+      const existing = getRun(conversationId)
       if (existing?.isStreaming || activeSendIds.has(conversationId)) {
         return {
           conversationId,
@@ -683,7 +649,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     //
     //     只对 cancelled / error 生效：done 路径无需守卫 —— 后端发 done 之前已落库，
     //     且客户端未 abort，onDone 的刷新必然带得回来；因此正常连发零额外请求、零延迟。
-    const prevRun = get().runs[id]
+    const prevRun = getRun(id)
     if (
       prevRun &&
       (prevRun.status === 'cancelled' || prevRun.status === 'error') &&
@@ -739,25 +705,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     // 1. Reset this conversation's run state for the new message
     const abortController = new AbortController()
-    set((state) =>
-      withRun(state, id, {
-        isStreaming: true,
-        steps: [],
-        toolResults: {},
-        agentMap: {},
-        pendingApproval: null,
-        approvalExpired: false,
-        status: 'streaming',
-        error: null,
-        errorStatus: null,
-        errorCode: null,
-        abortController,
-        runStartedAt: Date.now(),
-        pendingRunDurationMs: null,
-        doneMessageId: null,
-        compactionPending: false,
+    patchRun(id, {
+      isStreaming: true,
+      steps: [],
+      toolResults: {},
+      agentMap: {},
+      pendingApproval: null,
+      approvalExpired: false,
+      status: 'streaming',
+      error: null,
+      errorStatus: null,
+      errorCode: null,
+      abortController,
+      runStartedAt: Date.now(),
+      pendingRunDurationMs: null,
+      doneMessageId: null,
+      compactionPending: false,
       })
-    )
 
     // 1b. Optimistically show the user message immediately
     //
@@ -883,7 +847,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     // 3. Build SSE callbacks via the shared factory
-    const callbacks = createStreamCallbacks(id, set, get, epoch, ensureFirstNav)
+    const callbacks = createStreamCallbacks(id, get, epoch, ensureFirstNav)
 
     // 4. Start the SSE stream
     try {
@@ -892,31 +856,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // 登出 abort 导致的 reject：代次已过期，一切收尾写入/刷新广播都丢弃。
       if (epoch === getRunsEpoch()) {
         // If the stream throws without having called onError/onDone
-        const run = get().runs[id]
+        const run = getRun(id)
         if (run?.status !== 'done' && run?.status !== 'error') {
           const message =
             error instanceof Error ? error.message : 'Stream connection failed'
-          set((state) => {
-            const current = state.runs[id] ?? EMPTY_RUN
-            return withRun(state, id, {
-              ...errorRunPatch(current),
-              error: message,
-            })
-          })
+          mutateRun(id, (current) => ({
+            ...errorRunPatch(current),
+            error: message,
+          }))
           // 与 onError 同一口径：也要刷新，把后端落库的中断消息带回列表。
           notifyMessageComplete(id)
         }
       }
     } finally {
       // Ensure abortController is cleared even if an unexpected error slips through
-      if (epoch === getRunsEpoch() && get().runs[id]?.abortController === abortController) {
-        set((state) => withRun(state, id, { abortController: null }))
+      if (epoch === getRunsEpoch() && getRun(id)?.abortController === abortController) {
+        patchRun(id, { abortController: null })
       }
     }
 
       // 5. 结算本轮成败，交给调用方决定输入框草稿的去留。
       //    注意要读最新运行态：onDone / onError / 内部 catch 都可能在这里之前改过。
-      const finalRun = get().runs[id] ?? EMPTY_RUN
+      const finalRun = getRun(id) ?? EMPTY_RUN
       const ok = finalRun.status !== 'error'
       // 有产出即认为消息已在服务端落地（哪怕最后断了），草稿不该回填。
       const produced = finalRun.steps.length > 0
@@ -990,7 +951,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // cancelStream
   // ──────────────────────────────────────────────────────────────────────
   cancelStream: async (conversationId) => {
-    const run = get().runs[conversationId]
+    const run = getRun(conversationId)
     if (!run) return
     const abortController = run.abortController
     const runStartedAt = run.runStartedAt ?? null
@@ -1004,7 +965,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     //    必须在断 SSE 之前：工具结果走 IPC invoke 回路，主进程先杀掉，
     //    executeAndSubmitTool 才会尽快走到「signal 已 aborted → 不提交」。
     if (!force && window.nova?.isElectron) {
-      set((state) => withRun(state, conversationId, { status: 'cancelling' }))
+      patchRun(conversationId, { status: 'cancelling' })
       try {
         await Promise.all([
           window.nova.cancelRunningCommands(conversationId),
@@ -1030,8 +991,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 归 idle 会把 liveTurnActive 变 false、气泡整体消失；而后端虽已把半成品以
     // interrupted 落库，前端此刻尚未刷新，于是整轮内容在界面上凭空消失。
     // 刻意不清 steps / toolResults / agentMap：中断前的执行过程必须留在界面上。
-    set((state) => {
-      const current = state.runs[conversationId] ?? EMPTY_RUN
+    mutateRun(conversationId, (current) => {
       // 未收尾的子代理必须在这里收敛：中断之后 agent_end 永远不会再来，
       // 停在 running 的卡片会一直转圈（用户以为还活着），停在 queued 的永远在「排队中」。
       // steps 为空的补一句说明 —— 刚 start 就被停的子代理否则是一张什么都没有的空壳。
@@ -1050,7 +1010,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           agentMap[key] = node
         }
       }
-      return withRun(state, conversationId, {
+      return {
         isStreaming: false,
         status: 'cancelled',
         abortController: null,
@@ -1058,7 +1018,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         runStartedAt: null,
         pendingRunDurationMs: runStartedAt ? Date.now() - runStartedAt : null,
         agentMap,
-      })
+      }
     })
 
     // 拉取已落库的 interrupted 消息、检查点与文件变更，并记录本轮耗时。
@@ -1118,10 +1078,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // cancelled **之后**才 resolve；无条件写回会「复活」已终结的回合 —— 此时
       // isStreaming 已是 false，气泡却一直显示「生成中…」并继续走计时，而停止按钮只认
       // isStreaming，于是用户既没有停止入口，也不知道这一轮其实早就结束了。
-      set((state) => {
-        const run = state.runs[conversationId]
-        if (!run?.isStreaming) return state
-        return withRun(state, conversationId, { status: 'streaming' })
+      mutateRun(conversationId, (run) => {
+        if (!run.isStreaming) return null
+        return { status: 'streaming' }
       })
     }
   },
@@ -1145,9 +1104,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // 后端已按超时收敛（ConversationController 回 409）：这次点击**没有生效**。
         // 必须清卡片并置 approvalExpired，让界面如实显示「已超时」；
         // 同时返回 false，避免调用方继续弹「已允许」的假成功提示。
-        set((state) =>
-          withRun(state, conversationId, { pendingApproval: null, approvalExpired: true })
-        )
+        patchRun(conversationId, { pendingApproval: null, approvalExpired: true })
         return false
       }
       throw e
@@ -1156,15 +1113,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 仅在提交成功后收起卡片：失败时保留入口让用户重试，
     // 否则后端仍在等待而前端已无任何可操作入口。
     // 状态写回同样受「回合存活」约束（详见 submitToolResult）。
-    set((state) => {
-      const run = state.runs[conversationId] ?? EMPTY_RUN
-      return withRun(state, conversationId, {
-        pendingApproval: null,
-        // 倒计时归零上报的是「超时」，卡片要留在原位显示「已超时自动拒绝」。
-        approvalExpired: expired,
-        ...(run.isStreaming ? { status: 'streaming' as const } : {}),
-      })
-    })
+    mutateRun(conversationId, (run) => ({
+      pendingApproval: null,
+      // 倒计时归零上报的是「超时」，卡片要留在原位显示「已超时自动拒绝」。
+      approvalExpired: expired,
+      ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+    }))
     return true
   },
 
@@ -1175,58 +1129,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // 先把答案交给挂起的 Promise，再收浮层：顺序反了会出现「卡片没了但工具还在等」。
     const ok = answerAskUser(askId, answer)
     if (!ok) return false
-    set((state) => {
-      const run = state.runs[conversationId] ?? EMPTY_RUN
-      return withRun(state, conversationId, {
-        pendingAsk: null,
-        ...(run.isStreaming ? { status: 'streaming' as const } : {}),
-      })
-    })
+    mutateRun(conversationId, (run) => ({
+      pendingAsk: null,
+      ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+    }))
     return true
   },
 
   dismissAsk: (conversationId, askId) => {
     const ok = dismissAskUser(askId)
     if (!ok) return false
-    set((state) => {
-      const run = state.runs[conversationId] ?? EMPTY_RUN
-      return withRun(state, conversationId, {
-        pendingAsk: null,
-        ...(run.isStreaming ? { status: 'streaming' as const } : {}),
-      })
-    })
+    mutateRun(conversationId, (run) => ({
+      pendingAsk: null,
+      ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+    }))
     return true
   },
 
   // ──────────────────────────────────────────────────────────────────────
   // resetRun / resetAllRuns / clearInspectedStep
   // ──────────────────────────────────────────────────────────────────────
-  resetRun: (conversationId) =>
-    set((state) => {
-      if (!(conversationId in state.runs)) return state
-      const runs = { ...state.runs }
-      delete runs[conversationId]
-      return { runs }
-    }),
+  resetRun: (conversationId) => resetStoredRun(conversationId),
 
-  settleCompletedRun: (conversationId) =>
-    set((state) => {
-      const run = state.runs[conversationId]
-      // 只收正常完成的回合：中断/出错要留着气泡给「继续」；仍在跑则不能动。
-      if (!run || run.isStreaming || run.status !== 'done') return state
-      return withRun(state, conversationId, {
-        status: 'idle',
-        steps: [],
-        toolResults: {},
-        agentMap: {},
-        pendingApproval: null,
-        approvalExpired: false,
-        error: null,
-        errorStatus: null,
-        errorCode: null,
-        doneMessageId: null,
-      })
-    }),
+  settleCompletedRun: (conversationId) => settleCompletedRunStored(conversationId),
 
   resetAllRuns: () => {
     // 登出 / 会话过期：
@@ -1234,7 +1159,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     //    不走 cancelStream 的两段式优雅取消——那是用户主动停止的路径。
     // 2) 推进运行态代次，让已被 abort 的流迟到回调全部作废（见 runsEpoch）。
     // 3) 最后清空运行态。
-    for (const run of Object.values(get().runs)) {
+    for (const run of Object.values(allRuns())) {
       run.abortController?.abort()
     }
     bumpRunsEpoch()
@@ -1242,33 +1167,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetTurnLifecycle()
     // 延迟导航的两个临时标记属于上一个账号的那次发送，一并作废。
     awaitingFirstNav.clear()
-    set({ runs: {}, pendingFirstConversationId: null })
+    clearAllRuns()
+    set({ pendingFirstConversationId: null })
   },
 
-  takePendingRunDuration: (conversationId) => {
-    const ms = get().runs[conversationId]?.pendingRunDurationMs ?? null
-    if (ms != null) {
-      set((state) => withRun(state, conversationId, { pendingRunDurationMs: null }))
-    }
-    return ms
-  },
+  takePendingRunDuration: (conversationId) => takePendingRunDurationStored(conversationId),
 
   hydratePlan: (conversationId, steps) =>
-    set((state) =>
-      withRun(state, conversationId, {
-        plan: steps && steps.length > 0 ? steps : null,
-      })
-    ),
+    patchRun(conversationId, {
+      plan: steps && steps.length > 0 ? steps : null,
+    }),
 
 }))
 
 /**
- * 订阅指定会话的运行态。无运行时返回模块级 `EMPTY_RUN` 常量 ——
- * 引用稳定，不会因为「每次新建空对象」把订阅者拖进无限重渲染。
+ * 订阅指定会话的运行态 —— 直接转发 `runStore.useRun`。
+ *
+ * <p>保留这条导出是为了让既有组件（8 处 `import { useRun } from '@/stores/chatStore'`）
+ * 一个字都不用改；实现与类型都已归 runStore。</p>
  */
-export function useRun(conversationId: number): ConversationRun {
-  return useChatStore((s) => s.runs[conversationId] ?? EMPTY_RUN)
-}
+export { useRun } from './runStore'
 
 // ---------------------------------------------------------------------------
 // 交互型工具接线（ask_user / update_plan）
@@ -1281,12 +1199,10 @@ export function useRun(conversationId: number): ConversationRun {
 setAskUserListener((req) => {
   const { conversationId } = req
   if (typeof conversationId !== 'number') return
-  useChatStore.setState((state) =>
-    withRun(state, conversationId, { pendingAsk: req, status: 'awaiting_answer' })
-  )
+  patchRun(conversationId, { pendingAsk: req, status: 'awaiting_answer' })
 })
 
 setPlanListener((steps, conversationId) => {
   if (typeof conversationId !== 'number') return
-  useChatStore.setState((state) => withRun(state, conversationId, { plan: steps }))
+  patchRun(conversationId, { plan: steps })
 })

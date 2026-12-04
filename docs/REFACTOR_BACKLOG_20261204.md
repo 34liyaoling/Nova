@@ -1,0 +1,95 @@
+# 客户端架构遗留清单（2026-12-04）
+
+> 本文件是一次定向重构之后的「欠账台账」。每条都有：现状证据、为什么是问题、怎么解、怎么算解完。
+> 约定：**改完一条就更新状态并留验证数字**，不要只在聊天里说「做过了」。
+
+## 已结清（2026-12-04，7 个提交）
+
+| 提交 | 内容 | 关键数字 |
+|---|---|---|
+| `61f4c89` | dev/打包判据统一到 `runtime/launchMode.ts` | 5 处判据收敛成 1 个模块 |
+| `55780a3` | `ipc/fileHandlers.ts` 按域拆 15 个模块 | 4,776 → **102 行**，IPC 通道数仍 106 |
+| `ed31c4c` | `shared/types.ts` 分 6 域 + 右栏视图态拆 `previewStore` | 1,496 → **24 行** barrel；125 个导出符号逐一比对无差异 |
+| `bac417b` | 清掉最后 5 处裸 `app.isPackaged`（修 dev 下真 bug） | 加守卫用例，禁止第六份副本 |
+| `32a7d38` | `conversationStore` 改静态导入 `previewStore` | 构建告警 2 → 1 |
+| `3940e17` | 抽 `streamCallbacks` + `runState` + `turnLifecycle` | `chatStore` 2,291 → **1,292 行**；补 6 例测试 |
+| `4f4f37e` | 通道名收口到 `shared/ipcChannels.ts` | 112 条登记；`handle` 96 == `invoke` 96 |
+
+基线：双 `tsc` 0 错 · 326 测试（321 过 / 6 skip / 0 失败）· `check:tools` 一致 · `build` + `verify-bundle` 通过。
+
+---
+
+## P0 `conversationStore ↔ chatStore` 循环依赖（唯一残留的环）
+
+**现状证据**（用相对导入 + 别名解析建图、Tarjan 求 SCC）：
+
+- 只算值依赖：全仓库 **0 个环**。
+- 把动态 `import()` 也算成边：**只剩 1 个** —— `chatStore → conversationStore →（6 处动态 import）→ chatStore`。
+- 那 6 处 `await import('@/stores/chatStore')` 还是 1.0.7 生产构建 interop 事故的规避写法，谁也不敢动。
+
+**为什么是问题**：这是全项目唯一需要「先想一下能不能静态 import」的地方。它让 `conversationStore`（会话领域模型）反向依赖 `chatStore`（运行时），依赖方向与语义相反。
+
+**根因**：反向的 6 处全是**运行态读写**（`hydratePlan` / `resetRun` / `keepComposerDraft` / `takePendingRunDuration` / 读 `runs[id].status|doneMessageId` / `settleCompletedRun`）。它们不该穿过 store，而应落在「运行态」这个更低的层。
+
+**方案**：把运行态状态本身下沉成叶子 store，反向边自然消失。
+
+1. 新建 `stores/runStore.ts`：持有 `runs`，提供 `getRun` / `patchRun` / `mutateRun` / `resetRun` / `resetAllRuns`。
+2. 新建 `stores/composerStore.ts`：持有 `composerDraft` 与其 2 个动作（唯一与 run 无关的跨界项）。
+3. `chatStore` 不再持有 `runs` / `composerDraft`，改为调用上面两个叶子 store。
+4. `conversationStore` 的 6 处动态 import 改成 `runStore` / `composerStore` 的静态调用。
+5. `streamCallbacks` 的写入改走 `patchRun`（epoch 守卫包在 `patchRun` 外面），只保留 `get()` 用于 `submitToolResult`。
+
+**验收**：
+- 建图脚本（值依赖 + 动态 import 都算边）报 **0 个环**，且 `conversationStore` 不再出现 `chatStore`。
+- 双 `tsc` 0 错；全量测试通过（`stream-callbacks` / `account-boundary` / `quality-boundary` 需同步改夹具）。
+- `npm run build` 构建告警里不再出现「既静态又动态导入」。
+
+**状态**：待办
+
+---
+
+## P1 渲染层测试覆盖（9 个文件 vs 116 个文件）
+
+**现状证据**：49 个测试文件里，涉及主进程 40 个、涉及渲染层 9 个；渲染层 25,900 行几乎全是「改了只能靠手动点」。
+
+**优先补两处**（风险最高）：
+
+1. `components/chat/ChatInput.tsx`（1,076 行）：发送重入、草稿回填、快捷键、审批中禁用 —— 出错的后果是重复计费或消息丢失。
+2. `components/tools/ApprovalCard.tsx`（749 行）：批准/拒绝的语义映射（`allow-once` / `always-allow` / `deny` + 规则路径）。这里映射错等于安全边界错。
+
+**方案**：用 `tests/helpers/load-ts.cjs` 直接加载纯逻辑模块（把组件里的判断抽成 `*.logic.ts` 纯函数再测，不引 React 渲染器）。参照 `tests/stream-callbacks.test.cjs` 的做法：注入依赖、断言输出，不 mock 框架。
+
+**验收**：新增 ≥2 个测试文件、≥10 个用例；`node --test` 通过；被抽出的纯函数在组件里被真正使用（不是死代码）。
+
+**状态**：待办
+
+---
+
+## P2 MCP 域是主进程下一个巨石
+
+**现状证据**：`main/mcp/McpManager.ts` **1,296 行**、`main/mcp/McpClient.ts` **902 行**，是当前最大的两个源文件，超过刚拆掉的 `tools/command.ts`（1,208）。
+
+**为什么是问题**：连接生命周期（拉起/重启/退避）、工具聚合（listTools 合并命名空间）、租户切换（reload-account）、状态广播（READY）四件事挤在一个类里；改动任一件都要在 1,200 行里找边界。已有 9 个 MCP 测试（`mcp-lifecycle` / `mcp-restart-recovery` / `mcp-config-merge` / `plugin-agents`），拆的时候有护栏。
+
+**方案**：按「传输 / 连接生命周期 / 工具聚合」拆成三个模块，`McpManager` 只留编排与对外接口（与 `fileHandlers` 同样的做法：入口只留装配顺序）。
+
+**验收**：`McpManager.ts` < 400 行；MCP 相关 9 个测试全过；双 `tsc` 0 错；`build` 通过。
+
+**状态**：待办
+
+---
+
+## P3 组件层胖文件
+
+**现状证据**：`PluginMarketPage.tsx` 903、`ApprovalCard.tsx` 749、`PreviewPane.tsx` 665。
+
+**判断**：这三处属于「不拆也能活」，且拆 UI 组件的收益主要在可读性，风险在视觉回归（本项目没有视觉回归测试）。**建议等 P0–P2 做完、且 P1 的组件测试网铺开之后再动**，否则拆完无法自证没改坏界面。
+
+**状态**：暂缓（理由如上，非遗忘）
+
+---
+
+## 运维待办
+
+1. **本地领先 origin/main 7 个提交未推送**：直连 `github.com:443` 被 reset，Clash 7897 未监听。网络恢复后 `env -u http_proxy git push origin main`。
+2. **发版前必须跑一次 dev 冒烟**：`app.isPackaged` 判据修正后，git 影子快照在 dev 里**真的会开启**（以前被误判成关闭，从未真正跑过）。冒烟路径：改文件 → 回退一轮 → 撤销回退，确认快照链路在真实路径上成立。

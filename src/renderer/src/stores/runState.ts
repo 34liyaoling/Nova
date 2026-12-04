@@ -9,7 +9,7 @@
  * `ChatState` 仍声明在那里）：`import type` 编译后被完全擦除，运行期不会真的 require，
  * 所以不构成环。反向依赖只此一处，且只存在于类型层。</p>
  */
-import type { AgentRuntimeNode, ChatState, ConversationRun } from './chatStore'
+import type { AgentRuntimeNode, ConversationRun } from './chatStore'
 
 /** 单字段 patch 或基于当前 run 的派生 patch。 */
 export type RunPatch =
@@ -35,19 +35,6 @@ export const EMPTY_RUN: ConversationRun = {
   pendingAsk: null,
   plan: null,
   abortController: null,
-}
-
-/** 按 conversationId 做一次不可变更新，返回可直接交给 zustand set 的 partial。 */
-export function withRun(
-  state: ChatState,
-  conversationId: number,
-  patch: RunPatch
-): Partial<ChatState> {
-  const run = state.runs[conversationId] ?? EMPTY_RUN
-  const delta = typeof patch === 'function' ? patch(run) : patch
-  return {
-    runs: { ...state.runs, [conversationId]: { ...run, ...delta } },
-  }
 }
 
 /**

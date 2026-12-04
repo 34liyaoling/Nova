@@ -33,6 +33,10 @@ import { DEFAULTS } from '@/utils/constants'
 // 静态导入顺带消掉 5 处 await 引入的时序（以及 Vite 的「既静态又动态」告警）。
 // chatStore 仍保持动态：conversationStore ↔ chatStore 是真环。
 import { usePreviewStore } from '@/stores/previewStore'
+// 运行态与草稿已下沉成叶子 store（runStore / composerStore）：
+// 会话层从此不再反向 import chatStore —— 那个环与 6 处动态 import 一起消失。
+import { getRun, patchRun, resetRun, settleCompletedRun, takePendingRunDuration } from '@/stores/runStore'
+import { useComposerStore } from '@/stores/composerStore'
 import { saveRunDuration } from '@/utils/runDuration'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { ApiRequestError, describeLoadError } from '@/services/api'
@@ -430,8 +434,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       // 过期过滤（默认 24h）在服务端做，这里只管搬进运行态。
       // 动态导入必须分两步拿（见本文件下方的告警注释），直接 then 取属性会被构建期内联坏。
       if (detail.plan && detail.plan.length > 0) {
-        const { useChatStore } = await import('@/stores/chatStore')
-        useChatStore.getState().hydratePlan(id, detail.plan)
+        patchRun(id, { plan: detail.plan })
       }
       // 子代理骨架同理：历史会话的子代理卡片靠它回放。
       void get().loadSubAgentRuns(id)
@@ -781,14 +784,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
     const res = await rollbackConversation(conversationId, { checkpointId, scope })
 
-    const { useChatStore } = await import('@/stores/chatStore')
-    useChatStore.getState().resetRun(conversationId)
+    resetRun(conversationId)
     // 右栏 diff 指向的可能是刚被撤销的那一轮：先归位，避免继续展示幽灵 diff
     usePreviewStore.getState().closeDiff()
 
     // 仅文件范围对话未变，回填提问反而制造重复；只有对话被撤销时才回填。
     if (scope !== 'files' && res.userMessageContent) {
-      useChatStore.getState().keepComposerDraft({
+      useComposerStore.getState().keepComposerDraft({
         conversationId,
         text: res.userMessageContent,
         attachments: [],
@@ -830,8 +832,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
   undoRollback: async (conversationId, rollbackId, discardAfter = false) => {
     const res = await apiUndoRollback(conversationId, rollbackId, discardAfter)
-    const { useChatStore } = await import('@/stores/chatStore')
-    useChatStore.getState().resetRun(conversationId)
+    resetRun(conversationId)
     usePreviewStore.getState().closeDiff()
     await get().refreshCurrentMessages()
     await get().loadCheckpoints(conversationId)
@@ -1033,8 +1034,7 @@ async function persistRunDuration(
   messages: Message[] | null
 ): Promise<void> {
   if (!messages || messages.length === 0) return
-  const { useChatStore } = await import('@/stores/chatStore')
-  const durationMs = useChatStore.getState().takePendingRunDuration(conversationId)
+  const durationMs = takePendingRunDuration(conversationId)
   if (!durationMs) return
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
@@ -1073,12 +1073,11 @@ async function settleAfterTurnCompletes(conversationId: number): Promise<void> {
     }
 
     // 只有正常完成的回合才需要接管：中断 / 出错要让流式气泡继续承载「继续」入口。
-    const { useChatStore } = await import('@/stores/chatStore')
-    if (useChatStore.getState().runs[conversationId]?.status !== 'done') return
+    if (getRun(conversationId)?.status !== 'done') return
 
     // 第一次没拉到本轮回答时，按固定间隔再试几次：done 事件发出时后端已提交，
     // 拉不到通常只是「这次刷新被并发请求作废」或一次网络抖动，不是真的没落库。
-    const doneMessageId = useChatStore.getState().runs[conversationId]?.doneMessageId ?? null
+    const doneMessageId = getRun(conversationId)?.doneMessageId ?? null
     if (!messages || !hasLandedAnswer(messages, doneMessageId)) {
       const landed = await useConversationStore
         .getState()
@@ -1116,10 +1115,9 @@ async function settleCompletedTurn(
   messages: Message[] | null
 ): Promise<void> {
   if (!messages) return
-  const { useChatStore } = await import('@/stores/chatStore')
-  const doneMessageId = useChatStore.getState().runs[conversationId]?.doneMessageId ?? null
+  const doneMessageId = getRun(conversationId)?.doneMessageId ?? null
   if (!hasLandedAnswer(messages, doneMessageId)) return
-  useChatStore.getState().settleCompletedRun(conversationId)
+  settleCompletedRun(conversationId)
 }
 
 /**

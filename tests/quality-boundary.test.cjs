@@ -200,7 +200,15 @@ test('late conversation list responses must not restore a previous account after
     '@/utils/runDuration': {}, '@/stores/workspaceStore': {},
     '@/services/api': api,
     // 右栏 diff 的开关：本例只看「换账号后迟到的列表响应不得回填」，右栏动作给空壳。
-    '@/stores/previewStore': { usePreviewStore: { getState: () => ({ openDiff() {}, closeDiff() {} }) } }
+    '@/stores/previewStore': { usePreviewStore: { getState: () => ({ openDiff() {}, closeDiff() {} }) } },
+    '@/stores/runStore': {
+      getRun: () => undefined,
+      patchRun: () => {},
+      resetRun: () => {},
+      settleCompletedRun: () => {},
+      takePendingRunDuration: () => null
+    },
+    '@/stores/composerStore': { useComposerStore: { getState: () => ({ keepComposerDraft() {} }) } },
   }).useConversationStore
   const pending = store.getState().loadConversations()
   await tick()

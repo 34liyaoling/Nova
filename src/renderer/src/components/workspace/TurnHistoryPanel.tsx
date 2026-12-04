@@ -1,3 +1,4 @@
+import { useRunStore } from '@/stores/runStore'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   History,
@@ -84,7 +85,7 @@ export function TurnHistoryPanel({ conversationId, open, onOpenChange }: TurnHis
   const loadCheckpoints = useConversationStore((s) => s.loadCheckpoints)
   const undoRollback = useConversationStore((s) => s.undoRollback)
 
-  const isStreaming = useChatStore((s) => Boolean(s.runs[conversationId]?.isStreaming))
+  const isStreaming = useRunStore((s) => Boolean(s.runs[conversationId]?.isStreaming))
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [confirmTarget, setConfirmTarget] = useState<RollbackTarget | null>(null)

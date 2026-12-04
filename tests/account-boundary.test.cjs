@@ -16,7 +16,15 @@ function harness(fetch) {
     zustand: require('zustand'), '@/services/conversation': service, '@/utils/constants': constants,
     '@/utils/runDuration': {}, '@/stores/workspaceStore': {}, '@/services/api': api,
     // 右栏 diff 的开关：本用例只关心会话状态机的时序，右栏动作给空壳。
-    '@/stores/previewStore': { usePreviewStore: { getState: () => ({ openDiff() {}, closeDiff() {} }) } }
+    '@/stores/previewStore': { usePreviewStore: { getState: () => ({ openDiff() {}, closeDiff() {} }) } },
+    '@/stores/runStore': {
+      getRun: () => undefined,
+      patchRun: () => {},
+      resetRun: () => {},
+      settleCompletedRun: () => {},
+      takePendingRunDuration: () => null
+    },
+    '@/stores/composerStore': { useComposerStore: { getState: () => ({ keepComposerDraft() {} }) } },
   }).useConversationStore
   return { tokens, api, store }
 }

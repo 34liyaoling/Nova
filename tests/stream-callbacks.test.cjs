@@ -23,8 +23,14 @@ function harness() {
       return true
     }
   }
-  // 三个模块共用同一实例：代次与轮次表必须是同一份，否则守卫用例测不到真东西。
+  // 运行态现在是独立 store（runStore）。两个模块共用同一实例：代次与 runs 必须是同一份，
+  // 否则守卫用例测不到真东西。
   const runState = load('src/renderer/src/stores/runState.ts', {}, { window })
+  const runStore = load(
+    'src/renderer/src/stores/runStore.ts',
+    { zustand: require('zustand'), './runState': runState },
+    { window }
+  )
   const lifecycle = load('src/renderer/src/stores/turnLifecycle.ts', {}, { window })
   const conversationStore = {
     useConversationStore: {
@@ -41,26 +47,25 @@ function harness() {
       '@/services/tools': { executeAndSubmitTool: async () => ({ ok: true }) },
       '@/stores/conversationStore': conversationStore,
       './runState': runState,
+      './runStore': runStore,
       './turnLifecycle': lifecycle
     },
     { window }
   )
 
-  /** 迷你 store：只需 runs 与 zustand 的浅合并语义。 */
-  const state = { runs: {} }
-  const set = (partial) => {
-    const delta = typeof partial === 'function' ? partial(state) : partial
-    Object.assign(state, delta)
-  }
-  const get = () => state
+  /** 工厂只从 chatStore 拿 `submitToolResult` 这一个动作，给个空壳即可。 */
+  const chatApi = () => ({
+    submitToolResult: () => Promise.resolve(),
+    runs: runStore.useRunStore.getState().runs
+  })
   const naved = []
-
   const make = (conversationId) =>
-    scb.createStreamCallbacks(conversationId, set, get, runState.getRunsEpoch(), (id) =>
+    scb.createStreamCallbacks(conversationId, chatApi, runState.getRunsEpoch(), (id) =>
       naved.push(id)
     )
 
-  return { state, make, runState, dispatches, naved }
+  const runs = () => runStore.useRunStore.getState().runs
+  return { runs, make, runState, runStore, dispatches, naved }
 }
 
 test('onContent：连续分片拼进同一个 text 步骤，不产生第二张卡', () => {
@@ -70,7 +75,7 @@ test('onContent：连续分片拼进同一个 text 步骤，不产生第二张�
   cb.onContent('你好')
   cb.onContent('，世界')
 
-  const steps = h.state.runs[7].steps
+  const steps = h.runs()[7].steps
   assert.equal(steps.length, 1, '两个分片必须落在同一个步骤里')
   assert.equal(steps[0].kind, 'text')
   assert.equal(steps[0].content, '你好，世界')
@@ -85,7 +90,7 @@ test('思考→正文→思考：顺序按到达顺序，且各自合并相邻�
   cb.onContent('答案')
   cb.onReasoning('再补一句')
 
-  const steps = h.state.runs[1].steps
+  const steps = h.runs()[1].steps
   assert.deepEqual(
     steps.map((s) => s.kind),
     ['thinking', 'text', 'thinking'],
@@ -100,16 +105,16 @@ test('代次守卫：resetAllRuns 之后迟到的写入一律丢弃，不得重�
   const cb = h.make(3)
 
   cb.onContent('这一轮的内容')
-  assert.equal(h.state.runs[3].steps.length, 1)
+  assert.equal(h.runs()[3].steps.length, 1)
 
   // 登出 / 会话过期：代次推进 + 运行态清空
   h.runState.bumpRunsEpoch()
-  h.state.runs = {}
+  h.runStore.clearAllRuns()
 
   cb.onContent('迟到的分片')
   cb.onDone('', 42)
 
-  assert.deepEqual(h.state.runs, {}, '过期代次的写入必须被丢弃')
+  assert.deepEqual(h.runs(), {}, '过期代次的写入必须被丢弃')
   assert.deepEqual(h.dispatches, [], '过期代次也不该再广播消息完成')
 })
 
@@ -122,11 +127,11 @@ test('onDone：定格 done 态、暂存耗时、记下落库 id，并广播消�
 
   // 有运行起点才会结算耗时（先落一个运行态：onStarted 只登记归属，不建 runs 条目）
   cb.onContent('本轮正文')
-  h.state.runs[5].runStartedAt = Date.now() - 1200
+  h.runs()[5].runStartedAt = Date.now() - 1200
   cb.onDone('', 99)
   await tick()
 
-  const run = h.state.runs[5]
+  const run = h.runs()[5]
   assert.equal(run.status, 'done')
   assert.equal(run.isStreaming, false)
   assert.equal(run.abortController, null)
@@ -142,7 +147,7 @@ test('onError：定格 error 态、保留结构化错误码、收起审批卡', 
   cb.onApproval({ toolCallId: 'c1', toolName: 'run_command', arguments: '{}' })
   cb.onError('上下文超限', 413, 'CONTEXT_OVERFLOW')
 
-  const run = h.state.runs[9]
+  const run = h.runs()[9]
   assert.equal(run.status, 'error')
   assert.equal(run.error, '上下文超限')
   assert.equal(run.errorStatus, 413)
@@ -159,6 +164,6 @@ test('多会话并行：每个 conversationId 各持一份运行态，互不串�
   b.onContent('会话 B')
   a.onContent(' 续写')
 
-  assert.equal(h.state.runs[101].steps[0].content, '会话 A 续写')
-  assert.equal(h.state.runs[102].steps[0].content, '会话 B')
+  assert.equal(h.runs()[101].steps[0].content, '会话 A 续写')
+  assert.equal(h.runs()[102].steps[0].content, '会话 B')
 })
