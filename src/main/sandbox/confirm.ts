@@ -140,10 +140,23 @@ export function askConfirm(
   })
 }
 
-/** 渲染层回传决定。id 不匹配（超时后迟到的点击）返回 ok:false，且不改变任何状态。 */
-export function resolveConfirm(reply: ConfirmReply): { ok: boolean; expired: boolean } {
+/**
+ * 渲染层回传决定。id 不匹配（超时后迟到的点击）返回 ok:false，且不改变任何状态。
+ *
+ * <p><b>为什么还要比 sender</b>：`id` 是渲染层能看见的，任何能在那张卡片上写字的代码
+ * 都能照着 id 回一句「同意」。单窗口下这与发起者本就是同一个 webContents，比了也不多
+ * 一道闸；但一旦出现第二个窗口（预览窗、确认窗、未来的独立审批窗），不比 sender 就
+ * 等于允许 A 窗口替 B 窗口签字 —— 那是真正能被利用的跨上下文伪造。这里按「同源同窗」
+ * 收口，代价为零。</p>
+ */
+export function resolveConfirm(
+  reply: ConfirmReply,
+  sender?: Electron.WebContents
+): { ok: boolean; expired: boolean } {
   const item = pending.get(reply.id)
   if (!item) return { ok: false, expired: true }
+  // 来源不符：不 settle、不删除，让原窗口仍能正常作答（过期由它自己的计时器负责）。
+  if (sender && item.wc !== sender) return { ok: false, expired: false }
   settle(item, reply.approved === true, false)
   return { ok: true, expired: false }
 }
@@ -168,11 +181,11 @@ export function newConfirmId(): string {
  * 注册渲染层回复通道。
  *
  * 放在本模块而不是 fileHandlers：reply 的生命周期完全由 pending 表决定，
- * 拆到别处会让人以为它还能做别的判断（比如鉴权），实际上能做的只有「匹配 id」。
+ * 拆到别处会让人以为它还能做别的判断（比如鉴权），实际上能做的只有「匹配 id 与来源窗口」。
  */
 export function registerSandboxConfirmIpc(): void {
-  ipcMain.handle(IPC_CHANNELS.SANDBOX_CONFIRM_REPLY, (_event, reply: ConfirmReply) => {
+  ipcMain.handle(IPC_CHANNELS.SANDBOX_CONFIRM_REPLY, (event, reply: ConfirmReply) => {
     if (!reply || typeof reply.id !== 'string') return { ok: false, expired: true }
-    return resolveConfirm(reply)
+    return resolveConfirm(reply, event.sender)
   })
 }

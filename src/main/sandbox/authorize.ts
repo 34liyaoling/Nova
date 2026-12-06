@@ -250,7 +250,19 @@ export async function authorize(
         if (!kinds.includes(s.kind)) kinds.push(s.kind)
         byScope.set(s.scope, kinds)
       }
-      for (const [scope, kinds] of Array.from(byScope.entries())) addGrant(scope, kinds)
+      const scopes = Array.from(byScope.entries())
+      if (scopes.length > 0) {
+        // 落盘 = 跨会话的权限变更，必须再过一次原生框：卡片回执可被注入代码自己写，
+        // 只凭它就能把「越界一次」变成「这台机器上这些目录永久免问」。
+        // 多个目录合并成一次询问，避免一条命令连弹几个系统框。
+        const scopeList = scopes.map(([scope]) => scope)
+        const allKinds: SandboxOpKind[] = []
+        for (const [, list] of scopes) {
+          for (const k of list) if (!allKinds.includes(k)) allKinds.push(k)
+        }
+        const remember = await confirmPersistGrant(window, scopeList, allKinds)
+        if (remember) for (const [scope, kinds] of scopes) addGrant(scope, kinds)
+      }
     }
   }
 
@@ -415,6 +427,64 @@ export async function confirmEscape(
     note: notes.length ? notes.join('\n') : undefined,
     workspace
   })
+}
+
+/** 「记住这次授权」原生框的等待上限。超时一律按「不记住」收敛。 */
+const PERSIST_GRANT_TIMEOUT_MS = 15_000
+
+const GRANT_KIND_LABEL: Record<SandboxOpKind, string> = {
+  read: '读取',
+  write: '写入',
+  command: '命令'
+}
+
+/**
+ * 把授权写成**持久规则**（落盘、此后所有会话生效）之前，必须过一次主进程原生对话框。
+ *
+ * <p><b>为什么不能只凭渲染层的确认卡</b>：卡片回执由渲染层回传
+ * （`sandbox:confirm-reply`），而被注入的渲染层可以自己回一句「同意」。于是「越界一次」
+ * 会被写成「这台机器上这个目录从此免确认」—— 一次注入留下一个跨会话的永久口子，
+ * 且用户此后不会再被问第二次，连发现的机会都没有（2026-12-06 审计实测到的现象）。</p>
+ *
+ * <p>原生对话框由系统绘制、必须真人点击，注入代码点不到。用户拒绝或超时都**不影响
+ * 本次操作** —— 刚才的放行已经生效，这里问的只是「要不要记住」，fail-closed 的代价
+ * 仅是多问一次。</p>
+ *
+ * @param scopes 一次动作里所有将被记住的目录（合并成一次询问，避免连弹多个框）
+ * @param kinds 本次缺失、即将被记住的操作类型
+ */
+export async function confirmPersistGrant(
+  window: BrowserWindow | null,
+  scopes: string[],
+  kinds: SandboxOpKind[]
+): Promise<boolean> {
+  if (!window || window.isDestroyed() || scopes.length === 0) return false
+  const kindText = kinds.map((k) => GRANT_KIND_LABEL[k] ?? k).join('、')
+  const shown = scopes.slice(0, 3).join('\n')
+  const more = scopes.length > 3 ? `\n…等 ${scopes.length} 个位置` : ''
+  const opts: Electron.MessageBoxOptions = {
+    type: 'question',
+    title: '记住这次授权',
+    message: '以后不再询问这些位置吗？',
+    detail:
+      `刚才已放行以下目录的「${kindText}」：\n${shown}${more}\n\n` +
+      '选「记住」：以后所有会话都不再询问这里。\n' +
+      '选「只这一次」：本次操作照常生效，下次仍会问你。\n' +
+      `（${Math.round(PERSIST_GRANT_TIMEOUT_MS / 1000)} 秒内不选，按「只这一次」处理。）`,
+    buttons: ['记住', '只这一次'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true
+  }
+  try {
+    const result = await Promise.race([
+      dialog.showMessageBox(window, opts),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), PERSIST_GRANT_TIMEOUT_MS))
+    ])
+    return result !== null && result.response === 0
+  } catch {
+    return false
+  }
 }
 
 export async function confirmElevation(

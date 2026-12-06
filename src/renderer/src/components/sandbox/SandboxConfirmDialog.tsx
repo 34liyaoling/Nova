@@ -108,8 +108,9 @@ function ConfirmCard({
 
       {isEscape && grantText ? (
         <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-          允许后，这些路径<strong className="font-medium text-foreground">所在目录</strong>的「
-          {grantText}」不再询问；其他类型仍会单独确认，可在「设置 → 权限」里随时撤销。
+          允许后本次立即生效。是否把这些路径<strong className="font-medium text-foreground">所在目录</strong>
+          的「{grantText}」记成以后不再询问，会再弹一次系统确认；只有在那里点「记住」才长期生效。
+          其他类型仍会单独确认，可在「设置 → 权限」里随时撤销。
         </p>
       ) : (
         <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">

@@ -49,6 +49,9 @@ function harness(opts = {}) {
   let fileAccess = 'write'
   let approval = opts.approval ?? 'danger-only'
   const grants = []
+  /** 原生「记住这次授权」对话框被弹了几次、答了什么。默认答「记住」。 */
+  const persistBoxes = []
+  let persistAnswer = opts.persistAnswer ?? true
   const mod = load(
     'src/main/sandbox/authorize.ts',
     {
@@ -57,7 +60,12 @@ function harness(opts = {}) {
       electron: {
         app: { getPath: () => path.join(os.tmpdir(), 'nova-auth-test') },
         BrowserWindow: { fromWebContents: () => null },
-        dialog: {}
+        dialog: {
+          showMessageBox: async (_win, box) => {
+            persistBoxes.push(box)
+            return { response: persistAnswer ? 0 : 1 }
+          }
+        }
       },
       path,
       os,
@@ -151,11 +159,16 @@ function harness(opts = {}) {
     authorize: mod.authorize,
     asked,
     grants,
+    persistBoxes,
     setApproved: (v) => { approved = v },
     setFileAccess: (v) => { fileAccess = v },
-    setApproval: (v) => { approval = v }
+    setApproval: (v) => { approval = v },
+    setPersistAnswer: (v) => { persistAnswer = v }
   }
 }
+
+/** 一个「没被销毁」的假窗口：confirmPersistGrant 只查 isDestroyed，其余交给 mock。 */
+const fakeWindow = { isDestroyed: () => false }
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'nova-scope-root-'))
@@ -347,4 +360,46 @@ test('完全访问 + 只读档：写操作仍然拒（两维正交）', async ()
     '审批强度免掉的是"问不问"，免不掉"能不能写"'
   )
   assert.equal(h.asked.length, 0)
+})
+
+// ── 持久授权必须再过一次原生对话框（2026-12-06 安全审计） ──────────────
+//
+// 越界确认卡的回执由渲染层回传，被注入的渲染层可以自己回一句「同意」。若这一句
+// 就直接落盘，「越界一次」会变成「这台机器上这个目录永久免问」—— 一次注入留下一个
+// 跨会话的口子，且用户此后不会再被问第二次，连发现的机会都没有。所以落盘前必须
+// 再过一次主进程原生对话框：那一步由系统绘制，注入代码点不到。
+
+test('越界放行后：原生框选「记住」才写持久授权', async () => {
+  const h = harness()
+  const root = tmpRoot()
+  const outside = path.join(os.tmpdir(), 'nova-scope-persist-a', 'x.txt')
+
+  await h.authorize(root, [{ target: outside, kind: 'write' }], fakeWindow, null)
+
+  assert.equal(h.asked.length, 1, '先过渲染层卡片')
+  assert.equal(h.persistBoxes.length, 1, '落盘前必须再过一次原生框')
+  assert.equal(h.grants.length, 1, '选了「记住」→ 写授权')
+  assert.deepEqual(h.grants[0].kinds, ['write'])
+})
+
+test('越界放行后：原生框选「只这一次」→ 本次照常放行，但不写授权', async () => {
+  const h = harness({ persistAnswer: false })
+  const root = tmpRoot()
+  const outside = path.join(os.tmpdir(), 'nova-scope-persist-b', 'x.txt')
+
+  const safe = await h.authorize(root, [{ target: outside, kind: 'write' }], fakeWindow, null)
+
+  assert.equal(h.grants.length, 0, '不能因为渲染层回了一句「同意」就永久放开目录')
+  assert.equal(safe.length, 1, '本次操作不受影响：拒绝的只是「记住」')
+})
+
+test('拿不到窗口：不写持久授权（没有界面就没有授权，fail-closed）', async () => {
+  const h = harness()
+  const root = tmpRoot()
+  const outside = path.join(os.tmpdir(), 'nova-scope-persist-c', 'x.txt')
+
+  await h.authorize(root, [{ target: outside, kind: 'write' }], null, null)
+
+  assert.equal(h.persistBoxes.length, 0)
+  assert.equal(h.grants.length, 0)
 })
