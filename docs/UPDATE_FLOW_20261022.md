@@ -257,7 +257,7 @@ channel = `updater:status`；渲染层的动作（check / download / install / d
 2. **退出正在运行的 `Nova.exe`**（否则 `app.asar` 被锁，electron-builder 报
    `The process cannot access the file`；脚本会先检测并拦住）；
 3. 私钥在 `Nova/scripts/.update-keys/private.pem`（**只在打包机**），SSH 私钥默认
-   `C:/Users/LiKang/Downloads/_Nova.pem`。
+   `C:/Users/LiKang/.ssh/id_nova_prod`（2026-12-06 从 Downloads/_Nova.pem 迁入并改名）。
 
 ### 7.2 执行
 

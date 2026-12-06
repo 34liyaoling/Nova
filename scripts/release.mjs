@@ -9,7 +9,7 @@
 //   node scripts/release.mjs --dry-run               # 只做本地准备，不上传
 //
 // 环境变量：
-//   NOVA_SSH_KEY   私钥路径，默认 C:/Users/LiKang/Downloads/_Nova.pem
+//   NOVA_SSH_KEY   私钥路径，默认 C:/Users/LiKang/.ssh/id_nova_prod
 //   NOVA_SSH_HOST  目标主机，默认 root@101.201.113.4
 //   NOVA_UPDATE_KEY 更新签名私钥路径，默认 scripts/.update-keys/private.pem
 //
@@ -33,7 +33,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT_DIR = process.env.NOVA_OUT_DIR
   ? join(root, process.env.NOVA_OUT_DIR)
   : join(root, 'release3')
-const SSH_KEY = process.env.NOVA_SSH_KEY ?? 'C:/Users/LiKang/Downloads/_Nova.pem'
+// 私钥从 Downloads 移到 ~/.ssh 并改名：Downloads 是所有程序都会读的目录，
+// 而这把钥是进入生产服务器的唯一凭证（2026-12-06 审计后收紧）。
+const SSH_KEY = process.env.NOVA_SSH_KEY ?? 'C:/Users/LiKang/.ssh/id_nova_prod'
 const SSH_HOST = process.env.NOVA_SSH_HOST ?? 'root@101.201.113.4'
 const UPDATE_BASE = 'https://dl.thenova.fun/updates/win/stable'
 const REMOTE_UPDATE_DIR = '/var/www/nova-updates/updates/win/stable'

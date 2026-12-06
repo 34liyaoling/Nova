@@ -19,7 +19,7 @@
 | 强制线 | `minVersion = 1.0.1`（**非强制**：1.0.1 及以上都不会被遮罩） |
 | 签名私钥 | `Nova/scripts/.update-keys/private.pem`（**只在打包机**） |
 | 签名公钥指纹 | `2350dfa20df79d5b` |
-| SSH 私钥 | `C:/Users/LiKang/Downloads/_Nova.pem`（发版脚本默认读它） |
+| SSH 私钥 | `C:/Users/LiKang/.ssh/id_nova_prod`（发版脚本默认读它；2026-12-06 从 Downloads 迁入 ~/.ssh 并改名） |
 
 更新源上的文件：
 
