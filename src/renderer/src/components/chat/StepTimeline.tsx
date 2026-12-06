@@ -162,14 +162,17 @@ export function buildStreamingSteps(
             : tc.arguments,
       },
       result: outcome?.content,
-      // 取消不是故障：单独一档，卡片显示「已取消」而非红色错误。
+      // 取消 / 超时都不是故障：各单独一档，卡片显示「已取消」/「已超时」而非红色错误
+      // （超时是 ask_user 等不到人、后端已按最保守方案继续，标红会让用户以为出错了）。
       status: !outcome
         ? 'executing'
         : outcome.cancelled
           ? 'cancelled'
-          : outcome.success
-            ? 'success'
-            : 'error',
+          : outcome.expired
+            ? 'expired'
+            : outcome.success
+              ? 'success'
+              : 'error',
       showStatus: Boolean(outcome),
       isStreaming: !outcome,
     })

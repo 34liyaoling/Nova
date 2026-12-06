@@ -16,7 +16,14 @@ import { formatToolArguments, isLongTextArg } from './toolArgs'
 // Types
 // ──────────────────────────────────────────────────────────────────────────
 
-export type ToolCallStatus = 'pending' | 'executing' | 'success' | 'error' | 'cancelled'
+export type ToolCallStatus =
+  | 'pending'
+  | 'executing'
+  | 'success'
+  | 'error'
+  | 'cancelled'
+  /** 交互型工具（ask_user）等不到人、后端已按超时继续：既不是失败也不是用户取消。 */
+  | 'expired'
 
 export interface ToolCallCardProps {
   event: SSEEvent
@@ -62,7 +69,8 @@ export const STATUS_VERB: Record<ToolCallStatus, string> = {
   executing: '正在执行',
   success: '已执行',
   error: '执行失败',
-  cancelled: '已取消'
+  cancelled: '已取消',
+  expired: '已超时'
 }
 
 export const STATUS_DOT: Record<ToolCallStatus, string> = {
@@ -70,7 +78,8 @@ export const STATUS_DOT: Record<ToolCallStatus, string> = {
   executing: 'text-yellow-500 dark:text-yellow-400',
   success: 'text-emerald-500',
   error: 'text-red-500',
-  cancelled: 'text-muted-foreground'
+  cancelled: 'text-muted-foreground',
+  expired: 'text-muted-foreground'
 }
 
 // ──────────────────────────────────────────────────────────────────────────

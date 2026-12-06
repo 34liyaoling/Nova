@@ -14,7 +14,7 @@
 import type { StoreApi } from 'zustand'
 import type { SSEEvent } from '@shared/types'
 import type { SSECallbacks } from '@/services/sse'
-import { executeAndSubmitTool } from '@/services/tools'
+import { executeAndSubmitTool, expireAskUser } from '@/services/tools'
 import { useConversationStore } from '@/stores/conversationStore'
 import type {
   AgentRuntimeNode,
@@ -210,6 +210,7 @@ export function createStreamCallbacks(
                 : JSON.stringify(outcome.data, null, 2),
             success: outcome.success,
             cancelled: outcome.cancelled,
+            expired: outcome.expired,
           },
         },
       }))
@@ -244,6 +245,30 @@ export function createStreamCallbacks(
         pendingApproval: event,
         approvalExpired: false,
         status: 'awaiting_approval',
+      })
+    },
+
+    /**
+     * 提问超时（agent_ask_expired）：后端等不到人，已按最保守方案继续。
+     *
+     * <p>比审批多一步：审批的等待方在后端，提问的等待方是前端的 `ask_user` ——
+     * 那个 Promise 必须被以「已超时」结束，否则它永远挂着，回合在界面上也一直是
+     * `awaiting_answer`；而浮层是覆盖输入框的，用户会以为界面卡死。</p>
+     *
+     * <p>收尾语义要区分清楚：用户主动跳过 = 一次有效回答，要提交；超时 = 后端早就不等了，
+     * **不能提交**（见 `expireAskUser`）。</p>
+     */
+    onAskExpired: () => {
+      edit((run) => {
+        const pend = run.pendingAsk
+        if (!pend) return null // 用户已经答完 / 回合已收尾，无事可做
+        expireAskUser(pend.id)
+        // 与审批过期同一条约束：只在回合仍存活时恢复生成态，
+        // 否则迟到的通知会把已终结的回合复活成「生成中…」。
+        return {
+          pendingAsk: null,
+          ...(run.isStreaming ? { status: 'streaming' as const } : {}),
+        }
       })
     },
 

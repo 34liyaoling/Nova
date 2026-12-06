@@ -81,6 +81,8 @@ export interface ToolExecOutcome {
   success: boolean
   /** 任务取消导致未执行 / 未提交：卡片显示「已取消」而非错误。 */
   cancelled?: boolean
+  /** 交互型工具被后端判超时：未提交结果，卡片显示「已超时」而非错误。 */
+  expired?: boolean
 }
 
 /**

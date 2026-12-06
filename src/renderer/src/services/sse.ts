@@ -19,6 +19,13 @@ export interface SSECallbacks {
   /** 审批超时后端通知自动拒绝（agent_approval_expired），前端据此关闭滞留的审批弹窗。 */
   onApprovalExpired?: (event: SSEEvent) => void
   /**
+   * 提问超时（agent_ask_expired）：后端已按最保守方案继续，前端据此收起提问浮层。
+   *
+   * <p>与审批过期的关键差别：提问的等待方是**前端的工具执行**（`ask_user` 挂在一个
+   * Promise 上），所以除了收卡片还必须把那个 Promise 以「已超时」结束，且**不提交**结果。</p>
+   */
+  onAskExpired?: (event: SSEEvent) => void
+  /**
    * 正常结束。`messageId` = 本轮回答落库后的 assistant 消息 id（后端 done 事件携带），
    * 供调用方在没有消息刷新时也能按 id 查到该轮用量。
    */
@@ -155,6 +162,9 @@ export function routeEvent(event: SSEEvent, callbacks: SSECallbacks): void {
       break
     case 'agent_approval_expired':
       callbacks.onApprovalExpired?.(event)
+      break
+    case 'agent_ask_expired':
+      callbacks.onAskExpired?.(event)
       break
     case 'done':
       callbacks.onDone?.(event.summary ?? '', event.messageId)

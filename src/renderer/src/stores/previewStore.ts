@@ -22,7 +22,8 @@ export interface InspectedToolInfo {
   name: string
   argumentsText?: string
   result?: string
-  status: 'pending' | 'executing' | 'success' | 'error' | 'cancelled'
+  /** 与 ToolCallStatus 同集合；`expired` = 交互型工具等不到人、后端已按超时继续。 */
+  status: 'pending' | 'executing' | 'success' | 'error' | 'cancelled' | 'expired'
   isStreaming?: boolean
 }
 

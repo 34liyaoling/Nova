@@ -53,6 +53,14 @@ export interface PendingAsk {
 export type AskUserAnswer = Record<string, string | string[]>
 
 const askUserWaiters = new Map<number, (answer: AskUserAnswer | null) => void>()
+/**
+ * 已被后端判定「提问超时」的 askId。
+ *
+ * <p>为什么单独记一个集合而不是直接 resolve(null)：`null` 在工具里表示「用户没答」，
+ * 走的是 `success:false` 并**提交**给后端；超时这条路后端已经自行收尾（等不到结果就继续了），
+ * 再提交一次只会撞「没有等待中的流上下文」。所以要用不同的收尾语义：不提交。</p>
+ */
+const expiredAskIds = new Set<number>()
 let askUserSeq = 0
 /** 界面注册的提问监听；为 null 表示当前环境不支持（web 模式 / 旧版本）。 */
 let askUserListener: ((req: PendingAsk) => void) | null = null
@@ -91,6 +99,24 @@ export function dismissAskUser(id: number): boolean {
   const resolve = askUserWaiters.get(id)
   if (!resolve) return false
   askUserWaiters.delete(id)
+  resolve(null)
+  return true
+}
+
+/**
+ * 后端判定提问超时（`agent_ask_expired`）后由界面调用：结束挂起的等待，且**不提交结果**。
+ *
+ * <p>与 {@link dismissAskUser} 的区别只在「要不要上报」：用户主动跳过算一次有效回答
+ * （模型该知道用户选了「不答」），而后端等不到人已经自己往下走了，此时再补交一条
+ * 迟到 20 分钟的结果，只会撞 400 并让前端把一条正常继续的回合标红。</p>
+ *
+ * @return false 表示这次提问已经不存在（已作答 / 已随回合取消 / 已超时过一次）
+ */
+export function expireAskUser(id: number): boolean {
+  const resolve = askUserWaiters.get(id)
+  if (!resolve) return false
+  askUserWaiters.delete(id)
+  expiredAskIds.add(id)
   resolve(null)
   return true
 }
@@ -324,6 +350,15 @@ export async function executeTool(
             askUserListener?.({ id: askId, conversationId, questions })
           })
           if (onAbort) signal?.removeEventListener('abort', onAbort)
+          if (expiredAskIds.delete(askId)) {
+            // 后端等不到人已经按超时继续了：这条结果不能提交（见 expireAskUser 的说明），
+            // 但要让界面如实显示「已超时」，而不是「用户取消」。
+            return {
+              success: false,
+              error: '提问已超时（后端已按最保守方案继续），本次回答不会再送达模型',
+              expired: true
+            }
+          }
           if (!answer) {
             return { success: false, error: '用户已取消本轮任务，提问未获回答' }
           }
@@ -402,6 +437,11 @@ export interface ToolRunOutcome {
    * （而非 error——取消不是故障）。
    */
   cancelled?: boolean
+  /**
+   * 交互型工具被后端判超时后收尾：同样**未提交**，但与取消不同 ——
+   * 回合还在正常继续，只是这个问题的答案不会再被模型看到。
+   */
+  expired?: boolean
 }
 
 /**
@@ -459,6 +499,11 @@ export async function executeAndSubmitTool(
   }
 
   const data = buildToolResultData(success, result, caughtError)
+  // 检查点四：后端已判超时的提问不回填。后端等不到人已经继续跑了，此时提交只会
+  // 撞「没有等待中的流上下文」；工具卡片仍拿到错误文案，用户看得到「已超时」。
+  if (result?.expired) {
+    return { success, data, result, expired: true }
+  }
   // 图片只在成功时回传：失败结果的 data 是错误文案，图片没有意义
   await submit(success, data, success ? result?.images : undefined)
   return { success, data, result }

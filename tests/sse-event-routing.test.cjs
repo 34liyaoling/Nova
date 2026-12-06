@@ -28,7 +28,7 @@ function spy() {
   const pick = (name) => (...args) => calls.push([name, ...args])
   const callbacks = {}
   for (const name of [
-    'onContent', 'onReasoning', 'onToolCalls', 'onApproval', 'onApprovalExpired',
+    'onContent', 'onReasoning', 'onToolCalls', 'onApproval', 'onApprovalExpired', 'onAskExpired',
     'onDone', 'onStarted', 'onError', 'onAgentQueued', 'onAgentStart', 'onAgentContent',
     'onAgentReasoning', 'onAgentToolCall', 'onAgentToolResult', 'onAgentToolExecute',
     'onAgentEnd', 'onAgentError', 'onCompactionStart', 'onCompaction', 'onServerToolResult'
@@ -88,6 +88,15 @@ test('审批两类事件：required 与 expired 分开，不能互相吞掉', ()
   sse.routeEvent({ type: 'agent_request_approval', toolCallId: 't4' }, s.callbacks)
   sse.routeEvent({ type: 'agent_approval_expired', toolCallId: 't3' }, s.callbacks)
   assert.deepEqual(s.names(), ['onApproval', 'onApproval', 'onApprovalExpired'])
+})
+
+test('agent_ask_expired 走 onAskExpired，不误触审批过期（两者后端起因与前端收尾都不同）', () => {
+  const s = spy()
+  sse.routeEvent(
+    { type: 'agent_ask_expired', toolCallId: 'ask1', askExpired: true },
+    s.callbacks
+  )
+  assert.deepEqual(s.names(), ['onAskExpired'])
 })
 
 test('compaction_start 无参；compaction 带事件', () => {

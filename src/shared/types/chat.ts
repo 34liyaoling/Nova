@@ -207,6 +207,11 @@ export type SSEEventType =
   | 'agent_tool_result'
   | 'sub_agent_error'
   | 'agent_approval_expired'
+  /**
+   * 提问超时（`ask_user` 等到窗口上限仍无回答）：后端已按最保守方案继续，
+   * 前端据此收起提问浮层并让挂起的本地 Promise 以「已超时」结束（不提交结果）。
+   */
+  | 'agent_ask_expired'
   /** 后端执行的工具结果（如 web_search）：仅用于前端展示卡片，前端不执行该工具。 */
   | 'server_tool_result'
   /** 回合开始：携带本轮用户消息 id（本机文件快照的轮次键）。 */
@@ -265,6 +270,11 @@ export interface SSEEvent {
   agentName?: string
   agentAvatar?: string
   success?: boolean
+  /**
+   * `agent_ask_expired` 携带：该提问已超出后端等待窗口，前端只需收起卡片。
+   * 与审批过期同理 —— 后端已自行收尾，前端不得再提交任何结果。
+   */
+  askExpired?: boolean
   /** started 事件：本回合用户消息 id（本机文件快照的轮次键）。 */
   userMessageId?: number
   // 压缩事件字段（`compaction` 携带结果；`compaction_start` 不带载荷）

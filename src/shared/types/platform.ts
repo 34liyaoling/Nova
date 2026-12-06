@@ -47,6 +47,13 @@ export interface ToolExecutionResult {
   data?: string
   error?: string
   durationMs?: number
+  /**
+   * 交互型工具的特殊收尾：结果**不提交**给后端。
+   *
+   * <p>目前只有 `ask_user` 用：后端等待窗口到点后已自行按超时继续（并推了
+   * `agent_ask_expired`），前端此时再补一条迟到结果只会撞「没有等待中的流上下文」。</p>
+   */
+  expired?: boolean
   /** 工具读到的图片（read_file 读 png/jpg/webp 时）：随结果回传后端，由模型直接查看。 */
   images?: ToolResultImage[]
 }
