@@ -1,14 +1,14 @@
 {
   "policyVersion": 1,
   "channel": "stable",
-  "latestVersion": "1.0.18",
+  "latestVersion": "1.0.19",
   "minVersion": "1.0.1",
   "maintenance": false,
   "checkIntervalMinutes": 240,
   "announcement": {
-    "id": "rel-1.0.18",
-    "title": "1.0.18 版本发布",
-    "body": "右栏改为总览：可直接搜索工作目录里的文件、预览文件内容；变更支持本轮/全部；修复上下文容量判定与全局限流；计划面板按天过期",
-    "url": "https://www.thenova.fun/release-notes/1.0.18"
+    "id": "rel-1.0.19",
+    "title": "1.0.19 版本发布",
+    "body": "修复提问超时后浮层不消失、工具调用永久挂起；越界授权改为需系统确认后才长期记住",
+    "url": "https://www.thenova.fun/release-notes/1.0.19"
   }
 }
