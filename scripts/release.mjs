@@ -149,6 +149,20 @@ const latest = {
 // 官网同源读取（www/downloads/latest.json）；更新源上也放一份，供其它消费者使用
 writeFileSync(join(OUT_DIR, 'latest.json'), `${JSON.stringify(latest, null, 2)}\n`, 'utf-8')
 
+// 同步回仓库里的官网清单。仓库这份有两个用途，缺任一个都会出事：
+//   1. 构建期预渲染：prerender.mjs 从 dist/downloads/latest.json 取版本号写 JSON-LD
+//      （爬虫不执行 JS，所以这个值错了就是对外报错版本）；
+//   2. fetch 失败兜底：页面运行时取不到线上清单时用它。
+// 只推服务器不回写仓库的话，下一次重建官网会把线上版本号打回旧值
+// （2026-12-06 审计发现：线上 1.0.18，仓库里还停在 1.0.10）。
+const SITE_MANIFEST = join(root, '..', 'website', 'public', 'downloads', 'latest.json')
+if (existsSync(dirname(SITE_MANIFEST))) {
+  writeFileSync(SITE_MANIFEST, `${JSON.stringify(latest, null, 2)}\n`, 'utf-8')
+  log('      已同步仓库内官网清单 website/public/downloads/latest.json')
+} else {
+  log('      [warn] 未找到 website/public/downloads，跳过仓库清单同步')
+}
+
 // latest.yml 由 electron-builder 生成，这里只核对它与实际字节一致
 const latestYml = join(OUT_DIR, 'latest.yml')
 if (!existsSync(latestYml)) fail('缺少 latest.yml（electron-builder 未产出）')
