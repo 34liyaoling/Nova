@@ -42,6 +42,10 @@ const BACKEND_APPROVAL = path.join(
   REPO_ROOT,
   'llm_Server/src/main/java/com/example/llm_server/service/ApprovalPolicyService.java'
 )
+const BACKEND_CONCURRENCY = path.join(
+  REPO_ROOT,
+  'llm_Server/src/main/java/com/example/llm_server/service/ToolConcurrencyPolicy.java'
+)
 const BACKEND_DISPATCHER = path.join(
   REPO_ROOT,
   'llm_Server/src/main/java/com/example/llm_server/service/ServerToolDispatcher.java'
@@ -209,6 +213,18 @@ const clientExecutable = allTools.filter((t) => t.owner === 'client' && t.execut
 const clientDeclared = allTools.filter((t) => t.owner === 'client').map((t) => t.name)
 const contractNames = new Set([...allTools.map((t) => t.name), ...aliases])
 const labelsByName = Object.fromEntries(allTools.map((t) => [t.name, t.label]))
+
+// 并发声明：每个工具必须显式声明 parallel / exclusive（默认并行是调度口径，但契约不允许留空）
+const missingConcurrency = allTools
+  .filter((t) => t.concurrency !== 'parallel' && t.concurrency !== 'exclusive')
+  .map((t) => t.name)
+if (missingConcurrency.length) {
+  fail(
+    '工具契约缺合法并发声明（toolContract.json concurrency）',
+    `以下工具未声明 parallel / exclusive: ${missingConcurrency.join(', ')}`
+  )
+}
+const contractExclusive = allTools.filter((t) => t.concurrency === 'exclusive').map((t) => t.name)
 
 // ── 前端实现 ────────────────────────────────────────────────────────────
 const constantsSf = parseTs(CONSTANTS_FILE)
@@ -393,6 +409,24 @@ const serverOwnedNames = allTools.filter((t) => t.owner === 'server').map((t) =>
 const missingServer = d5.missing.filter((n) => serverOwnedNames.includes(n))
 if (missingServer.length) {
   note('服务端工具未在后端出现', missingServer.join(', '))
+}
+
+// 并发声明：后端独占清单必须与契约的 concurrency=exclusive 完全一致（两边漂移会悄悄改变执行语义）
+const concurrencyPolicySrc = readSource(BACKEND_CONCURRENCY)
+if (concurrencyPolicySrc) {
+  const backendExclusive = collectJavaToolSet(concurrencyPolicySrc, 'EXCLUSIVE_TOOLS')
+  const dc = diff(contractExclusive, backendExclusive)
+  if (dc.missing.length || dc.extra.length) {
+    fail(
+      '工具并发独占清单与契约不一致（ToolConcurrencyPolicy.java）',
+      [
+        dc.missing.length ? `契约标 exclusive 但后端未列入: ${dc.missing.join(', ')}` : '',
+        dc.extra.length ? `后端列入独占但契约标 parallel: ${dc.extra.join(', ')}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n  ')
+    )
+  }
 }
 
 // ── 输出 ────────────────────────────────────────────────────────────────
