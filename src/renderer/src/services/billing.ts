@@ -18,10 +18,26 @@ export async function getBalance(): Promise<BalanceInfo> {
 /**
  * GET /api/billing/ledger?page=0&size=20
  * 分页资金流水，最新的在前。
+ *
+ * 后端返回结构为 `{ items, page, size, total, totalPages }`（LedgerPageResponse），
+ * 这里统一适配成组件使用的 `{ content, ... }` 形状，避免钱包面板因字段名不一致始终显示空态。
  */
 export async function getLedger(page = 0, size = 20): Promise<LedgerPage> {
   const params = new URLSearchParams({ page: String(page), size: String(size) })
-  return apiGet<LedgerPage>(`${API_BASE_URL}/billing/ledger?${params.toString()}`)
+  const raw = await apiGet<{
+    items?: LedgerPage['content']
+    page?: number
+    size?: number
+    total?: number
+    totalPages?: number
+  }>(`${API_BASE_URL}/billing/ledger?${params.toString()}`)
+  return {
+    content: raw.items ?? [],
+    totalElements: raw.total,
+    totalPages: raw.totalPages,
+    number: raw.page,
+    size: raw.size
+  }
 }
 
 /**
