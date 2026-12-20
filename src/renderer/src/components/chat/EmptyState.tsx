@@ -143,39 +143,33 @@ export const EmptyState: FC<EmptyStateProps> = ({ animate = false, input }) => {
         {/* 左对齐轴：items-start/text-left 让报头/标题/说明一律贴左缘，justify-center
             仍保持整组垂直居中（配合 min-h-full，上下留白均分）。 */}
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-start justify-center px-6 py-10 text-left md:px-10">
-          {/* ── 报头：主色短竖条 + 等宽小标签 ─────────────────────────── */}
-          <div className={cn('flex items-center gap-3', stepAt(1))}>
-            <span className="h-4 w-[3px] rounded-full bg-primary" />
-            <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
-              New Task
-            </span>
+          {/* ── 报头：主色短竖条 + 中文状态标签（不使用全大写英文眉标）───── */}
+          <div className={cn('flex items-center gap-2.5', stepAt(1))}>
+            <span className="h-3.5 w-[3px] rounded-full bg-primary" />
+            <span className="text-xs text-muted-foreground">新任务</span>
           </div>
 
-          {/* ── 标题行：衬线大字 ─────────────────────────────────────────
-              原先标题左侧有一个 IconModeCode 模式图标（与侧栏 Design 胶囊同款），
-              用户要求去掉，现仅保留文字标题。 */}
-          <div className={cn('mt-5 flex items-center', stepAt(2))}>
-            <h1 className="font-serif text-4xl font-semibold leading-[1.1] tracking-tight text-foreground">
-              Start Design
+          {/* ── 标题行：衬线大字，直接说明当前可做的事，不做宣传口号 ───── */}
+          <div className={cn('mt-4 flex items-center', stepAt(2))}>
+            <h1 className="font-serif text-[32px] font-semibold leading-[1.2] tracking-tight text-foreground">
+              描述你想完成的任务
             </h1>
           </div>
 
-          {/* ── 说明：限宽后仍贴左轴，保持与报头/标题同一左缘 ──────────── */}
+          {/* ── 说明：写清系统会怎么做，限宽后仍贴左轴 ──────────────────── */}
           <p
             className={cn(
-              'mt-4 max-w-md text-sm leading-relaxed text-muted-foreground',
+              'mt-3 max-w-lg text-sm leading-relaxed text-muted-foreground',
               stepAt(3)
             )}
           >
-            一个本地优先的 AI 开发工作空间，帮你编写代码、调试 Bug、优化性能，交付生产级代码产物。
+            说清目标与约束即可。Nova 会先读项目和记忆，再定位代码、拆解步骤、执行改动并运行验证。
           </p>
 
           {/* ── 起点：编号索引式卡片，紧跟说明下方（居中的主体块）────────── */}
           <div className={cn('mt-10 w-full text-left', stepAt(4))}>
             {/* 只有标签，不再拖一条到右端的发丝线（用户要求去掉） */}
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground/80">
-              快速开始
-            </div>
+            <div className="text-xs text-muted-foreground">或者从常见任务开始</div>
 
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               {QUICK_STARTS.map((item, i) => (
