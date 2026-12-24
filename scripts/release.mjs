@@ -9,8 +9,8 @@
 //   node scripts/release.mjs --dry-run               # 只做本地准备，不上传
 //
 // 环境变量：
-//   NOVA_SSH_KEY   私钥路径，默认 C:/Users/LiKang/.ssh/id_nova_prod
-//   NOVA_SSH_HOST  目标主机，默认 root@101.201.113.4
+//   NOVA_SSH_KEY   私钥路径，默认 ~/.ssh/id_nova_prod（可用环境变量覆盖）
+//   NOVA_SSH_HOST  目标主机（必填，如 root@your-server）
 //   NOVA_UPDATE_KEY 更新签名私钥路径，默认 scripts/.update-keys/private.pem
 //
 // 设计要点（见 docs 里 update 系统设计 §5.1 的发布顺序）：
@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, createPrivateKey, sign } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -33,10 +34,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT_DIR = process.env.NOVA_OUT_DIR
   ? join(root, process.env.NOVA_OUT_DIR)
   : join(root, 'release3')
-// 私钥从 Downloads 移到 ~/.ssh 并改名：Downloads 是所有程序都会读的目录，
-// 而这把钥是进入生产服务器的唯一凭证（2026-12-06 审计后收紧）。
-const SSH_KEY = process.env.NOVA_SSH_KEY ?? 'C:/Users/LiKang/.ssh/id_nova_prod'
-const SSH_HOST = process.env.NOVA_SSH_HOST ?? 'root@101.201.113.4'
+const SSH_KEY = process.env.NOVA_SSH_KEY ?? join(homedir(), '.ssh', 'id_nova_prod')
+const SSH_HOST = process.env.NOVA_SSH_HOST ?? ''
+if (!SSH_HOST) {
+  console.error('[release] 请先设置环境变量 NOVA_SSH_HOST（目标主机，如 root@your-server）')
+  process.exit(1)
+}
 const UPDATE_BASE = 'https://dl.thenova.fun/updates/win/stable'
 const REMOTE_UPDATE_DIR = '/var/www/nova-updates/updates/win/stable'
 const REMOTE_SITE_DIR = '/opt/nova/website/dist'
