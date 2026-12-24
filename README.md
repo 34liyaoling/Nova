@@ -28,9 +28,6 @@ npm test            # node:test 单元测试
 npm run build       # 构建（typecheck + electron-vite build + 产物自检）
 ```
 
-## 默认账号
-
-演示管理员账号：`13800000000`（或 `admin@example.com`），密码 `Admin@123456`。
 
 ## 功能入口
 
